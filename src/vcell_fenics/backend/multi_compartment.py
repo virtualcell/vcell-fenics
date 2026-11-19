@@ -392,7 +392,8 @@ def integrate_multi_compartment(
     if t9 is not None:
         from vcell_fenics.backend.cell_force_balance import member_species
 
-        if motion_membrane is not None:  # one cell moving, with no species (stage 4a, ADR 023)
+        _others = [e for e in md.equations if e is not t9]
+        if motion_membrane is not None and not _others:  # one cell moving, with no species (stage 4a, ADR 023)
             from vcell_fenics.backend.moving_cell import integrate_moving_cell
 
             moving = integrate_moving_cell(
@@ -419,9 +420,12 @@ def integrate_multi_compartment(
                 velocity=_copy(moving.velocity),
                 strides=moving.strides,
             )
-        member, _ = member_species(md, geometry)
+        if motion_membrane is not None:  # SPIKE 5b
+            member = (t9.members or (t9.subdomain,))[0]
+        else:
+            member, _ = member_species(md, geometry)
         _check_stride_ends(stride_ends, t_final)
-        if t_start != 0.0 or initial is not None or pending_move is not None or stop_for_remesh:
+        if motion_membrane is None and (t_start != 0.0 or initial is not None or pending_move is not None or stop_for_remesh):
             raise NotImplementedError(
                 "a cell force balance runs from t = 0 on a fixed partition: no restart, pending move or remesh stop"
             )
@@ -553,16 +557,6 @@ def integrate_multi_compartment(
 
     # Each variable by name: a scalar P1 view of its block's component (a copy), or its Real.
     views = _Views(names, where, spaces, n_fields)
-    motion = None
-    if motion_membrane is not None:
-        from vcell_fenics.backend.moving_partition import MovingPartition
-
-        bulk_species = [eq.variable for eq in field_eqs if eq.subdomain in geometry.compartments]
-        motion = MovingPartition(
-            md, geometry, motion_membrane, traces={name: views.function(name) for name in bulk_species}
-        )
-        size_constants += motion.size_constants
-
     # A cell force balance (ADR 021 decision 8): assembled on the member compartment's own mesh, reading the
     # member's species as they are (the states), so its velocity and the species share one mesh
     balance = None
@@ -573,6 +567,21 @@ def integrate_multi_compartment(
         carried = {eq.variable: part(states, eq.variable) for eq in members.get(cast(str, member), [])}
         balance = assemble_cell_force_balance(md, geometry, prebuilt=build_members_mesh(md, geometry), fields=carried)
         velocity = balance.velocity
+
+    motion = None
+    if motion_membrane is not None:
+        from vcell_fenics.backend.moving_partition import MovingPartition
+
+        bulk_species = [eq.variable for eq in field_eqs if eq.subdomain in geometry.compartments]
+        motion = MovingPartition(
+            md, geometry, motion_membrane, traces={name: views.function(name) for name in bulk_species},
+            vector_traces={t9.variable: velocity} if velocity is not None and t9 is not None else None,
+        )
+        size_constants += motion.size_constants
+        if balance is not None:
+            size_constants += balance.size_constants
+
+    w_species = fem.Function(motion.parent_velocity.function_space) if motion is not None else None
 
     def trace(compartment: str, f: UflExpr) -> UflExpr:
         return f("+") * chi[compartment]("+") + f("-") * chi[compartment]("-")
@@ -645,6 +654,8 @@ def integrate_multi_compartment(
             # relative to the mesh (at rest), integrated by parts, so ∫u is conserved by the transport and the
             # natural condition is zero total flux relative to the cell's boundary
             carrier = velocity if drift is None else velocity + drift
+            if motion is not None:  # SPIKE 5b: relative to the moving mesh
+                carrier = carrier - w_species
             form += -u * ufl.dot(carrier, ufl.grad(w)) * dx
         elif motion is not None and eq.subdomain in geometry.compartments:
             # material at rest, on a moving mesh (ADR 014 decision 3): the carrier (the drift, 0 by default)
@@ -960,7 +971,7 @@ def integrate_multi_compartment(
 
         masses = assemble_masses()  # on the mesh as it is now
 
-        def move(t_move: float, length: float) -> None:
+        def move(t_move: float, length: float, prepared: bool = False, midpoint_of: np.ndarray | None = None) -> None:
             nonlocal masses
             scatter(state_vec, states)
             views.of(states)  # the bulk fields the front's velocity reads, as traces
@@ -971,7 +982,10 @@ def integrate_multi_compartment(
                 moments.append(b)
             assert motion is not None
             try:
-                motion.advance(t_move, length)
+                if prepared:
+                    motion.advance_prepared()
+                else:
+                    motion.advance(t_move, length, midpoint_of=midpoint_of)
             except Exception:  # undone (or a stop): the moments are not needed
                 for b in moments:
                     b.destroy()
@@ -1070,7 +1084,59 @@ def integrate_multi_compartment(
                 on_progress(t)
             if on_output is not None and at_output(t):  # recorded once, on the new mesh, after the redone move
                 on_output(t, output_fields(t))
-        for t_end in stride_ends:
+        import os as _os
+
+        spike_mode = _os.environ.get("SPIKE_MODE", "a")
+
+        def integrate(t0: float, t1: float) -> None:
+            nonlocal steps, dt
+            ts = make_ts(t0, t1, min(dt, t1 - t0))
+            solve(ts)
+            steps += ts.getStepNumber()
+            dt = float(ts.getTimeStep())
+            ts.destroy()
+
+        def refresh_views() -> None:
+            scatter(state_vec, states)
+            views.of(states)
+
+        for t_end in stride_ends if (balance is not None and motion is not None) else []:
+            # SPIKE 5b: the moving cell's stride, species and motion coupled
+            assert motion is not None and w_species is not None
+            if t_end <= t + 1.0e-12 * max(1.0, abs(t)):
+                continue
+            half = 0.5 * (t_end - t)
+            if not solved:
+                solve_velocity(t)
+            solved = False
+            move(t + half, half)  # by F(x^n), carries the moments of m^n
+            d1 = motion.parent_velocity.x.array * half
+            first = motion.membrane_velocity.x.array.copy()
+            if spike_mode == "b":  # predictor: m* at the midpoint
+                saved = state_vec.copy()
+                w_species.x.array[:] = d1 / half
+                integrate(t, t + half)
+                solve_velocity(t + half)
+                refresh_views()
+                d2 = motion.prepare(t_end, half, midpoint_of=first) .ravel()
+                state_vec.array[:] = saved.array
+                saved.destroy()
+                scatter(state_vec, states)
+            else:
+                solve_velocity(t + half)  # from m^n on the midpoint mesh
+                refresh_views()
+                d2 = motion.prepare(t_end, half, midpoint_of=first).ravel()
+            solved = False
+            w_species.x.array[:] = (d1 + d2) / (2.0 * half)
+            integrate(t, t_end)
+            move(t_end, half, prepared=True)
+            strides += 1
+            t = t_end
+            if on_progress is not None:
+                on_progress(t)
+            if on_output is not None and at_output(t):
+                on_output(t, output_fields(t))
+        for t_end in stride_ends if not (balance is not None and motion is not None) else []:
             if t_end <= t + 1.0e-12 * max(1.0, abs(t)):
                 continue
             if not moved(0.5 * (t + t_end), 0.5 * (t_end - t)):

@@ -352,6 +352,18 @@ class MovingPartition:
 
         return bool(self._geometry.parent_mesh.comm.allreduce(local, op=MPI.MIN) < REMESH_SHRINK)
 
+    def advance_prepared(self) -> None:
+        """SPIKE: apply a prepared move, undone on a tangle as `advance`."""
+        saved = [mesh.geometry.x.copy() for mesh, _ in self._moves]
+        try:
+            self.apply()
+        except FrontContact:
+            raise
+        except MeshQualityError as error:
+            for (mesh, _), x in zip(self._moves, saved, strict=True):
+                mesh.geometry.x[:] = x
+            raise MeshTangled(str(error)) from error
+
     def advance(self, t_end: float, h: float, *, midpoint_of: np.ndarray | None = None) -> None:
         """Move every mesh by `h` times the front's velocity read at `t_end` (the module docstring): a whole stride,
         or half of one (ADR 015).
@@ -374,6 +386,11 @@ class MovingPartition:
             raise MeshTangled(str(error)) from error
 
     def _advance(self, t_end: float, h: float, midpoint_of: np.ndarray | None = None) -> None:
+        self.prepare(t_end, h, midpoint_of)
+        self.apply()
+
+    def prepare(self, t_end: float, h: float, midpoint_of: np.ndarray | None = None) -> np.ndarray:
+        """SPIKE: the move's velocities and parent displacement, without moving any mesh."""
         gdim = self._gdim
         self.time.value = t_end
         for source, on_membrane, index in self._traces:
@@ -399,7 +416,15 @@ class MovingPartition:
         self._extension.solve()
         parent_displacement = self._displacement.x.array.reshape((-1, gdim))
         self.parent_velocity.x.array[:] = parent_displacement.ravel() / h
+        self._t_end = t_end
+        self._pending = parent_displacement.copy()
+        return self._pending
 
+    def apply(self) -> None:
+        """SPIKE: move every mesh by the prepared displacement, then check."""
+        gdim = self._gdim
+        t_end = self._t_end
+        parent_displacement = self._pending
         for mesh, index in self._moves:
             mesh.geometry.x[:, :gdim] += parent_displacement[index]
         where = f"the moving partition at t = {t_end:g}"
