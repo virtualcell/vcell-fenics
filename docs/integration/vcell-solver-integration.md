@@ -426,6 +426,18 @@ subvolumes meet. Design: [ADR 012](../decisions/012-image-geometry-realization.m
 
 Newest first. One entry per landed step or notable finding.
 
+- **2026-11-28** — **ADR 024 proposed: stage 5b, species on a moving cell.**
+  - **Proposed:** one stride loop for a moving cell with or without species (`integrate_moving_cell` kept as a
+    wrapper); the explicit midpoint rule for the motion and the species together, with a predicted midpoint;
+    the species' mesh velocity is the stride's own displacement; scope as 4a's plus `bulk_radv_diff` species
+    on the member; E4-ZS0 against vcell-core's criteria. Reviewed independently (17 findings, addressed).
+  - **Found (spike, not for merge):** myosin conserved to 1e-14 – 5e-13; the predictor's area order 2.3–3.4
+    against 0.8–1.3 lagged, at the same wall time; E4-ZS0 stays round. E4-ZS tangles at its rear edge even at
+    the paper's `Δt = 0.025 h`; E4-ZV does not reach contact by `t = 3` there, where larger steps did. Deferred
+    to its own note (Jim: no grid-scale smoothing). ZV's early speed is ≈ 0.94, a transient, not compared with
+    vcell-core's steady 0.18.
+  - **Next:** Jim's decisions on ADR 024.
+
 - **2026-11-19** — **Stage 4a: one cell moving in 2D (ADR 023).**
   - **What:** a T9 model whose one membrane moves (material, with a tension or a traction, or a growing front)
     runs on the moving partition with no species: `backend/moving_cell.py`, the explicit midpoint rule with `v`
