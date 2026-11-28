@@ -229,12 +229,12 @@ def read_simtask(path: str | Path) -> SimulationTask:
         moving_boundary=task.get("Solver") == "MovingB" or _child(task, "MovingBoundarySolverOptions") is not None,
         math=apply_overrides(math, resolved),
         geometry=geometry,
-        front_velocities=_front_velocities(children["MathDescription"]),
-        diluting_membranes=_diluting_membranes(children["MathDescription"]),
+        front_velocities=front_velocities_of(children["MathDescription"]),
+        diluting_membranes=diluting_membranes_of(children["MathDescription"]),
     )
 
 
-def _diluting_membranes(math_element: Any) -> frozenset[str]:
+def diluting_membranes_of(math_element: Any) -> frozenset[str]:
     """The membranes whose ``<MembraneSubDomain Dilution="true">`` states that their species dilute with them
     (vcell-fenics ADR 014). pyvcell's math model does not carry the attribute yet."""
 
@@ -245,7 +245,7 @@ def _diluting_membranes(math_element: Any) -> frozenset[str]:
     )
 
 
-def _front_velocities(math_element: Any) -> tuple[Any, ...]:
+def front_velocities_of(math_element: Any) -> tuple[Any, ...]:
     """The ``<MembraneSubDomain><Velocity><X>…</X><Y>…</Y>[<Z>…</Z>]</Velocity>`` front kinematics of a
     moving-boundary math description. pyvcell's reader drops this element (it models ``<Velocity>`` only
     as a PDE's advection velocity, as attributes), so it is read from the raw XML here."""
@@ -281,12 +281,19 @@ def front_velocity_dependence(task: SimulationTask) -> VelocityDependence:
     """Whether the front velocity depends only on space, time and constants (``prescribed``) or also on
     the solved species (``species-coupled``: the backend evaluates it with the species one step behind)."""
 
+    return velocity_dependence(task.math, task.front_velocities)
+
+
+def velocity_dependence(math: Any, front_velocities: tuple[Any, ...]) -> VelocityDependence:
+    """:func:`front_velocity_dependence` for a pyvcell math description and its fronts, whatever document
+    they came from (a SimulationTask or a ``.vcml``)."""
+
     from vcell_fenics.pyvcell_bridge.importer import _collect_variable_names
     from vcell_fenics.pyvcell_bridge.inlining import referenced_names, resolve_functions
 
-    variables = _collect_variable_names(task.math)
-    resolution = resolve_functions(list(task.math.functions), variables)
-    for front in task.front_velocities:
+    variables = _collect_variable_names(math)
+    resolution = resolve_functions(list(math.functions), variables)
+    for front in front_velocities:
         for component in (front.velocity_x, front.velocity_y, front.velocity_z):
             if referenced_names(resolution.inline(str(component)) or "") & variables:
                 return "species-coupled"
@@ -344,30 +351,42 @@ def check_supported(task: SimulationTask) -> list[str]:
 
 
 def _check_moving_boundary(task: SimulationTask) -> list[str]:
+    """:func:`check_moving_boundary` for a SimulationTask."""
+
+    return check_moving_boundary(
+        f"{task.path.name}: a moving-boundary simulation (Solver={task.solver!r})",
+        task.front_velocities,
+        task.geometry,
+        task.math,
+        task.diluting_membranes,
+    )
+
+
+def check_moving_boundary(
+    prefix: str, front_velocities: tuple[Any, ...], geometry: Any, math: Any, diluting_membranes: frozenset[str]
+) -> list[str]:
     """What the FEniCSx moving-boundary path solves (vcell-fenics tracker "Moving boundaries"): a 2D or
     3D analytic geometry, one moving membrane with a front <Velocity>, and species only in the
     volume it encloses: the membrane moves, that volume's material stays at rest, and its mesh follows
     the membrane (ADR 013). Everything else is refused, each with its own reason, rather than solved on
-    the initial shape. Returns non-fatal notes."""
+    the initial shape. ``prefix`` names the document in each refusal. Returns non-fatal notes."""
 
-    name = task.path.name
-    prefix = f"{name}: a moving-boundary simulation (Solver={task.solver!r})"
-    if not task.front_velocities:
+    if not front_velocities:
         raise SimulationTaskError(f"{prefix} has no membrane <Velocity>, so the front's motion is unknown")
-    dim = getattr(task.geometry, "dim", None)
+    dim = getattr(geometry, "dim", None)
     if dim not in (2, 3):
         raise SimulationTaskError(f"{prefix} in {dim}D; the FEniCSx moving-boundary path is 2D or 3D")
-    images = [sv.name for sv in getattr(task.geometry, "subvolumes", ()) if sv.subvolume_type.value == "image"]
+    images = [sv.name for sv in getattr(geometry, "subvolumes", ()) if sv.subvolume_type.value == "image"]
     if images:
         raise SimulationTaskError(
             f"{prefix} on an image-based geometry (subvolumes {', '.join(images)}); the moving-boundary path "
             "does not yet run on images"
         )
-    if len(task.front_velocities) > 1:
-        moving = ", ".join(repr(f.surface_name) for f in task.front_velocities)
+    if len(front_velocities) > 1:
+        moving = ", ".join(repr(f.surface_name) for f in front_velocities)
         raise SimulationTaskError(f"{prefix} moves several membranes ({moving}); one moving front is supported")
-    front = task.front_velocities[0]
-    membrane = next((m for m in task.math.membrane_subdomains if m.name == front.surface_name), None)
+    front = front_velocities[0]
+    membrane = next((m for m in math.membrane_subdomains if m.name == front.surface_name), None)
     if membrane is None:
         raise SimulationTaskError(
             f"{prefix}: the <Velocity> names membrane {front.surface_name!r}, which the math lacks"
@@ -378,20 +397,20 @@ def _check_moving_boundary(task: SimulationTask) -> list[str]:
             f"({', '.join(eq.name for eq in membrane.ode_equations)}); the FEniCSx moving-boundary path solves "
             "diffusing ones only (pure advection needs stabilization)"
         )
-    if membrane.pde_equations and membrane.name not in task.diluting_membranes:
+    if membrane.pde_equations and membrane.name not in diluting_membranes:
         raise SimulationTaskError(
             f"{prefix} has species on the moving membrane {membrane.name!r}, but its math does not state that they "
             "dilute with it (VCell's MembraneSubDomain Dilution, vcell-fenics ADR 014): the math predates it; "
             "regenerate it with a current VCell"
         )
-    for compartment in task.math.compartment_subdomains:
+    for compartment in math.compartment_subdomains:
         if compartment.ode_equations:
             raise SimulationTaskError(
                 f"{prefix} has non-diffusing species in {compartment.name!r} "
                 f"({', '.join(eq.name for eq in compartment.ode_equations)}), which the moving front sweeps; the "
                 "FEniCSx moving-boundary path solves diffusing ones only (pure advection needs stabilization)"
             )
-    if front_velocity_dependence(task) == "species-coupled":
+    if velocity_dependence(math, front_velocities) == "species-coupled":
         return [
             f"the front velocity of {membrane.name!r} depends on the species; it is evaluated with the "
             "species of the previous step (an explicit, first-order coupling)"

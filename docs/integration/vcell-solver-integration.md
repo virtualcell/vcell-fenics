@@ -426,6 +426,16 @@ subvolumes meet. Design: [ADR 012](../decisions/012-image-geometry-realization.m
 
 Newest first. One entry per landed step or notable finding.
 
+- **2026-11-28** — **A `.vcml` moving boundary no longer runs on its initial shape.**
+  - **Found** (the #182 spike, on moving_bleb's `.vcml`): pyvcell's VCML reader drops a membrane's front
+    `<Velocity>` (`app.front_velocity` stays `None`), and `cli.load_vcml` never read it, so a moving-boundary
+    `.vcml` ran on a fixed mesh with no warning. The SimulationTask path, which VCell uses, was unaffected.
+  - **Fixed:** `load_vcml` reads the front and `Dilution` from the application's `<MathDescription>`, as
+    `read_simtask` does, and applies the same moving-boundary refusals (`simtask.check_moving_boundary`, shared);
+    the provenance records the front. moving_bleb's `.vcml` is now refused for its image geometry (#182).
+  - **Verified** (`tests/test_cli.py`): a translated disk's centroid moves by `0.2·t`; membrane species without
+    `Dilution` are refused.
+
 - **2026-11-19** — **Stage 4a: one cell moving in 2D (ADR 023).**
   - **What:** a T9 model whose one membrane moves (material, with a tension or a traction, or a growing front)
     runs on the moving partition with no species: `backend/moving_cell.py`, the explicit midpoint rule with `v`
