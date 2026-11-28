@@ -554,3 +554,54 @@ def test_a_vcml_application_with_a_fast_system_is_refused(tmp_path: Path, capsys
     model.write_text(text.replace(marker, fast + marker))
     assert main(["--vcml", str(model), "--out", str(tmp_path / "out")]) == 2
     assert "FastSystem" in capsys.readouterr().err
+
+
+def _moving_efflux_vcml(tmp_path: Path, *, membrane_extra: str = "", variables: str = "") -> Path:
+    """cross_validation's membrane_efflux.vcml (a disk of radius 0.5, `u` inside, an efflux across its membrane)
+    with a front <Velocity> on the membrane: a rigid translation at 0.2 in x."""
+
+    text = (_CV / "membrane_efflux.vcml").read_text()
+    marker = "</MembraneSubDomain>"
+    assert text.count(marker) == 1
+    velocity = "<Velocity><X>0.2</X><Y>0.0</Y></Velocity>"
+    text = text.replace(marker, membrane_extra + velocity + marker)
+    if variables:
+        anchor = '<VolumeVariable Name="u" Domain="cytosol_dom" />'
+        text = text.replace(anchor, anchor + variables)
+    model = tmp_path / "moving.vcml"
+    model.write_text(text)
+    return model
+
+
+def test_a_vcml_moving_boundary_moves(tmp_path: Path) -> None:
+    # pyvcell's reader drops the membrane's front <Velocity>; the .vcml path reads it from the XML, as a
+    # SimulationTask does. Before, the model ran on its initial shape, with no warning.
+    pytest.importorskip("pyvcell.vcml.vcml_reader")
+    model = _moving_efflux_vcml(tmp_path)
+    out = tmp_path / "out"
+    assert main(["--vcml", str(model), "--t-final", "0.2", "--output-dt", "0.1", "--h", "0.1", "--out", str(out)]) == 0
+    bundle = Bundle.open(out / "results.fenics")
+    centroid = bundle.centroid("cytosol_dom")
+    assert centroid is not None
+    assert np.allclose(centroid[-1] - centroid[0], [0.04, 0.0], atol=1e-6)
+    summary = json.loads((out / "results.fenics" / "provenance" / "summary.json").read_text())
+    assert summary["source"]["moving_boundary"]["membrane"] == "membrane_dom"
+    assert summary["source"]["moving_boundary"]["velocity_dependence"] == "prescribed"
+
+
+def test_a_vcml_moving_boundary_outside_the_scope_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # the .vcml path applies the SimulationTask's moving-boundary refusals: here membrane species whose math
+    # does not state that they dilute with the membrane
+    pytest.importorskip("pyvcell.vcml.vcml_reader")
+    species = (
+        '<PdeEquation Name="r" SolutionType="Unknown"><Rate>0.0</Rate><Diffusion>0.1</Diffusion>'
+        "<Initial>1.0</Initial></PdeEquation>"
+    )
+    model = _moving_efflux_vcml(
+        tmp_path, membrane_extra=species, variables='<MembraneVariable Name="r" Domain="membrane_dom" />'
+    )
+    assert main(["--vcml", str(model), "--t-final", "0.1", "--out", str(tmp_path / "out")]) == 2
+    err = capsys.readouterr().err
+    assert "moving-boundary application" in err and "dilute" in err
