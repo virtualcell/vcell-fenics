@@ -1,6 +1,6 @@
 # ADR 025 — Moving boundaries on 2D image geometries
 
-**Date:** 2026-11-29
+**Date:** 2026-11-29, revised 2026-11-29 after an independent review (11 findings, addressed below)
 **Status:** Proposed. Asked for by Jim on 2026-11-28 (issue #182: "are we ready to solve this?"; a spike, then
 this note). Depends on PR #274, which moves the image refusal into the shared `check_moving_boundary`, so that a
 `.vcml` and a SimulationTask are refused, or let through, alike.
@@ -8,19 +8,23 @@ this note). Depends on PR #274, which moves the image refusal into the shared `c
 **Builds on:**
 - Issue #182 (*checked*, opened 2026-09-26): moving boundaries on image geometries are refused on both sides, and a
   plan in four phases: (1) one closed moving compartment with no holes, nothing inside or touching it, not cut by
-  the image edge; (2) holes; (3) nested, non-moving compartments; (4) compartments cut by the image edge. A later
-  comment: VCell's own moving-boundary solver refuses image geometries too
-  (`MovingBoundaryFileWriter.getLevelFunction()`, as quoted there), so FEniCSx would be the only VCell solver for
-  them. Another: a real user model (moving_bleb) has hit the refusal; vcell#2262 tracks VCell's messages.
-- ADR 012 (*checked*, its decision headings): image realization, a label field, conforming boundaries, Netgen.
+  the image edge; (2) holes; (3) nested, non-moving compartments; (4) compartments cut by the image edge. It asks
+  for the refusals "VCell before the run, and vcell-fenics as the backstop". A later comment: VCell's own
+  moving-boundary solver refuses image geometries too (`MovingBoundaryFileWriter.getLevelFunction()`, as quoted
+  there), so FEniCSx would be the only VCell solver for them. Another: a real user model (moving_bleb) has hit
+  the refusal; vcell#2262 tracks VCell's messages.
+- ADR 012 (*checked*, its decision headings): image realization, a label field, conforming boundaries (VTK
+  SurfaceNets), Netgen.
+- ADR 013 decision 4 (cited through `backend/geometry.py` 510–580, *checked*): a volume driven by its membrane is
+  bounded by that membrane alone.
 - ADR 014 (*checked*, `moving_partition.py` 1–24): a prescribed front on a multi-compartment partition. Every
   compartment and membrane moves together; a membrane without a velocity, and the box, are held fixed.
 - ADR 015: each move carries every species' moments (cited through `moving_partition.py` 20–24, *checked*).
 - ADR 016 (*checked*): the whole-partition remesh from its own boundary skeleton (decision 1), contact a stop
-  (decision 5), a front that cannot advance a stop (decision 6), no traced segment far below `h` (decision 7), and
-  2D serial only (decision 8).
+  (decision 5), a front that cannot advance a stop (decision 6), no traced segment far below `h` (decision 7,
+  analytic contours only, below), and 2D serial only (decision 8).
 - PR #274 (*checked*, branch `fix/vcml-moving-boundary` at `ae8b0c5`): `check_moving_boundary` in
-  `pyvcell_bridge/simtask.py` (365–418), used by both loaders.
+  `pyvcell_bridge/simtask.py` (365–418), called by `cli.load_vcml` (213) and the SimulationTask check (331).
 
 ## Context
 
@@ -30,57 +34,78 @@ this note). Depends on PR #274, which moves the image refusal into the shared `c
   before anything is realized: "… on an image-based geometry (subvolumes …); the moving-boundary path does not yet
   run on images". Nothing else in the moving paths looks at the subvolume type (*checked* by searching
   `runner.py`, `moving_partition.py`, `partition_remesh.py`, `ale.py` for "image").
+- **A gap:** `cli.load_pair` (251–288), the native and math+geom YAML pair, never calls `check_moving_boundary`, so
+  a pair with an image subvolume and a moving surface is not refused today; it runs.
 - **VCell:** `FenicsSolver.unsupportedReasons` (`vcell-core/src/main/java/org/vcell/solver/fenics/FenicsSolver.java`
-  256–277 in the local `../vcell` at `3d2e8cc1cf`) adds "The FEniCSx solver does not yet run moving-boundary
-  simulations on image-based geometries" for each image subvolume.
+  273–278 in the local `../vcell` at `3d2e8cc1cf`) adds "The FEniCSx solver does not yet run moving-boundary
+  simulations on image-based geometries" for each image subvolume of a moving-membrane math.
 
 ### The two moving paths (*checked* in `runner.py`)
 
 A prescribed front goes one of two ways (`run_model`, 174–180, 245):
 - **The single-domain ALE path** (`_run_moving`, 627): the species live on one subdomain, either the moving one or
-  the volume a moving membrane encloses (ADR 013). Its 2D remesh (`ale._remesh`, 281–330) meshes the region from
-  **one** closed boundary loop (`BulkBoundaryTrace.boundary_loop`, `core/surface_remap_trace.py` 69, through
-  `ordered_membrane_loop`, which raises "membrane is not a single closed loop", `core/surface_remap_mesh.py` 70,
-  79). Its 3D remesh is `remesh_3d.remesh_region_3d`, which rebuilds the region on a lattice padded around its
-  bounding box (`remesh_3d.py` 324) with no box faces (108).
+  the volume a moving membrane encloses (ADR 013). `assemble` refuses, through `cross_validate`
+  (`assemble.py` 89–91) and `_moving_surface_diagnostics` (`geometry.py` 510–580), a volume carrying equations
+  whose boundary includes a box face or another surface besides its moving membrane. Its 2D remesh
+  (`ale._remesh`, 281–330) meshes the region from **one** closed boundary loop: for a VCell front, whose mesh is
+  the enclosed volume, `BulkBoundaryTrace.boundary_loop()` (`ale.py` 316; `core/surface_remap_trace.py` 69),
+  which orders it with `ordered_membrane_loop` and its "membrane is not a single closed loop"
+  (`core/surface_remap_mesh.py` 70, 79). Its 3D remesh is `remesh_3d.remesh_region_3d`, which rebuilds the region
+  on a lattice padded around its bounding box (`remesh_3d.py` 324) with no box faces (108).
 - **The moving partition** (`_moving_partition_membrane`, 793–800): one moving membrane and equations on more
   than one subdomain, through the multi-compartment solver (ADR 014). It remeshes the whole partition from its
   skeleton in 2D on one process only (`can_remesh`, 991; `partition_remesh.remesh_partition`, 149); elsewhere it
   runs until a move would tangle and stops. The skeleton remesh is tested on nested loops, a membrane ending on
-  the box and a three-region junction (`tests/test_partition_remesh.py` 6, 117). The moving membrane itself
-  must be one closed loop: its slide orders it with `ordered_membrane_loop` (`moving_partition.py` 272–277), in
-  2D on one process. Other membranes are held fixed and checked for contact (`moving_partition.py` 162–168;
-  `tests/test_moving_partition.py` 362).
+  the box and a three-region junction (`tests/test_partition_remesh.py` 6, 117). The moving membrane must be one
+  closed loop for the slide (`ordered_membrane_loop`, `moving_partition.py` 272–277) and for the contact check
+  (406), and both exist only in 2D on one process: under MPI neither runs, for any geometry.
 
-So #182's phases 2 and 3 (holes, nested compartments) are already carried by the moving partition for analytic
-geometries; the issue predates ADRs 014–016 (opened 2026-09-26; ADR 014 added 2026-11-09, ADR 016 2026-11-10,
-*checked* in git). A nested static membrane inside a moving one is not refused for an analytic geometry, but no
-test moves such a partition end to end (*checked*: the moving-partition tests' second membrane is a straight wall
-in a contact-check unit test).
+So of #182's phases 2 and 3, the moving partition already carries one kind of hole: **another subvolume with its
+own, static membrane** (a nucleus inside the cell), held fixed and checked for contact. It is not refused for an
+analytic geometry, but no test moves such a partition end to end (*checked*: the moving-partition tests' second
+membrane is a straight wall in a contact-check unit test, `tests/test_moving_partition.py` 362). It does **not**
+carry the hole most common in a segmentation, **a pocket of the outside label inside the cell**: the moving
+membrane is then two loops, which `ordered_membrane_loop` refuses (above). The issue predates ADRs 014–016 (opened
+2026-09-26; ADR 014 added 2026-11-09, ADR 016 2026-11-10, *checked* in git).
+
+**Islands.** The label field's clean-up absorbs only pieces that smoothing severed: a subvolume with more pieces
+than it has in the image loses its smallest excess pieces, each under 2% of the subvolume (`labels.py` 148,
+152–174). An island present in the raw image (segmentation noise) is kept (*checked*), so the moving cell's label
+in several pieces makes its membrane several loops.
 
 ### Membrane species on a moving front (*checked*)
 
 The moving partition carries diffusing membrane species that dilute with the membrane (ADR 014).
 `check_moving_boundary` refuses non-diffusing ones (`simtask.py` 394–399) and those whose math lacks VCell's
-`Dilution` (400–405), and non-diffusing species in any compartment (406–412).
+`Dilution` (400–405), and non-diffusing species in any compartment (406–412). On a segmented front the dilution
+`ρ ∇_Γ·v_Γ` is the front's normal speed times the curvature, which is rough at the voxel scale, and the front reads
+an area-weighted facet normal (`moving_partition.py` 6–7). The totals do not depend on it (each move carries the
+moments, ADR 015); the local values do (*inferred*).
 
 ### The spike (2026-11-28, not for merge)
 
 moving_bleb (BioModel 294599465): an image geometry with two subvolumes (EC, Cyt), species A in EC and X, B on
-the membrane `Cyt_EC_membrane`, the front `(sobj_Cyt1_EC0_velX, sobj_Cyt1_EC0_velY)`. Its `.vcml` was patched with
-`Dilution="true"` and the front injected (pyvcell's reader drops it; the bug that PR #274 fixes), and the image
-refusal was bypassed. At VCell's `h = 0.04` (132,062 cells):
+the membrane `Cyt_EC_membrane` (A + X → B, so X + B is conserved on the membrane), the front
+`(sobj_Cyt1_EC0_velX, sobj_Cyt1_EC0_velY)`. Its `.vcml` was patched with `Dilution="true"` and the front injected
+(pyvcell's reader drops it; the bug that PR #274 fixes), and the image refusal was bypassed. At VCell's
+`h = 0.04` (132,062 cells), output every 0.1:
 - It ran through the moving partition unchanged: two remeshes at t = 1.4 (132,156 and 132,672 cells), then
   `FrontCannotAdvance` at t = 1.45: "a freshly remeshed mesh tangled on its first move, so the front folds or
   closes on itself there (vcell-fenics ADR 016 decision 6)".
-- The cause is the model's front, not the image path. The front moves along the outward normal, and the segmented
-  boundary has sharp concave corners (one turns by about 65° at t = 0, measured on the realized membrane); a front
-  moving along its normal folds into a cusp at a valley once its displacement exceeds the valley's radius of
-  curvature (ADR 016 decision 6). ADR 016 found the same in its spikes: at `h = 0.04` the image geometry and the
-  35-tooth analytic recast both tangle at t ≈ 1.4–1.5 without a remesh (ADR 016 Context), and with remeshes the
-  image run stopped by contact at t = 1.75 and the 35-tooth recast (at `h = 0.1`) by folding at t = 2.55 (its
-  "Spike results"). The 2026-11-28 run includes decision 7, which ADR 016's image run did not; why it now stops
-  by folding at t = 1.45 rather than by contact at t = 1.75 is *not established*.
+- **X + B** stayed at 2404.33096961 to 1.5e-14 relative from t = 0 to t = 1.4, the last output, written after
+  the first remesh (read from the bundle's `stats`). X and B stayed positive (min X ≥ 8.5; min B rose from its
+  initial 1e-5). No measure of oscillation along the membrane was taken.
+- **Why it stops** (*inferred*): the front moves along the outward normal, and the segmented boundary has sharp
+  concave corners (one turns by about 65° at t = 0, measured on the realized membrane); a front moving along its
+  normal folds into a cusp at a valley once its displacement exceeds the valley's radius of curvature (ADR 016
+  decision 6). ADR 016 found the same kind of stop on moving_bleb's shapes: at `h = 0.04` the image geometry and
+  the 35-tooth analytic recast both tangle at t ≈ 1.4–1.5 without a remesh (its Context).
+- **Not explained:** ADR 016's spike carried the image run by remeshes at t = 1.6 and 1.7 to contact at t = 1.75.
+  That spike had no stop for a fresh mesh that tangles (decision 6 came after it; on the 35-tooth recast it
+  remeshed "20+ times" instead), so where this run stops, it would have remeshed again; that may account for part
+  of the difference (*inferred*). Its first tangle came at t = 1.6, this run's at t = 1.4, which is not explained:
+  its `Δt` is not recorded in ADR 016, and ADR 016's decision 7 does not apply to images (it is in
+  `realize._netgen_box_with_contours`, 620–657, the analytic contour path).
 - Found on the way: a `.vcml` moving boundary ran on its initial shape with no warning (pyvcell's reader drops
   the `<Velocity>`). Fixed by PR #274; moving_bleb's `.vcml` is now refused with the image reason.
 
@@ -91,43 +116,55 @@ refusal was bypassed. At VCell's `h = 0.04` (132,062 cells):
      gets from an analytic geometry: tagged parent mesh, compartment and membrane submeshes, facet tags (*checked*:
      `realize_multi_compartment` takes "any analytic, box-touching or image geometry", `multi_compartment.py` 8).
      The spike ran moving_bleb so, unchanged.
+   - Parity is 2D by choice, not by capability: an analytic 3D moving partition runs, without remeshing, and a 3D
+     image is refused by decision 3.
    - **The options:**
      - **(a) Parity**, as above, with decision 2's refusals for the shapes neither path can carry, whatever the
-       geometry's kind. Nested static compartments, holes on the partition path, membrane species with dilution,
-       and MPI without remeshing are allowed as they are for analytic geometries.
+       geometry's kind. A static subvolume with its own membrane inside the cell, membrane species with dilution,
+       and MPI without remeshing (and, as for analytic geometries, without the slide and the contact check) are
+       allowed.
      - **(b) #182's phase 1 only:** one closed moving compartment, no holes, nothing inside or touching it.
        This refuses for an image what is allowed for an analytic geometry of the same shape, and its reason (the
        phases 2–3 machinery) was written before ADRs 014–016.
    - *Recommendation: (a).*
 
-2. **The refusals: by shape, from the realized geometry, for every geometry kind.**
-   - After realization and before integration, the runner checks the realized moving membrane and refuses, each
-     by name:
-     - **"the moving membrane is not one closed curve"**, with what it is: several pieces (two cells sharing a
-       label), or an open curve (a membrane cut by the image edge, #182 phase 4). Detected on the membrane submesh:
-       every vertex on exactly two segments and one connected component. Today this surfaces as
-       `ordered_membrane_loop`'s bare `ValueError`, at setup on the moving partition (2D, one process) and only
-       at the first remesh on the single-domain path (*inferred* from where `ordered_membrane_loop` is called,
-       `ale.py` 319, `moving_partition.py` 275).
-     - **On the single-domain path only, "the moving region has N boundary loops"** (a hole, #182 phase 2):
-       its remesh needs one (`ale._remesh`). Detected as the number of connected components of the region's
-       exterior facets. The message says that species on both sides of the hole's membrane would take the moving
-       partition, which carries it.
+2. **The refusals: by shape, from the realized geometry, in the runner, for every geometry kind and loader.**
+   - After realization and before assembly, the runner checks the moving membrane and refuses unless it is **one
+     closed curve**, naming what it is instead:
+     - **several closed loops, one inside another:** "the cell's region has N holes (pockets of `<outside>`
+       inside `<inside>`)";
+     - **several closed loops side by side:** "`<inside>` is in N pieces", with their areas, so that a speck of
+       segmentation noise is visible as such;
+     - **an open curve:** "the moving membrane ends on the box (the image edge)" (#182 phase 4).
+   - **How, under MPI too:** the membrane submesh is 1D and small. Each rank sends its owned segments, as pairs
+     of global vertex indices with their coordinates, to rank 0; rank 0 counts each vertex's segments (two for a
+     closed curve) and the connected components, tells nesting from side by side by point-in-polygon, and
+     broadcasts the verdict. This is one check for serial and parallel runs, independent of the slide.
+   - The existing refusal of a single-domain volume bounded by more than its moving membrane (ADR 013,
+     `geometry.py` 510–580) stays as it is; a hole that is another subvolume is refused there on the
+     single-domain path and carried on the moving partition.
    - A front closer to the box or another membrane than `h` as built is not refused: the contact check already
      honours a narrow gap as built (`moving_partition.py` 162–168).
+   - **Pockets and islands are refused, not repaired.** Carrying a membrane of several loops needs a slide and a
+     contact check per loop; absorbing raw islands of the moving cell's label would change the user's geometry.
+     Both are listed in Not decided here.
    - **The options:**
-     - **(a) The realized geometry** in vcell-fenics, as above: one check for analytic and image geometries, on
-       what is meshed. The smoothing of the label field (ADR 012) can join or split thin parts of a
-       segmentation, so the voxels need not show the meshed topology (*inferred*).
+     - **(a) The realized geometry**, in the runner, as above: one check for analytic and image geometries and
+       for every loader (it also closes `load_pair`'s gap), on what is meshed. The smoothing of the label field
+       can join or split thin parts of a segmentation, so the voxels need not show the meshed topology
+       (*inferred*; `labels.py` 334–358 warns when pieces merge or split).
      - **(b) The label image** before realization (connected components, edge contact, flood fill), in
-       `check_moving_boundary`: earlier and cheaper, but a second definition of the shape beside the mesh's, and
-       for images only.
+       `check_moving_boundary`: earlier and cheaper, but a second definition of the shape beside the mesh's, for
+       images only, and not reached by `load_pair`.
      - **(c) Both.**
-   - The image line in `check_moving_boundary` becomes a 2D-only refusal (decision 3).
-   - *Recommendation: (a).* VCell's own pre-check is a follow-up (Not decided here).
+   - **What users see until VCell's side lands:** #182 asked for VCell to refuse first. Until a VCell pre-check
+     exists (Not decided here), a model outside this scope is refused by the solver after submission, after
+     realization, as a failed run with these messages.
+   - *Recommendation: (a).*
 
-3. **3D image geometries stay refused.**
-   - `check_moving_boundary`'s image refusal is kept for `dim == 3`, its message naming 3D.
+3. **3D image geometries stay refused, in the runner.**
+   - The image line leaves `check_moving_boundary`, and the runner refuses a moving model on a 3D image geometry
+     before realization, so the SimulationTask, `.vcml` and pair loaders all meet it.
    - Why (*checked* unless marked):
      - the moving partition does not remesh in 3D (ADR 016 decision 8), and moving_bleb's image tangles in 2D
        without a remesh at t ≈ 1.4–1.5 (ADR 016 Context); a segmented surface's voxel-scale detail would make an
@@ -142,39 +179,69 @@ refusal was bypassed. At VCell's `h = 0.04` (132,062 cells):
 
 4. **Membrane species are in scope, as for an analytic geometry.**
    - Diffusing membrane species with VCell's `Dilution` ride the moving partition (ADR 014); the existing
-     refusals stand (Context). moving_bleb's X and B ran so in the spike.
+     refusals stand (Context).
+   - Evidence: in the spike, X + B was kept to 1.5e-14 relative through t = 1.4, across a remesh, and both
+     stayed positive (Context). The local effect of a rough curvature on the dilution is measured by decision 5's
+     twin, not assumed.
    - *Recommendation: yes.*
 
 5. **The tests.**
    - **The rasterized twin** (#182's verification): the furrow disk, and a disk under a uniform outward front,
-     rasterized into a label image at three voxel sizes and run against the analytic geometry with the same
-     front, `h` and `Δt`, through both paths (species inside only; species inside, outside and on the membrane).
-     Asserted: the area and centroid over time, and each species' total, approach the analytic run's as the
-     voxel size shrinks; the rates are measured and recorded, not asserted, since the realization's error in
-     the voxel size is not established (*inferred* that it is first order at a staircase-smoothed boundary).
+     rasterized into a label image and run against the analytic geometry with the same front, `h` and `Δt`,
+     through both paths (species inside only; species inside, outside and on the membrane).
+     - **Voxel sizes** `2h`, `h` and `h/2`, with `h` fixed. Above `h` the voxels limit the shape; below it the
+       realization at `h` does, so the difference is expected to level off (*inferred*).
+     - **Asserted:** the differences from the analytic run (area and centroid over time, each species' total,
+       and the membrane species' L2 difference on the analytic membrane) do not grow from `2h` to `h` to `h/2`;
+       at `h/2` each is within the analytic run's own change from `h` to `h/2` (its discretisation error), so an
+       image run is as good as the mesh allows. Rates measured and recorded, not asserted.
    - **Conservation:** each species' total across forced remeshes of an image partition, to ADR 016's tolerance
      (`1e-12` of its scale, `partition_remesh.py` 52).
-   - **The refusals** of decisions 2 and 3, through the runner and both loaders: two cells on one label; a cell
-     cut by the image edge; a hole on the single-domain path; a 3D image. And a nested static compartment inside
-     a moving image cell, which runs (decision 1 (a)).
+   - **A static subvolume inside a moving image cell** (a nucleus), and its analytic twin: both run through a
+     forced remesh; totals kept as above; the contact stop fires against the nested membrane when the front is
+     driven onto it.
+   - **The refusals** of decisions 2 and 3, through the runner and all three loaders: a pocket of the outside
+     label inside the cell; two cells on one label, and a one-voxel island; a cell cut by the image edge; a 3D
+     image. Decision 2's check is also run under `mpiexec -n 2` (as `tests/test_realize_mpi.py` runs realization),
+     refusing the same shapes and letting a closed one through to its first output.
    - **moving_bleb, measured, not asserted** (an integration test with its own document, `Dilution` set): it runs
-     through the remeshes to `FrontCannotAdvance`; the time of the stop and the remeshes recorded.
-   - **The `.vcml` and SimulationTask paths:** a 2D image moving model is let through by both (PR #274's shared
-     check).
+     through the remeshes to `FrontCannotAdvance`; the time of the stop, the remeshes and X + B recorded.
+   - **The `.vcml`, SimulationTask and pair paths:** a 2D image moving model is let through by all three.
    - *Recommendation: yes.*
 
 ## Not decided here
 
-- **VCell's side:** lifting the image clause of `FenicsSolver.unsupportedReasons` (`FenicsSolver.java` 269–277)
-  for 2D, a pre-check of the shapes of decision 2, and the messages of vcell#2262. A follow-up in `../vcell` once
+- **VCell's side:** lifting the image clause of `FenicsSolver.unsupportedReasons` (`FenicsSolver.java` 273–278)
+  for 2D, a pre-check of decision 2's shapes, and the messages of vcell#2262. A follow-up in `../vcell` once
   this lands.
+- **A moving membrane of several loops** (pockets, several cells): a slide and a contact check per loop.
+- **Absorbing raw islands** of the moving cell's label below a size.
 - **A moving membrane cut by the image edge** (#182 phase 4): a front with a fixed part on the box.
 - **3D** (decision 3).
 - **Fronts that fold at a segmentation's corners** (the spike): a curvature term in the front law (ADR 019
   decision 4 names it as a later remedy) is the model's choice; smoothing the realized shape beyond ADR 012's is
   not proposed.
-- **Why moving_bleb now stops at t = 1.45 by folding** rather than at t = 1.75 by contact (Context).
+- **Why moving_bleb's first tangle moved from t = 1.6 to t = 1.4** since ADR 016's spike (Context).
 - **A comment on #182** with the spike's result: on Jim's word.
+
+## Review
+
+An independent reviewer, who had not seen the author's conclusions, read the first draft and its cited sources
+(2026-11-29). Each finding was checked in the source before it was acted on. Its findings and what was done:
+
+| # | Severity | Finding | Done |
+|---|---|---|---|
+| 1 | major | The proposed "the moving region has N boundary loops" refusal never fires: `_moving_surface_diagnostics` already refuses a single-domain volume bounded by a box face or another surface, and a same-label pocket is refusal 1's case. | Confirmed (`geometry.py` 510–580, `assemble.py` 89–91). Refusal dropped; the existing check cited (decision 2, Context). |
+| 2 | major | "Holes on the partition path are allowed" overstates: only a hole that is another subvolume with its own membrane is carried; a pocket of the outside label makes the membrane two loops, and "two cells sharing a label" misdescribes it. Raw islands? | Confirmed. Context separates the two kinds of hole; decision 2 names pockets, pieces and open curves separately and refuses pockets and islands; `drop_fragments` checked: it absorbs only pieces smoothing severed, so raw islands are kept. Repair listed in Not decided here. |
+| 3 | major | `cli.load_pair` never calls `check_moving_boundary`, so the 3D refusal has no home on the native path. | Confirmed (`cli.py` 251–288). The 3D refusal and decision 2's checks move to the runner, for all loaders; the gap is noted in Context. |
+| 4 | major | Under MPI the slide and contact check do not run, so a membrane in pieces is not detected; the proposed check needs a parallel definition; no MPI test. | Confirmed (`moving_partition.py` 272, 406). Decision 2 gathers the membrane's segments to rank 0; an `mpiexec -n 2` test added (decision 5). |
+| 5 | major | With `h` fixed, the twin's difference levels off once voxels are below `h`; say how `h` relates to the voxel sizes and what is asserted. | Agreed (*inferred*, as the reviewer said). Voxels `2h`, `h`, `h/2`; non-growth and a bound by the analytic run's own `h`-to-`h/2` change asserted. |
+| 6 | minor–major | Dilution on a segmented front: the curvature is noisy; decision 4 rested on "it ran". Give X + B across the remeshes, sign, and a twin tolerance. | Read from the spike's bundle: X + B to 1.5e-14 through t = 1.4, across the first remesh; both positive. Oscillation not measured (said so). Twin asserts the membrane species' L2 difference. |
+| 7 | minor | Citations: the Java image clause is 273–278; `ale.py` 319 is the codim-1 branch, a VCell front reaches `boundary_loop()` at 316. | Confirmed; both corrected. |
+| 8 | minor | Parity vs 3D: a 3D analytic moving partition runs, so the 3D image refusal is a choice. | Agreed; decision 1 says parity is 2D by choice. |
+| 9 | minor | A nested static compartment has no end-to-end test; assert conservation and contact against it, with an analytic twin. | Added to decision 5. |
+| 10 | minor | #182 asked for a VCell pre-check first; until then users fail after submission. | Said in decision 2. |
+| 11 | minor | "The model's front, not the image path" is asserted while the t = 1.75 → 1.45 change is unexplained; check ADR 016's spike parameters. | Marked *inferred*. Checked: ADR 016's spike had no decision 6 stop (it remeshed again where this run stops), and its decision 7 does not apply to images (the first draft wrongly said this run differed by it); its `Δt` is not recorded, so the earlier first tangle stays unexplained (Not decided here). |
 
 ## References
 
