@@ -426,6 +426,15 @@ subvolumes meet. Design: [ADR 012](../decisions/012-image-geometry-realization.m
 
 Newest first. One entry per landed step or notable finding.
 
+- **2026-11-29** — **ADR 025 proposed: moving boundaries on 2D image geometries (#182).**
+  - **Proposed:** in 2D an image geometry runs wherever an analytic geometry of the same shape runs; the moving
+    membrane must be one closed curve, checked on the realized mesh in the runner for every loader (holes, pieces
+    and an open curve refused by name, under MPI too); 3D images stay refused, in the runner; diffusing membrane
+    species with `Dilution` in scope; a rasterized twin, conservation, a nested static compartment, the refusals
+    and moving_bleb (measured) as tests. Reviewed independently (11 findings, addressed).
+  - **Found:** `load_pair` never applied the moving-boundary refusals (closed by decision 2).
+  - **Next:** Jim's decisions on ADR 025.
+
 - **2026-11-28** — **A `.vcml` moving boundary no longer runs on its initial shape.**
   - **Found** (the #182 spike, on moving_bleb's `.vcml`): pyvcell's VCML reader drops a membrane's front
     `<Velocity>` (`app.front_velocity` stays `None`), and `cli.load_vcml` never read it, so a moving-boundary
