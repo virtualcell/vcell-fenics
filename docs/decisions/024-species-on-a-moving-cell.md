@@ -1,7 +1,8 @@
 # ADR 024 — Stage 5b: species on a moving cell
 
 **Date:** 2026-11-19, revised 2026-11-28 after an independent review (17 findings, addressed below)
-**Status:** Proposed. Asked for by Jim on 2026-11-19 ("start on stage 5b"). The rear-edge instability found by the
+**Status:** Accepted (Jim, 2026-11-29): decisions 1–7 as recommended — 1 (a), one loop with `integrate_moving_cell`
+as a wrapper; 2 (b), the midpoint predictor; 3; 4; 5; 6; 7 as listed. Asked for by Jim on 2026-11-19 ("start on stage 5b"). The rear-edge instability found by the
 spike is deferred to its own note (Jim, 2026-11-19: "defer it (c), I don't like grid-scale smoothing as a crutch for
 an unstable model or an unstable numerical method — not yet anyway").
 
