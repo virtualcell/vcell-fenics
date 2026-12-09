@@ -62,11 +62,15 @@ from vcell_fenics.pyvcell_bridge.importer import VcellImportError
 from vcell_fenics.pyvcell_bridge.overrides import OverrideError
 from vcell_fenics.pyvcell_bridge.simtask import (
     SimulationTaskError,
+    check_moving_boundary,
     check_supported,
+    diluting_membranes_of,
     fast_system_refusal,
     fast_system_subdomains,
+    front_velocities_of,
     front_velocity_dependence,
     read_simtask,
+    velocity_dependence,
 )
 from vcell_fenics.runner import ModelInput, RunError, RunOptions, run_model, uniform_output_times
 from vcell_fenics.runner import log as _log
@@ -141,16 +145,17 @@ def detect_format(document: object) -> str:
     )
 
 
-def _vcml_fast_systems(path: Path, application: str) -> tuple[str, ...]:
-    """The subdomains of ``application``'s math (in the ``.vcml`` XML) that carry a VCell FastSystem."""
+def _vcml_math_element(path: Path, application: str) -> Any:
+    """``application``'s ``<MathDescription>`` element in the ``.vcml`` XML, or None. What pyvcell's reader
+    drops (a FastSystem, a membrane's front ``<Velocity>``, ``Dilution``) is read from it, as for a
+    SimulationTask."""
 
     from lxml import etree
 
     for spec in etree.parse(str(path)).getroot().iter("{*}SimulationSpec"):
         if spec.get("Name") == application:
-            math = next(spec.iter("{*}MathDescription"), None)
-            return fast_system_subdomains(math) if math is not None else ()
-    return ()
+            return next(spec.iter("{*}MathDescription"), None)
+    return None
 
 
 def load_vcml(path: Path, *, application: str | None = None, simulation: str | None = None) -> ModelInput:
@@ -181,7 +186,8 @@ def load_vcml(path: Path, *, application: str | None = None, simulation: str | N
         )
     if app.math_description is None:
         raise CliError(f"{path}: application {app.name!r} carries no generated math description")
-    fast = _vcml_fast_systems(path, app.name)
+    math_element = _vcml_math_element(path, app.name)
+    fast = fast_system_subdomains(math_element) if math_element is not None else ()
     if fast:  # pyvcell's reader drops a FastSystem, so it is read from the XML (see simtask.fast_system_subdomains)
         raise CliError(f"{path}: application {app.name!r}: {fast_system_refusal(fast)}")
     if app.geometry is None:
@@ -199,7 +205,22 @@ def load_vcml(path: Path, *, application: str | None = None, simulation: str | N
     elif sims:
         sim = sims[0]
 
-    gd, md = _import_vcell(app.geometry, app.math_description)
+    # A moving boundary: pyvcell's reader drops the membrane's front <Velocity> (app.front_velocity stays None),
+    # so without this the model would run on its initial shape, silently.
+    fronts = front_velocities_of(math_element) if math_element is not None else ()
+    front = None
+    if fronts:
+        notes = check_moving_boundary(
+            f"{path.name}: application {app.name!r}, a moving-boundary application",
+            fronts,
+            app.geometry,
+            app.math_description,
+            diluting_membranes_of(math_element),
+        )
+        for note in notes:
+            _log(f"warning: {note}")
+        front = fronts[0]
+    gd, md = _import_vcell(app.geometry, app.math_description, front_velocity=front)
     provenance: dict[str, Any] = {
         "kind": "vcml",
         "file": str(path),
@@ -207,6 +228,13 @@ def load_vcml(path: Path, *, application: str | None = None, simulation: str | N
         "application": app.name,
         "simulation": sim.name if sim is not None else None,
     }
+    if front is not None:
+        provenance["moving_boundary"] = {
+            "membrane": front.surface_name,
+            "velocity": [str(front.velocity_x), str(front.velocity_y)]
+            + ([str(front.velocity_z)] if gd.dim == 3 else []),
+            "velocity_dependence": velocity_dependence(app.math_description, fronts),
+        }
     return ModelInput(
         geometry=gd,
         math=md,
