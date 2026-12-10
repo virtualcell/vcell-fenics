@@ -1,26 +1,37 @@
-"""One cell moving in 2D: a cell force balance whose membrane moves, with no species (ADR 023; stage 4a).
+"""One cell moving in 2D: a cell force balance whose membrane moves, with or without species on the cell (ADR 023,
+stage 4a; ADR 024, stage 5b).
 
-The multi-compartment solver hands this path a T9 model whose one member is bounded by one moving membrane
-(`integrate_multi_compartment` with ``motion_membrane``). The membrane is either
+The multi-compartment solver hands a T9 model whose one member is bounded by one moving membrane
+(`integrate_multi_compartment` with ``motion_membrane``) to this module's stride loop, `stride_moving_cell`. The
+membrane is either
 
 - **material:** it moves with the member's material, `motion: {kind: unknown, variable: v}` (ADR 018 decision 2), so
   its velocity is `trace(v)`; it may carry a tension (semi-implicit, ADR 018 decision 5) or an applied traction;
-- **a growing front:** a prescribed velocity that reads `trace(v)`, the area and the normal (ADR 019 decision 5),
-  with zero traction or held at `v = 0`, and no tension.
+- **a growing front:** a prescribed velocity that reads `trace(v)`, the species' traces, the area and the normal
+  (ADR 019 decision 5), with zero traction or held at `v = 0`, and no tension.
 
-**The stride** (ADR 023 decision 3) is the explicit midpoint rule on the moving partition (`MovingPartition`,
-ADRs 014–016). With `F(x)` the front's velocity on the geometry `x` (solve `v` on `x`, then the front law, with
-`geom.normal` and `region_size` on `x`), a stride from `xⁿ` solves on `xⁿ` and moves half a stride by `F(xⁿ)` to
-the midpoint mesh, then solves there and moves the other half by `2F(x^{n+½}) − F(xⁿ)`, so in total
+**The stride** (ADR 023 decision 3; ADR 024 decision 2) is the explicit midpoint rule on the moving partition
+(`MovingPartition`, ADRs 014–016), for the motion and the member's species together. With `F(x, m, t)` the front's
+velocity (solve `v` on `x` from `m`, then the front law), a stride from `tⁿ` to `tⁿ⁺¹ = tⁿ + Δt`:
+
+1. solve `vⁿ` on `xⁿ` from `mⁿ`;
+2. move half a stride by `D₁ = (Δt/2)·F(xⁿ, mⁿ, tⁿ)` to `x^{n+½}`, carrying `mⁿ`'s moments;
+3. **predictor:** integrate the species over `[tⁿ, t^{n+½}]` on `x^{n+½}`, `vⁿ` held, mesh velocity `D₁/(Δt/2)`,
+   giving `m*`;
+4. solve `v^{n+½}` from `m*` and evaluate `D₂ = (Δt/2)(2F(x^{n+½}, m*, t^{n+½}) − F(xⁿ, mⁿ, tⁿ))`, unmade;
+5. **corrector:** restore `mⁿ` and integrate over `[tⁿ, tⁿ⁺¹]` on `x^{n+½}`, `v^{n+½}` held, mesh velocity
+   `(D₁ + D₂)/Δt` (decision 3: the stride's own displacement), giving `mⁿ⁺¹`;
+6. move by `D₂`, carrying `mⁿ⁺¹`'s moments.
+
+With no species, steps 3 and 5 drop out and the stride is ADR 023's: two solves, two half-moves,
 `x^{n+1} = xⁿ + Δt·F(x^{n+½})`, second order in `Δt`. Each solve's semi-implicit tension uses the length of the
-half-move it drives (decision 4); the sizes the front and the force balance read are re-measured after every move
-(decision 5). Nothing is rebuilt after a move: with one member, the force balance lives on the member's submesh,
-which the partition moves in place (decision 6). After a remesh the caller assembles all of it afresh on the new
-partition and continues from ``t_start``.
+half-move it drives (ADR 023 decision 4); the sizes the front and the force balance read are re-measured after every
+move (ADR 023 decision 5). Nothing is rebuilt after a move; after a remesh the caller assembles all of it afresh on
+the new partition and continues from ``t_start``. A remesh needed before step 6 leaves the second half pending; on
+the new mesh it is made by forward Euler, `(Δt/2)·F(x, mⁿ⁺¹, t^{n+½})` from a fresh solve (ADR 024 decision 5).
 
-**The scope** (decision 7) is checked by `moving_cell_scope`, which refuses by name what is outside it. A
-stride interrupted by a remesh makes its second half on the new mesh by forward Euler from a fresh solve (the
-first half's velocity is the old mesh's).
+**The scope** (ADR 023 decision 7; ADR 024 decision 6) is checked by `moving_cell_scope`, which refuses by name what
+is outside it.
 """
 
 from __future__ import annotations
@@ -34,14 +45,14 @@ import numpy as np
 from dolfinx import fem
 
 from vcell_fenics.backend.cell_force_balance import (
+    CellForceBalance,
     ForceBalanceError,
     _is_zero,
-    assemble_cell_force_balance,
-    build_members_mesh,
     t9_equation,
 )
 from vcell_fenics.formalism.parser import parse
 from vcell_fenics.formalism.schema import (
+    REGION_SPACE,
     BCDirichlet,
     MathDescription,
     MotionPrescribedVelocity,
@@ -51,15 +62,21 @@ from vcell_fenics.formalism.schema import (
 
 MembraneKind = Literal["material", "front"]
 
+# how the summary names the stride (ADR 024 decision 5, an approximation beside Δt, h, rtol and atol)
+SCHEME = "explicit midpoint, two solves per stride; species by a midpoint predictor-corrector"
+SCHEME_NO_SPECIES = "explicit midpoint, two solves per stride"
+
 
 @dataclass(frozen=True)
 class MovingCellScope:
-    """A model in stage 4a's scope: its member, the membrane bounding it, and how that membrane moves."""
+    """A model in the moving cell's scope: its member, the membrane bounding it, how that membrane moves, and the
+    member's species."""
 
     member: str
     membrane: str
     kind: MembraneKind
     tension: bool  # a material membrane with a tension: the force balance carries the semi-implicit term
+    species: tuple[str, ...] = ()  # the member's `bulk_radv_diff` species, in declaration order (ADR 024 d6)
 
 
 def moving_membrane_of(md: MathDescription) -> str | None:
@@ -92,8 +109,9 @@ def _held(md: MathDescription, eq: TemplateEquation, boundary: str) -> bool:
 
 
 def moving_cell_scope(md: MathDescription, geometry: object, membrane: str) -> MovingCellScope:
-    """Check that `md` on `geometry`, moving `membrane`, is in stage 4a's scope (ADR 023 decision 7), and return it.
-    Refused by name: species or region variables (stage 5b), 3D, more than one process, several members, a member
+    """Check that `md` on `geometry`, moving `membrane`, is in the moving cell's scope (ADR 023 decision 7, ADR 024
+    decision 6), and return it. Refused by name: species in the medium, membrane species, region variables, a
+    member species that is not a diffusing `bulk_radv_diff`, 3D, more than one process, several members, a member
     touching the box, any other membrane, and the membrane conditions with no use case yet."""
 
     from vcell_fenics.backend.multi_compartment import MultiCompartmentGeometry
@@ -102,12 +120,8 @@ def moving_cell_scope(md: MathDescription, geometry: object, membrane: str) -> M
     eq = t9_equation(md)
 
     def refuse(reason: str) -> ForceBalanceError:
-        return ForceBalanceError(f"MovingCellScope: {reason} (stage 4a, ADR 023 decision 7)")
+        return ForceBalanceError(f"MovingCellScope: {reason} (ADR 023 decision 7, ADR 024 decision 6)")
 
-    others = [e for e in md.equations if e is not eq]
-    if others:
-        names = [e.variable for e in others if isinstance(e, TemplateEquation)]
-        raise refuse(f"species or region variables {names} on a moving cell wait for stage 5b")
     if geometry.parent_mesh.geometry.dim != 2:
         raise refuse("a moving cell runs in 2D only; 3D is a later stage")
     if geometry.parent_mesh.comm.size > 1:
@@ -121,6 +135,37 @@ def moving_cell_scope(md: MathDescription, geometry: object, membrane: str) -> M
     (member,) = members
     if member not in geometry.compartments:
         raise refuse(f"the member {member!r} has no cells in the realized geometry {geometry.name!r}")
+    region = {v.name for v in md.variables if v.space == REGION_SPACE}
+    kinds = {s.name: s.kind for s in md.subdomains}
+    species: list[str] = []
+    for other in md.equations:
+        if other is eq:
+            continue
+        name = other.variable
+        if name in region or (isinstance(other, TemplateEquation) and other.template == "region_ode"):
+            raise refuse(f"the region variable {name!r} on a moving cell: its region's size changes in time")
+        if kinds.get(other.subdomain) == "surface":
+            raise refuse(
+                f"the membrane species {name!r} on {other.subdomain!r}: a species on a solved membrane (its "
+                f"`ρ∇_Γ·v_Γ`) is a later stage"
+            )
+        if other.subdomain != member:
+            raise refuse(
+                f"the species {name!r} in {other.subdomain!r}, beside the moving cell: only the member {member!r} "
+                f"carries species on a moving cell"
+            )
+        if not isinstance(other, TemplateEquation) or other.template != "bulk_radv_diff":
+            template = other.template if isinstance(other, TemplateEquation) else type(other).__name__
+            raise refuse(
+                f"{name!r} on the member {member!r} is governed by {template!r}; the member's species ride "
+                f"{eq.variable!r} as 'bulk_radv_diff' (ADR 020 decision 4)"
+            )
+        if "diffusion" not in other.terms or _is_zero(parse(other.terms["diffusion"])):
+            raise refuse(
+                f"the non-diffusing species {name!r} on the member {member!r}: pure transport on a moving mesh needs "
+                f"stabilization (#186)"
+            )
+        species.append(name)
     if geometry.compartments[member].faces:
         raise refuse(f"the member {member!r} touches the box ({sorted(geometry.compartments[member].faces)}): stage 4c")
     if set(geometry.membranes) != {membrane}:
@@ -130,6 +175,14 @@ def moving_cell_scope(md: MathDescription, geometry: object, membrane: str) -> M
     part = geometry.membranes[membrane]
     if member not in (part.inside, part.outside):
         raise refuse(f"the moving membrane {membrane!r} does not bound the member {member!r}")
+    for bc in md.boundary_conditions:
+        if bc.variable in species and bc.boundary == membrane:
+            # the same rule as `member_species` at a stationary front (ADR 021 decision 3), not a new decision
+            raise refuse(
+                f"a {bc.kind} BC on {bc.variable!r} at the moving membrane {membrane!r}: the medium carries no "
+                f"species, so a flux there is an unbalanced source; a member species takes the natural zero total "
+                f"flux relative to its edge, as at a stationary front (ADR 021 decision 3)"
+            )
     sub = next(s for s in md.subdomains if s.name == membrane)
     on_membrane = [bc for bc in md.boundary_conditions if bc.variable == eq.variable and bc.boundary == membrane]
     surface = eq.surfaces.get(membrane, {})
@@ -145,7 +198,7 @@ def moving_cell_scope(md: MathDescription, geometry: object, membrane: str) -> M
             raise refuse(f"an applied traction on the growing front {membrane!r} has no use case yet")
         if any(not (isinstance(bc, BCDirichlet) and _is_zero(parse(bc.expression))) for bc in on_membrane):
             raise refuse(f"a growing front {membrane!r} is free or held at {eq.variable} = 0, not given a velocity")
-    return MovingCellScope(member, membrane, kind, kind == "material" and "tension" in surface)
+    return MovingCellScope(member, membrane, kind, kind == "material" and "tension" in surface, tuple(species))
 
 
 @dataclass
@@ -159,6 +212,178 @@ class MovingCellResult:
     solves: int
     needs_remesh: bool = False
     pending_move: tuple[float, float] | None = None
+
+
+@dataclass
+class CellSpecies:
+    """The member's species, as the stride needs them (ADR 024 decisions 2 and 3); the multi-compartment solver
+    builds it. Absent for a cell with no species."""
+
+    # the states (which the force balance reads) and the views (the front's traces), from the integrator's vector
+    sync: Callable[[], None]
+    carry: Callable[[Callable[[], None]], None]  # make a mesh move, carrying every species' nodal moments through it
+    integrate: Callable[[float, float, np.ndarray], None]  # over [t0, t1] on the mesh as it is, the mesh velocity held
+    save: Callable[[], Callable[[], None]]  # the species as they are; calling the result restores them
+    fields: Callable[[], dict[str, fem.Function]]  # every species by name, for an output
+
+
+def stride_moving_cell(
+    *,
+    scope: MovingCellScope,
+    velocity_name: str,
+    balance: CellForceBalance,
+    motion: object,
+    remeasure: Callable[[], None],
+    species: CellSpecies | None,
+    t_start: float,
+    stride_ends: Sequence[float],
+    output_times: Sequence[float],
+    on_output: Callable[[float, dict[str, fem.Function]], None] | None,
+    on_progress: Callable[[float], None] | None,
+    pending_move: tuple[float, float] | None,
+    stop_for_remesh: bool,
+    fresh: bool,
+    velocity_override: Callable[[float, fem.Function], None] | None,
+) -> MovingCellResult:
+    """The moving cell's strides from ``t_start`` over ``stride_ends`` (the module docstring), on a partition the
+    caller has assembled: its force balance, its `MovingPartition` (``motion``) and, with species, their
+    operations. ``remeasure`` re-measures the sizes after every move. ``on_output(t, fields)`` at each of
+    ``output_times``, which must be stride ends, with the velocity solved there (the next stride's first solve).
+    With ``stop_for_remesh`` it returns early, ``needs_remesh`` set, when a cell has degraded or a move would tangle
+    the mesh (undone); ``fresh``, a geometry just remeshed, must take its first move or the front cannot advance.
+    A ``pending_move`` (the second half of a stride left undone) is made first, by forward Euler from a fresh
+    solve. With species, a stride stopped before its second half has integrated them to its end: the result's
+    ``final_time`` is the stride's end; with none, it is the stride's midpoint."""
+
+    from vcell_fenics.backend.discrete import MeshTangled
+    from vcell_fenics.backend.moving_partition import FrontCannotAdvance, MovingPartition
+
+    assert isinstance(motion, MovingPartition)
+    membrane = scope.membrane
+    ends = [float(e) for e in stride_ends]
+    velocity = balance.velocity
+    solves = 0
+    solved = False
+
+    def solve(t_now: float, length: float) -> None:
+        """`v` on the geometry as it is now, from the species as they are, its tension linearized over the
+        half-move it drives (ADR 023 decision 4)."""
+        nonlocal solves, solved
+        if species is not None:
+            species.sync()
+        if velocity_override is not None:
+            velocity_override(t_now, velocity)
+        else:
+            balance.solve(t_now, semi_implicit_dt=length if scope.tension else None)
+        solves += 1
+        solved = True
+
+    def half_move(t_front: float, t_end: float, length: float, *, midpoint_of: np.ndarray | None = None) -> bool:
+        """Prepare and make one half-move, its front reading `sim.t` at ``t_front``; False if the mesh needs a remesh
+        first (the move undone)."""
+        if stop_for_remesh and not fresh_mesh[0] and motion.degraded():
+            return False
+        if species is not None:
+            species.sync()  # the front's traces read the species as they are
+        motion.prepare(t_end, length, midpoint_of=midpoint_of, t_front=t_front)
+        return make_move(t_end)
+
+    def make_move(t_end: float) -> bool:
+        """Make the prepared move, carrying the species; False if it would tangle the mesh (undone)."""
+        try:
+            if species is not None:
+                species.carry(motion.apply)
+            else:
+                motion.apply()
+        except MeshTangled as error:
+            if fresh_mesh[0]:
+                raise FrontCannotAdvance(
+                    f"the moving membrane {membrane!r} cannot advance at t = {t_end:g}: a freshly remeshed mesh "
+                    f"tangled on its first move, so the front folds or closes on itself there (vcell-fenics ADR 016 "
+                    f"decision 6). {error}"
+                ) from error
+            if not stop_for_remesh:
+                raise
+            return False
+        fresh_mesh[0] = False
+        remeasure()
+        return True
+
+    fresh_mesh = [fresh]
+    recorded = sorted(output_times) if on_output is not None else []
+
+    def at_output(t_now: float) -> bool:
+        return any(abs(t_now - r) <= 1.0e-12 * max(1.0, abs(r)) for r in recorded)
+
+    def next_half(t_now: float) -> float:
+        later = [e for e in ends if e > t_now + 1.0e-12 * max(1.0, abs(t_now))]
+        return 0.5 * (later[0] - t_now) if later else 0.0
+
+    def output(t_now: float) -> None:
+        assert on_output is not None
+        solve(t_now, next_half(t_now))  # this output's velocity is the next stride's first solve
+        fields = species.fields() if species is not None else {}
+        on_output(t_now, {**fields, velocity_name: velocity})
+
+    def stopped(t_now: float, pending: tuple[float, float] | None = None) -> MovingCellResult:
+        return MovingCellResult(velocity, t_now, strides, solves, needs_remesh=True, pending_move=pending)
+
+    t, strides = t_start, 0
+    if pending_move is not None:  # the second half of a stride, made on the new mesh by forward Euler
+        t_move, length = pending_move
+        solve(t_move - length, length)
+        if not half_move(t_move - length, t_move, length):
+            return stopped(t, pending_move)
+        solved = False
+        t = t_move
+        if on_progress is not None:  # the stride is complete only now, on either route
+            on_progress(t)
+        if on_output is not None and at_output(t):  # recorded once, on the new mesh, after the redone move
+            output(t)
+    elif on_output is not None and t <= 0.0 and at_output(t):
+        output(t)
+    for t_end in ends:
+        if t_end <= t + 1.0e-12 * max(1.0, abs(t)):
+            continue
+        half = 0.5 * (t_end - t)
+        if not solved:
+            solve(t, half)  # step 1: vⁿ from mⁿ
+        solved = False
+        if not half_move(t, t + half, half):  # step 2: D₁ = (Δt/2)·F(xⁿ, mⁿ, tⁿ)
+            return stopped(t)
+        first = motion.membrane_velocity.x.array.copy()
+        if species is None:
+            solve(t + half, half)
+            solved = False
+            if not half_move(t + half, t_end, half, midpoint_of=first):
+                strides += 1  # the first half done; the second waits for the new mesh
+                return stopped(t + half, (t_end, half))
+        else:
+            d1 = motion.parent_velocity.x.array * half  # the displacement just made
+            restore = species.save()  # mⁿ, carried to x^{n+½}
+            species.integrate(t, t + half, d1 / half)  # step 3: the predictor, vⁿ held, giving m*
+            solve(t + half, half)  # step 4: v^{n+½} from m*
+            solved = False
+            species.sync()
+            d2 = motion.prepare(t_end, half, midpoint_of=first, t_front=t + half)  # D₂, unmade
+            restore()
+            species.integrate(t, t_end, (d1 + d2) / (2.0 * half))  # step 5: the corrector, v^{n+½} held
+            # step 6: the second half-move by D₂, carrying mⁿ⁺¹ (or left pending for the new mesh)
+            if stop_for_remesh and not fresh_mesh[0] and motion.degraded():
+                strides += 1
+                return stopped(t_end, (t_end, half))
+            if not make_move(t_end):
+                strides += 1
+                return stopped(t_end, (t_end, half))
+        t = t_end
+        strides += 1
+        if on_progress is not None:
+            on_progress(t)
+        if on_output is not None and at_output(t):
+            output(t)
+    if not solved:
+        solve(t, 0.0)
+    return MovingCellResult(velocity, t, strides, solves)
 
 
 def integrate_moving_cell(
@@ -176,133 +401,51 @@ def integrate_moving_cell(
     stop_for_remesh: bool = False,
     velocity_override: Callable[[float, fem.Function], None] | None = None,
 ) -> MovingCellResult:
-    """Move one cell by its force balance from ``t_start`` to ``t_final`` over ``stride_ends`` (the module
-    docstring). ``on_output(t, {v: velocity})`` at each of ``output_times``, which must be stride ends, with the
-    velocity solved on that geometry (it is the next stride's first solve). With ``stop_for_remesh`` it returns
-    early, ``needs_remesh`` set, when a cell has degraded or a move would tangle the mesh (undone); a
-    ``pending_move`` (the second half of a stride left undone) is then made first on the next geometry, by a
-    forward-Euler half-move from a fresh solve, since the first half's velocity belongs to the old mesh."""
+    """Move one cell with no species by its force balance from ``t_start`` to ``t_final`` over ``stride_ends`` (the
+    module docstring): a thin wrapper over `integrate_multi_compartment`, which runs a moving cell with or without
+    species (ADR 024 decision 1). ``on_output(t, {v: velocity})`` at each of ``output_times``, which must be stride
+    ends. With ``stop_for_remesh`` it returns early, ``needs_remesh`` set; a ``pending_move`` is then made first on
+    the next geometry, by forward Euler from a fresh solve."""
 
-    from vcell_fenics.backend.discrete import MeshTangled
-    from vcell_fenics.backend.moving_partition import FrontCannotAdvance, MovingPartition
-    from vcell_fenics.backend.multi_compartment import MultiCompartmentGeometry, _measures
+    from vcell_fenics.backend.multi_compartment import MultiCompartmentGeometry, integrate_multi_compartment
 
     assert isinstance(geometry, MultiCompartmentGeometry)
-    scope = moving_cell_scope(md, geometry, membrane)
-    eq = t9_equation(md)
     ends = [float(e) for e in stride_ends]
     if not ends or abs(ends[-1] - t_final) > 1.0e-12 * max(1.0, abs(t_final)) or any(b <= a for a, b in pairwise(ends)):
         raise ValueError(f"stride_ends must rise strictly to t_final = {t_final}: {ends}")
-    marks = [t_start, *ends]
-    missed = [t for t in output_times if not any(abs(t - e) <= 1.0e-12 * max(1.0, abs(e)) for e in marks)]
-    if on_output is not None and missed:
-        raise ValueError(f"output times {missed} are not stride ends: a moving cell records only at a stride's end")
-
-    balance = assemble_cell_force_balance(
-        md, geometry, prebuilt=build_members_mesh(md, geometry), semi_implicit_dt=1.0 if scope.tension else None
-    )
-    velocity = balance.velocity
-    motion = MovingPartition(
+    result = integrate_multi_compartment(
         md,
         geometry,
-        membrane,
-        traces={},
-        vector_traces={eq.variable: velocity},
-        velocity=f"trace({eq.variable})" if scope.kind == "material" else None,
+        t_final=t_final,
+        output_times=output_times,
+        on_output=on_output,
+        on_progress=on_progress,
+        motion_membrane=membrane,
+        stride_ends=ends,
+        t_start=t_start,
+        pending_move=pending_move,
+        stop_for_remesh=stop_for_remesh,
+        velocity_override=velocity_override,
     )
-    size_constants = [*motion.size_constants, *balance.size_constants]
-    surface_tags = {name: m.facet_tag for name, m in geometry.membranes.items()}
-
-    def remeasure() -> None:
-        geometry.sizes |= _measures(geometry, surface_tags)
-        for name, constant in size_constants:
-            constant.value = geometry.sizes[name]
-
-    remeasure()  # the sizes of the geometry as handed over (a remeshed one included)
-    solves = 0
-
-    def solve(t_now: float, length: float) -> None:
-        """`v` on the geometry as it is now, its tension linearized over the half-move it drives."""
-        nonlocal solves
-        if velocity_override is not None:
-            velocity_override(t_now, velocity)
-        else:
-            balance.solve(t_now, semi_implicit_dt=length if scope.tension else None)
-        solves += 1
-
-    fresh = pending_move is not None or t_start > 0.0  # a geometry just remeshed: its first move must succeed
-
-    def half_move(t_end: float, length: float, midpoint_of: np.ndarray | None = None) -> bool:
-        """One half-move; False if the mesh needs a remesh first (the move undone)."""
-        nonlocal fresh
-        if stop_for_remesh and not fresh and motion.degraded():
-            return False
-        try:
-            motion.advance(t_end, length, midpoint_of=midpoint_of)
-        except MeshTangled as error:
-            if fresh:
-                raise FrontCannotAdvance(
-                    f"the moving membrane {membrane!r} cannot advance at t = {t_end:g}: a freshly remeshed mesh "
-                    f"tangled on its first move (vcell-fenics ADR 016 decision 6). {error}"
-                ) from error
-            if not stop_for_remesh:
-                raise
-            return False
-        fresh = False
-        remeasure()
-        return True
-
-    recorded = sorted(output_times) if on_output is not None else []
-
-    def at_output(t_now: float) -> bool:
-        return any(abs(t_now - r) <= 1.0e-12 * max(1.0, abs(r)) for r in recorded)
-
-    def next_half(t_now: float) -> float:
-        later = [e for e in ends if e > t_now + 1.0e-12 * max(1.0, abs(t_now))]
-        return 0.5 * (later[0] - t_now) if later else 0.0
-
-    t, strides, solved = t_start, 0, False
-    if pending_move is not None:  # the second half of a stride, redone on the new mesh by forward Euler
-        t_move, length = pending_move
-        solve(t_move - length, length)
-        if not half_move(t_move, length):
-            return MovingCellResult(velocity, t, strides, solves, needs_remesh=True, pending_move=pending_move)
-        t = t_move
-    if on_output is not None and at_output(t):
-        solve(t, next_half(t))
-        solved = True
-        on_output(t, {eq.variable: velocity})
-    for t_end in ends:
-        if t_end <= t + 1.0e-12 * max(1.0, abs(t)):
-            continue
-        half = 0.5 * (t_end - t)
-        if not solved:
-            solve(t, half)
-        solved = False
-        if not half_move(t + half, half):
-            return MovingCellResult(velocity, t, strides, solves, needs_remesh=True)
-        first = motion.membrane_velocity.x.array.copy()
-        solve(t + half, half)
-        if not half_move(t_end, half, midpoint_of=first):
-            # the first half is done; the second waits for the new mesh (made there by forward Euler)
-            return MovingCellResult(velocity, t + half, strides, solves, needs_remesh=True, pending_move=(t_end, half))
-        t = t_end
-        strides += 1
-        if on_progress is not None:
-            on_progress(t)
-        if on_output is not None and at_output(t):
-            solve(t, next_half(t))  # this stride's output is the next stride's first solve
-            solved = True
-            on_output(t, {eq.variable: velocity})
-    if not solved:
-        solve(t, 0.0)
-    return MovingCellResult(velocity, t, strides, solves)
+    assert result.velocity is not None
+    return MovingCellResult(
+        result.velocity,
+        result.final_time,
+        result.strides,
+        result.solves,
+        needs_remesh=result.needs_remesh,
+        pending_move=result.pending_move,
+    )
 
 
 __all__ = [
+    "SCHEME",
+    "SCHEME_NO_SPECIES",
+    "CellSpecies",
     "MovingCellResult",
     "MovingCellScope",
     "integrate_moving_cell",
     "moving_cell_scope",
     "moving_membrane_of",
+    "stride_moving_cell",
 ]

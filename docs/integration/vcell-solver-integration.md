@@ -426,6 +426,33 @@ subvolumes meet. Design: [ADR 012](../decisions/012-image-geometry-realization.m
 
 Newest first. One entry per landed step or notable finding.
 
+- **2026-12-09** — **Stage 5b: species on a moving cell (ADR 024).**
+  - **Built:** one stride loop for a moving cell with or without species (`moving_cell.stride_moving_cell`, driven
+    by `integrate_multi_compartment`; `integrate_moving_cell` a thin wrapper). The explicit midpoint rule with a
+    predicted midpoint for the species; their mesh velocity the stride's own displacement, `(D₁ + D₂)/Δt`, with
+    `MovingPartition.advance` split into `prepare` and `apply`; `sim.t` read at each half-move's start. A remesh
+    before the second half-move leaves it pending, made on the new mesh by forward Euler. Scope: 2D, one process,
+    one member, diffusing `bulk_radv_diff` species on it; medium species, membrane species, region variables and
+    non-diffusing species refused by name, and a species condition at the moving membrane (ADR 021 decision 3's
+    rule at a stationary front, kept). The summary records the scheme, the solves and the remeshes; its `run` keys
+    changed for a moving cell (`motion` became `scheme`; `steps` only with species), which nothing reads: VCell
+    reads the bundle's manifest (`FenicsBundle`), whose segment `motion` is unchanged.
+  - **Measured** (`tests/test_moving_cell_species.py`): the species' total kept to 4e-15 over moves and 1e-14
+    across a forced remesh; a uniform `m` on a uniformly expanding cell stays uniform to 4e-11, against 3e-3 with
+    the first half-move's velocity (decision 3's negative control); E4-ZV's transient (h = 0.15, to t = 0.5,
+    Δt = 0.05 … 0.00625): area orders 3.15, 2.19, centroid 1.66, 1.72, `max m` 0.51, 1.52. **E4-ZS0 meets
+    vcell-core's criteria** to t = 30 (h = 0.1, Δt = 0.05, 600 strides, 1201 solves, 4291 steps): myosin kept to
+    8.4e-13, peak 0.1375, `min m / mean` 0.81, the centroid travels 0.021 in all (< 0.05), roundness 0.19% (≤ 5%).
+  - **Found:**
+    - a moving partition stopped in its last stride with the second half-move pending could not restart (no
+      stride ends left); the runner now passes `t_final`. The prescribed-front route had the same gap.
+    - a stride's first integrator step, carried from the last (0.05), landed one ulp short of the stride's end
+      (7.95 + 0.05 < 8.0); the integrator then took a 1e-15 step whose BDF history gave NaN, and E4-ZS0 stopped
+      at t = 8, at steady state, where the corrector covers its stride in one step. The first step is now the
+      interval itself when the carried step covers it (`_first_step`), on the fixed-skeleton strides too.
+  - **Next:** the rear-edge instability of E4-ZV and E4-ZS (deferred to its own note), and reporting to vcell-core
+    on Jim's word.
+
 - **2026-11-28** — **A `.vcml` moving boundary no longer runs on its initial shape.**
   - **Found** (the #182 spike, on moving_bleb's `.vcml`): pyvcell's VCML reader drops a membrane's front
     `<Velocity>` (`app.front_velocity` stays `None`), and `cli.load_vcml` never read it, so a moving-boundary

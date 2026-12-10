@@ -332,8 +332,10 @@ def member_species(md: MathDescription, geometry: MultiCompartmentGeometry) -> t
     - **species in the other compartments and on membranes elsewhere,** coupled across a held membrane by its
       flux conditions: on a held membrane `v = 0`, so a flux there is relative to the material;
     - **refused by name:** several members, a non-diffusing species on the member, a membrane species on a
-      membrane bounding the member (its `ρ∇_Γ·v_Γ` is stage 5b), and at a stationary front, where the material
-      crosses the edge, any species' BC and any region variable.
+      membrane bounding the member (its `ρ∇_Γ·v_Γ` is a later stage, ADR 024 decision 6), and at a stationary
+      front, where the material crosses the edge, any species' BC and any region variable. A moving membrane is
+      refused here: a moving cell runs with it as the multi-compartment solver's ``motion_membrane``, in
+      `moving_cell_scope` (ADR 024 decision 6).
 
     Returns the member's name and its carried species' equations, in declaration order."""
 
@@ -364,7 +366,7 @@ def member_species(md: MathDescription, geometry: MultiCompartmentGeometry) -> t
         elif other.subdomain in bounding:
             raise ForceBalanceError(
                 f"SpeciesNotYetSupported: {other.variable!r} lives on the membrane {other.subdomain!r}, which bounds "
-                f"the member {member!r}; membrane species on a cell's membrane wait for stage 5b (ADR 021 decision 3)"
+                f"the member {member!r}; membrane species on a cell's membrane are a later stage (ADR 024 decision 6)"
             )
     if not species:
         raise ForceBalanceError(
@@ -383,13 +385,13 @@ def member_species(md: MathDescription, geometry: MultiCompartmentGeometry) -> t
         still = isinstance(front, MotionPrescribedVelocity) and _is_zero(parse(front.velocity))
         if isinstance(front, MotionPrescribedVelocity) and not still:
             raise ForceBalanceError(
-                f"MovingSkeleton: the membrane {name!r} is a growing front, so it moves, held or not; species on a "
-                f"moving cell wait for stage 5b (ADR 021 decision 3)"
+                f"MovingSkeleton: the membrane {name!r} is a growing front, so it moves, held or not: a moving cell "
+                f"with species runs with it as the motion_membrane (ADR 024)"
             )
         if name not in held and not still:
             raise ForceBalanceError(
                 f"MovingSkeleton: the membrane {name!r} is neither held at {eq.variable} = 0 nor a stationary "
-                f"front, so it would move; species on a moving cell wait for stage 5b (ADR 021 decision 3)"
+                f"front, so it would move: a moving cell with species runs with it as the motion_membrane (ADR 024)"
             )
         if still and name not in held:  # a front held at v = 0 is a held membrane
             stationary.add(name)

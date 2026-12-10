@@ -160,7 +160,8 @@ def _scope_error(raw: dict[str, Any], description: GeometryDescription | None = 
     return str(refused.value)
 
 
-def test_a_species_on_the_moving_cell_is_refused_until_5b() -> None:
+def test_a_species_on_the_moving_cell_is_in_scope() -> None:
+    """ADR 024 decision 6 lifts 4a's refusal: a diffusing `bulk_radv_diff` species on the member is carried."""
     raw = _front()
     md = raw["math_description"]
     md["variables"].append({"name": "m", "subdomain": "cell"})
@@ -174,7 +175,8 @@ def test_a_species_on_the_moving_cell_is_refused_until_5b() -> None:
             "initial_condition": "1",
         }
     )
-    assert "['m'] on a moving cell wait for stage 5b" in _scope_error(raw)
+    scope = moving_cell_scope(load_dict(raw), realize_multi_compartment(_disk(), h=0.3), "pm")
+    assert scope.species == ("m",) and scope.kind == "front"
 
 
 def test_a_front_with_a_tension_or_a_traction_is_refused() -> None:
