@@ -366,22 +366,19 @@ def check_moving_boundary(
     prefix: str, front_velocities: tuple[Any, ...], geometry: Any, math: Any, diluting_membranes: frozenset[str]
 ) -> list[str]:
     """What the FEniCSx moving-boundary path solves (vcell-fenics tracker "Moving boundaries"): a 2D or
-    3D analytic geometry, one moving membrane with a front <Velocity>, and species only in the
-    volume it encloses: the membrane moves, that volume's material stays at rest, and its mesh follows
-    the membrane (ADR 013). Everything else is refused, each with its own reason, rather than solved on
-    the initial shape. ``prefix`` names the document in each refusal. Returns non-fatal notes."""
+    3D geometry, one moving membrane with a front <Velocity>, diffusing species in the volume it encloses
+    (ADR 013) and, on the moving partition, outside it and on the membrane with VCell's Dilution (ADRs
+    014–016). Everything else here is refused, each with its own reason, rather than solved on the initial
+    shape. ``prefix`` names the document in each refusal. Returns non-fatal notes.
+
+    The geometry's kind is not checked here (ADR 025): the runner refuses a 3D image geometry and checks the
+    moving membrane's shape on the realized mesh, for every loader, analytic and image alike."""
 
     if not front_velocities:
         raise SimulationTaskError(f"{prefix} has no membrane <Velocity>, so the front's motion is unknown")
     dim = getattr(geometry, "dim", None)
     if dim not in (2, 3):
         raise SimulationTaskError(f"{prefix} in {dim}D; the FEniCSx moving-boundary path is 2D or 3D")
-    images = [sv.name for sv in getattr(geometry, "subvolumes", ()) if sv.subvolume_type.value == "image"]
-    if images:
-        raise SimulationTaskError(
-            f"{prefix} on an image-based geometry (subvolumes {', '.join(images)}); the moving-boundary path "
-            "does not yet run on images"
-        )
     if len(front_velocities) > 1:
         moving = ", ".join(repr(f.surface_name) for f in front_velocities)
         raise SimulationTaskError(f"{prefix} moves several membranes ({moving}); one moving front is supported")

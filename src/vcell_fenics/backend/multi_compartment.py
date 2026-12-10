@@ -584,7 +584,12 @@ def integrate_multi_compartment(
     if motion_membrane is not None:
         from vcell_fenics.backend.moving_partition import MovingPartition
 
-        bulk_species = [eq.variable for eq in field_eqs if eq.subdomain in geometry.compartments]
+        # the front reads the traces of the species beside the moving membrane only: a static subvolume's species
+        # (a nucleus inside the moving cell, ADR 025 decision 1) has no nodes on it to trace
+        beside = {geometry.membranes[motion_membrane].inside, geometry.membranes[motion_membrane].outside}
+        bulk_species = [
+            eq.variable for eq in field_eqs if eq.subdomain in geometry.compartments and eq.subdomain in beside
+        ]
         if cell_scope is not None:
             assert balance is not None and velocity is not None and t9 is not None
             motion = MovingPartition(

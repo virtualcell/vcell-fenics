@@ -183,6 +183,8 @@ def run_model(
     multi = (not moving and _is_multi_compartment(model)) or moving_partition is not None or force_balance is not None
     if moving_partition is not None:
         moving = []
+    if moving or moving_partition is not None:
+        _refuse_a_3d_image_front(model)
     if not multi and force_balance is None:
         _refuse_region_variables(model.math)
         options = _scheme_for_nonlinear(model, options)
@@ -688,6 +690,8 @@ def _run_moving(
     log(f"realizing geometry {model.geometry.name!r} (dim {model.geometry.dim}) at h = {options.h:g}")
     with _logged_geometry_warnings():
         geometry: Geometry = realize(model.geometry, h=options.h, comm=comm)
+    if moving[0] in geometry.subdomains and geometry.subdomains[moving[0]].kind == "surface":
+        _check_moving_membrane_shape(model, geometry.mesh_of(moving[0]), moving[0])
     cells = mesh_cell_count(geometry.mesh_of(domain))
     status.phase(COMPILING)
     log(f"assembling a moving problem on {domain!r} (fe_degree {options.fe_degree}, {cells} cells)")
@@ -757,6 +761,33 @@ def _run_moving(
         ) from error
     # under the method of lines, the adaptive integrator's own steps (the strides are the mesh moves)
     return cells, state.steps if mol else steps, dt_max, state.remesh_count, steps
+
+
+def _refuse_a_3d_image_front(model: ModelInput) -> None:
+    """A prescribed front on a 3D image geometry waits for ADR 025's part 2 (the 3D single-domain path with a
+    rank-0 remesh and a locally conservative transfer, decisions 3, 3.1 and 3.2): refused here, before anything
+    is realized or written, whichever loader the model came through."""
+
+    images = [sv.name for sv in model.geometry.subvolumes if sv.type == "image"]
+    if model.geometry.dim == 3 and images:
+        raise RunError(
+            f"a moving boundary on a 3D image-based geometry (subvolumes {', '.join(images)}) is not run yet: "
+            "vcell-fenics ADR 025 lifts it on the single-domain path in its part 2 (a 2D image runs)"
+        )
+
+
+def _check_moving_membrane_shape(model: ModelInput, mesh: Any, membrane: str) -> None:
+    """Refuse, by name, a moving membrane that is not one closed curve (2D) or surface (3D), on the realized mesh
+    and for every geometry kind and loader (ADR 025 decision 2; `backend.membrane_shape`)."""
+
+    from vcell_fenics.backend.membrane_shape import MembraneShapeError, check_moving_membrane
+
+    surface = next((s for s in model.geometry.surfaces if s.name == membrane), None)
+    inside, outside = (surface.inside, surface.outside) if surface is not None else ("the cell", "the outside")
+    try:
+        check_moving_membrane(mesh, membrane, inside, outside)
+    except MembraneShapeError as error:
+        raise RunError(str(error)) from error
 
 
 def _named(problem: DiscreteProblem, names: list[str]) -> list[tuple[str, Any]]:
@@ -879,6 +910,8 @@ def _run_multi_compartment(
                 wanted.add(inside)
         with _logged_geometry_warnings():
             geometry = realize_multi_compartment(model.geometry, h=options.h, compartments=wanted, comm=comm)
+        if motion_membrane is not None and motion_membrane in geometry.membranes:
+            _check_moving_membrane_shape(model, geometry.membranes[motion_membrane].mesh, motion_membrane)
     missing = sorted(name for name in variables if name not in geometry.compartments and name not in geometry.membranes)
     if missing:
         raise RunError(

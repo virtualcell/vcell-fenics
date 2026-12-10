@@ -411,6 +411,9 @@ subvolumes meet. Design: [ADR 012](../decisions/012-image-geometry-realization.m
 | I4 | **Realize** (`_realize_image_partition`): 2D SplineGeometry, 3D direct Netgen surface; vectorized facet tagging; the interface-coupled wall fix; warnings logged. | ✅ #172 |
 | I5 | **End to end + cross-validation**: a PDE model on VCell's tutorial image through the CLI; `cross_validation/image_nuclear*.py` vs fvsolver (filling curve 1.7 %, field 0.8 % relL2 at h = 1 µm); robust pinch repair and a boundary-smoothing fallback; the image in the container warm-up; the two-compartment solver refuses several species per compartment clearly. | ✅ #173; image `sha-a651c4b` (multi-arch, plus SIF) |
 | I6 | **VCell**: lift the image refusal in `FenicsSolver.unsupportedReasons` (keep refusing images in moving-boundary apps); bump the default image and the vcell-fluxcd pin. | ✅ virtualcell/vcell#2094 (merged 2026-09-23): default image `sha-a651c4b`; vcell-fluxcd #56 pinned to match (for the user to merge). |
+| I7 | **Moving boundaries on 2D images** ([ADR 025](../decisions/025-moving-boundaries-on-2d-image-geometries.md) part 1): the image refusal lifted for 2D; the moving membrane's shape checked on the realized mesh in the runner (`backend/membrane_shape.py`, curves and surfaces, MPI on rank 0), for every geometry kind and loader; a 3D image front refused in the runner until part 2. | branch `feat/025-image-moving-2d` |
+| I8 | **Moving boundaries on 3D images** (ADR 025 part 2): the single-domain path, the rank-0 remesh under MPI (3.1), libsupermesh in the 3D remesh with a boundary-layer sliver correction (3.2), the thin-feature check at `t = 0`, the 3D furrow twin. | ☐ |
+| I9 | **VCell**: lift `FenicsSolver`'s image refusal for 2D moving-boundary apps; a pre-check of ADR 025 decision 2's shapes; vcell#2262's messages. | ☐ |
 
 ## Risks and open questions
 
@@ -429,6 +432,53 @@ subvolumes meet. Design: [ADR 012](../decisions/012-image-geometry-realization.m
 ## Progress
 
 Newest first. One entry per landed step or notable finding.
+
+- **2026-12-10** — **Moving boundaries on 2D image geometries (ADR 025, part 1).**
+  - **Built:**
+    - `check_moving_boundary` no longer refuses an image geometry.
+    - The runner checks the moving membrane on the realized mesh (`backend/membrane_shape.py`). It must be one
+      closed curve (2D) or surface (3D). Other shapes are refused by name:
+      - "encloses N holes (pockets of `<outside>` inside `<inside>`)";
+      - "`<inside>` is in N pieces (areas …)";
+      - "ends on the box (the image edge …)";
+      - "touches itself".
+    - The check runs for analytic and image geometries and for all three loaders; the pair loader met no
+      moving-boundary refusal before.
+    - Under MPI each rank's owned facets are gathered to rank 0, which decides and broadcasts.
+    - A 3D image front is refused in the runner, before anything is realized, until part 2.
+  - **Found and fixed:** a species in a static compartment that does not touch the moving membrane (a nucleus
+    inside a moving cell) was traced onto the moving membrane, which failed ("nodes have no coincident twin"),
+    for analytic geometries too. The front now traces only the species beside the moving membrane.
+  - **Measured** (`tests/test_image_moving_boundary.py`; the image is VCell's vertex-centred lattice):
+    - **Fast tests:** a translating image cell moves exactly as the analytic one (to 1e-12) and keeps every total.
+      Membrane species ride an image partition, with C + B kept to 1e-12.
+    - **Refusal tests:** pocket, pieces, a one-voxel-wide speck and a cell cut by the image edge, each refused by
+      name, through the SimulationTask, `.vcml` and pair loaders.
+    - **Rasterized twins** (integration): the furrow (single domain, h = 0.6) and the partition's disk with a
+      membrane species (h = 0.5), at voxel sizes 2h, h, h/2. Area differences from the analytic run:
+
+      | Case | 2h | h | h/2 | Analytic run's own h → h/2 change |
+      |---|---|---|---|---|
+      | Furrow | 6.1 % | 1.7 % | 0.95 % | 0.06 % |
+      | Partition | 24.8 % | 6.9 % | 5.4 % | 0.03 % |
+
+      - Totals follow the area. Below h the label field, resampled and smoothed at ≈ h (ADR 012), limits the
+        shape, so the differences level off as the ADR expected.
+      - Its bound (within the analytic run's own h → h/2 change at h/2) does **not** hold for the area. That is
+        the realization's smoothing bias, larger at a smaller radius/h; it is recorded, not asserted.
+    - **Image partition remesh** (ω = 5): three remeshes, every total to 6e-14.
+    - **A static nucleus inside a moving cell**, analytic and image: carried through 2–3 remeshes, totals to
+      ~1e-14. Shrinking the cell onto it fires the contact stop against `nm`: t = 0.825 analytic (0.835
+      expected), 0.725 image.
+    - **Shape-check verdicts** on realized image membranes agree on one and two processes.
+    - **An L-shaped segmented cell** pushed out along its normal stops by self-contact at its inner corner at
+      t = 0.96, with X + B kept to 1.3e-14 (measured, not asserted; moving_bleb's VCML is not in the
+      repository).
+  - **Found, not fixed (outside part 1):** both moving paths fail under MPI with analytic geometries as well. The
+    single-domain path stops with "non-positive or non-finite cell volume (min=0)" on its first move; the analytic
+    partition did not finish within 15 minutes; the image partition fails in the front's node matching. So no
+    moving run under MPI is tested; ADR 025 decision 3.1's MPI work meets this first.
+  - **Next:** part 2 (I8), VCell's side (I9).
 
 - **2026-12-10** — **ADR 025 accepted: moving boundaries on image geometries (#182).**
   - **Decided** (Jim, 2026-12-10): 1 (a), 2 (a), 4 and 5 as recommended; **3 (b)**, not the recommendation: a 3D
