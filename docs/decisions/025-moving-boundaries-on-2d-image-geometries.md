@@ -4,7 +4,8 @@
 **Status:** Accepted (Jim, 2026-12-10): 1 (a), parity in 2D; 2 (a), the realized geometry; **3 (b), the 3D
 single-domain path allowed, measured against a sphere twin** (not the recommendation, which was (a)); 4, membrane
 species in scope; 5, the tests. Decisions 1, 2, 3 and 5 and the title are amended to match 3 (b), marked "Amended
-2026-12-10". Asked for by Jim on 2026-11-28 (issue #182: "are we ready to solve this?"; a spike, then
+2026-12-10"; a second independent review of the amendments (Review, second round) added **decisions 3.1 and 3.2,
+proposed and awaiting Jim**. Asked for by Jim on 2026-11-28 (issue #182: "are we ready to solve this?"; a spike, then
 this note). Builds on PR #274 (merged 2026-12-09, `e333f3d`), which moves the image refusal into the shared `check_moving_boundary`, so that a
 `.vcml` and a SimulationTask are refused, or let through, alike.
 
@@ -46,7 +47,7 @@ this note). Builds on PR #274 (merged 2026-12-09, `e333f3d`), which moves the im
 ### The two moving paths (*checked* in `runner.py`)
 
 A prescribed front goes one of two ways (`run_model`, 174–180, 245):
-- **The single-domain ALE path** (`_run_moving`, 627): the species live on one subdomain, either the moving one or
+- **The single-domain ALE path** (`_run_moving`, 646): the species live on one subdomain, either the moving one or
   the volume a moving membrane encloses (ADR 013). `assemble` refuses, through `cross_validate`
   (`assemble.py` 89–91) and `_moving_surface_diagnostics` (`geometry.py` 510–580), a volume carrying equations
   whose boundary includes a box face or another surface besides its moving membrane. Its 2D remesh
@@ -57,11 +58,11 @@ A prescribed front goes one of two ways (`run_model`, 174–180, 245):
   on a lattice padded around its bounding box (`remesh_3d.py` 324) with no box faces (108).
 - **The moving partition** (`_moving_partition_membrane`, 793–800): one moving membrane and equations on more
   than one subdomain, through the multi-compartment solver (ADR 014). It remeshes the whole partition from its
-  skeleton in 2D on one process only (`can_remesh`, 991; `partition_remesh.remesh_partition`, 149); elsewhere it
+  skeleton in 2D on one process only (`can_remesh`, 1017; `partition_remesh.remesh_partition`, 149); elsewhere it
   runs until a move would tangle and stops. The skeleton remesh is tested on nested loops, a membrane ending on
   the box and a three-region junction (`tests/test_partition_remesh.py` 6, 117). The moving membrane must be one
   closed loop for the slide (`ordered_membrane_loop`, `moving_partition.py` 272–277) and for the contact check
-  (406), and both exist only in 2D on one process: under MPI neither runs, for any geometry.
+  (set up at 324–339, used at 432–434), and both exist only in 2D on one process: under MPI neither runs, for any geometry.
 
 So of #182's phases 2 and 3, the moving partition already carries one kind of hole: **another subvolume with its
 own, static membrane** (a nucleus inside the cell), held fixed and checked for contact. It is not refused for an
@@ -148,7 +149,15 @@ the membrane `Cyt_EC_membrane` (A + X → B, so X + B is conserved on the membra
      reads the moving membrane as a surface: one closed surface (each edge on exactly two triangles, one
      connected component). Several components are refused by name as pieces, or as pockets when one encloses
      another (point in polyhedron); an edge on one triangle only is a surface ending on the box (the image edge),
-     which `remesh_3d`'s padded lattice cannot carry (decision 3).
+     which `remesh_3d`'s padded lattice cannot carry (decision 3). An edge on more than two triangles (two parts
+     of the region touching along an edge, which voxel corners can produce) is refused as "the surface touches
+     itself". Under MPI the check is made on rank 0 with global vertex indices, as in 2D.
+   - **Why pockets and pieces are refused in 3D** (*second review*): in 2D for want of a per-loop slide and
+     contact check; in 3D the single-domain path has neither even for one surface, and `remesh_3d` rebuilds from
+     the mesh's own boundary with no single-component assumption found. The 3D refusal is a choice, to keep one
+     shape rule in both dimensions until a several-surface region is tested; it says so.
+   - **Thin features in 3D** (decision 3): the check also measures `local_thickness` on the realized surface and
+     refuses a region thinner than the remesh can carry, naming it as the image's feature.
    - The existing refusal of a single-domain volume bounded by more than its moving membrane (ADR 013,
      `geometry.py` 510–580) stays as it is; a hole that is another subvolume is refused there on the
      single-domain path and carried on the moving partition.
@@ -179,18 +188,62 @@ the membrane `Cyt_EC_membrane` (A + X → B, so X + B is conserved on the membra
    - **Refused, in the runner, before realization:** a 3D image on the moving partition (species outside the
      cell or on its membrane), so the SimulationTask, `.vcml` and pair loaders all meet it. The image line leaves
      `check_moving_boundary`.
-   - **What the 3D path does not give** (*checked* unless marked), recorded as the run's approximations:
-     - its transfer across a remesh is globally, not locally, conservative: interpolation and a rescale of the
-       total (`remesh_3d.py` 1–40; #181);
-     - its remeshed surface only approximates the old one, and its lattice is padded around the region with no
-       box faces (`remesh_3d.py` 108, 324), so a region touching the box is refused by decision 2;
-     - a segmented surface's voxel-scale detail may make an early tangle or a pinch-off (`PinchOffError`) likely
-       (*inferred* from the 2D spike: moving_bleb's image tangles at t ≈ 1.4); decision 5's twin measures it.
+   - **What the 3D path does not give today** (*checked* unless marked):
+     - **Local conservation across a remesh.** The transfer interpolates and rescales the total by one factor
+       (`core/bulk_remap_mesh.remap_bulk_function_3d`, 94–116; `remesh_3d.py` 40–41; #181). The conservative
+       transfer the 2D partition uses, libsupermesh (`core/supermesh.py`, ADR 016 decisions 3 and 9), already
+       intersects tetrahedra and is tested at `d = 3` (total to 1e-12, linear fields reproduced, a lumped variant
+       that stays non-negative: `tests/test_core_supermesh.py` 31, 54); it is not wired into the 3D remesh. #181
+       predates it and still lists it as an option. What wiring it in leaves is #181's item 2: `remesh_3d` keeps
+       the old *volume*, not the old boundary (SurfaceNets on a sampled signed distance, a partial vertex snap,
+       then every boundary node offset to restore the volume, `_restore_volume`, 223–250), so Ω_new and Ω_old
+       differ by slivers about a lattice cell thick, whose mass a projection over Ω_old ∩ Ω_new loses or leaves
+       empty. Decision 3.2.
+     - **MPI.** `remesh_region_3d` is serial (`remesh_3d.py` 86): it builds the surface from each rank's own
+       exterior facets (253–271) and locates lattice nodes in the local mesh only (333–335). `_run_moving` has no
+       process-count guard (`runner.py` 646–760), unlike the partition's `can_remesh` (1017), so under `mpiexec` a
+       3D run would go to its first remesh and then fail (*inferred*). Decision 3.1.
+     - **Thin features.** Every 3D remesh raises `PinchOffError` where the region is thinner than twice the mesh
+       floor, i.e. under `h` (`remesh_3d.py` 93–100), with a message about "a neck closing toward a split". A
+       thin protrusion of a segmentation is not a closing neck; it would stop the run at its first remesh with
+       that message. Decision 2's 3D check therefore measures `local_thickness` at `t = 0` and refuses, naming
+       the image's thin feature and the `h` that would carry it.
+     - **Size.** Realization meshes the whole box, up to `_MAX_IMAGE_TETS` = 4M tetrahedra (`realize.py` 101),
+       and `remesh_3d` builds a lattice over the region's bounding box at a spacing down to `h/4` with point
+       location on every node, in serial (`remesh_3d.py` 328–335): a cell 100 `h` across is about 64M lattice
+       nodes (*inferred*). The 3D furrow tests cover a ball of radius ≈ 5.5 at `h = 1`. The run's log states the
+       lattice size before each remesh; a limit is set from decision 5's measurement, not guessed here.
+     - Its remeshed surface only approximates the old one, and its lattice has no box faces (`remesh_3d.py` 108,
+       324): a region touching the box is refused (decision 2; ADR 013's check refuses a box face on this path
+       already, `geometry.py` 510–580).
    - **Why the partition stays refused in 3D:** it does not remesh in 3D (ADR 016 decision 8), so a segmented
      front would run only until its first tangle; and it has no 3D slide or contact check (`moving_partition.py`
-     272, 406).
+     274, 324–339).
    - **The options** (as proposed): (a) keep 3D refused; (b) allow the single-domain path in 3D, measured against
      the sphere twin. *Recommendation was (a)*, until a 3D ADR (ADR 016 decision 8's items); **Jim chose (b).**
+
+   **3.1. MPI on the 3D single-domain path** (*proposed 2026-12-10, awaiting Jim*).
+   - **(a) Refuse a 3D moving run on more than one process,** by name, before realization, for analytic and image
+     geometries alike (the same gap exists for an analytic 3D front today), until the remesh is parallel.
+   - **(b) Remesh on rank 0:** gather the mesh, remesh and transfer there, and distribute the new mesh. The
+     image realization already meshes serially on rank 0 (`realize.py` 99), so this has a precedent; it costs a
+     gather per remesh.
+   - *Recommendation: (a)* now, with (b) as the follow-up once 3.2 lands (the transfer would be gathered too).
+
+   **3.2. A locally conservative 3D transfer** (*proposed 2026-12-10, awaiting Jim*; the project's goal is local
+   conservation in 2D and 3D).
+   - **(a) Wire libsupermesh into the 3D remesh in this ADR's implementation,** for analytic and image
+     geometries: `core/supermesh.py`'s projection over Ω_old ∩ Ω_new, with the slivers' mass corrected on the
+     boundary layer only (#181's option (c): the boundary cells take the difference, the interior is untouched),
+     the lumped variant by default for positivity (as the 2D partition's transfer allows, ADR 016 decision 3),
+     and the correction's size logged at each remesh. Acceptance as #181's (linear fields exact and the total to
+     round-off on coinciding domains; the 3D furrow's correction confined to the boundary layer), and the
+     memory at image scale measured (ADR 016 decision 8 records a 132k → 105k tetrahedra spike in 6.8 s, memory
+     untested at scale; the kernel allocates every candidate pair).
+   - **(b) Ship the 3D image path with the global rescale,** recorded as its approximation, and do (a) under
+     #181 as its own increment.
+   - *Recommendation: (a).* The kernel exists and is tested in 3D; the remaining work is the sliver correction
+     and wiring, not a new transfer, and without it every 3D moving row stays globally conservative only.
 
 4. **Membrane species are in scope, as for an analytic geometry.**
    - Diffusing membrane species with VCell's `Dilution` ride the moving partition (ADR 014); the existing
@@ -215,11 +268,18 @@ the membrane `Cyt_EC_membrane` (A + X → B, so X + B is conserved on the membra
    - **A static subvolume inside a moving image cell** (a nucleus), and its analytic twin: both run through a
      forced remesh; totals kept as above; the contact stop fires against the nested membrane when the front is
      driven onto it.
-   - **The 3D sphere twin** (*amended 2026-12-10*, decision 3 (b)): a ball under a uniform outward front,
-     rasterized at voxel sizes `2h`, `h` and `h/2`, against the analytic ball, on the single-domain path with
-     species inside: the same non-growth and bound as the 2D twin for the volume, the centroid and the species'
-     total; the total's drift across each 3D remesh recorded against #181's global correction (it is corrected
-     to the total, so local error is what the twin's field difference shows).
+   - **The 3D twin** (*amended 2026-12-10*, decision 3 (b); revised after the second review): a uniform outward
+     front on a centred ball is an exact dilation, so it never triggers a remesh, and a uniform field is copied
+     exactly; it would show nothing. Instead: the 3D furrow's front (`tests/test_moving_boundary_run.py` 162,
+     183, which does remesh) on a ball with a **non-uniform** initial species, rasterized at voxel sizes `2h`,
+     `h` and `h/2`, against the analytic ball, plus one run with remeshes forced at fixed times. Asserted as the
+     2D twin for the volume, the centroid, the waist and the species field; the **uncorrected** transfer's mass
+     change at each remesh logged (as #181's table did with `conserve=False`), since the rescaled total is exact
+     by construction. Under 3.2 (a), the boundary-layer correction's size is asserted small instead.
+   - **Thin features:** a 3D image with a protrusion thinner than `h` is refused at `t = 0` by decision 2's
+     check, not stopped at its first remesh.
+   - **Under MPI:** per 3.1 — (a) a 3D moving run on two processes is refused by name; (b) it is run through at
+     least one remesh under `mpiexec -n 2`.
    - **The refusals** of decisions 2 and 3, through the runner and all three loaders: a pocket of the outside
      label inside the cell; two cells on one label, and a one-voxel island; a cell cut by the image edge; in 3D,
      the same three as surfaces, and a 3D image on the moving partition. Decision 2's check is also run under `mpiexec -n 2` (as `tests/test_realize_mpi.py` runs realization),
@@ -238,7 +298,8 @@ the membrane `Cyt_EC_membrane` (A + X → B, so X + B is conserved on the membra
 - **A moving membrane of several loops** (pockets, several cells): a slide and a contact check per loop.
 - **Absorbing raw islands** of the moving cell's label below a size.
 - **A moving membrane cut by the image edge** (#182 phase 4): a front with a fixed part on the box.
-- **3D on the moving partition**, and local conservation of the 3D remesh (#181): a 3D ADR (decision 3).
+- **3D on the moving partition** (no 3D partition remesh, slide or contact check): a 3D ADR. Local
+  conservation of the 3D remesh is decision 3.2.
 - **Fronts that fold at a segmentation's corners** (the spike): a curvature term in the front law (ADR 019
   decision 4 names it as a later remedy) is the model's choice; smoothing the realized shape beyond ADR 012's is
   not proposed.
@@ -263,6 +324,26 @@ An independent reviewer, who had not seen the author's conclusions, read the fir
 | 9 | minor | A nested static compartment has no end-to-end test; assert conservation and contact against it, with an analytic twin. | Added to decision 5. |
 | 10 | minor | #182 asked for a VCell pre-check first; until then users fail after submission. | Said in decision 2. |
 | 11 | minor | "The model's front, not the image path" is asserted while the t = 1.75 → 1.45 change is unexplained; check ADR 016's spike parameters. | Marked *inferred*. Checked: ADR 016's spike had no decision 6 stop (it remeshed again where this run stops), and its decision 7 does not apply to images (the first draft wrongly said this run differed by it); its `Δt` is not recorded, so the earlier first tangle stays unexplained (Not decided here). |
+
+### Second round (2026-12-10): the amendments for decision 3 (b)
+
+An independent reviewer, who had not seen the author's reasoning, read the amended passages against
+`remesh_3d.py`, `ale.py`, `runner.py`, `realize.py`, `moving_partition.py`, `core/supermesh.py` and its tests, the
+3D furrow tests and #181. It found no analytic-only assumption blocking a 3D image region on the single-domain path
+(`remesh_3d` needs only the current tetrahedral mesh and builds its own signed distance), and confirmed the
+lattice padding, the missing box faces, the global rescale and the 3D partition's refusal. Each finding was checked
+in the source before it was acted on.
+
+| # | Severity | Finding | Done |
+|---|---|---|---|
+| 1 | major | The 3D remesh is serial (`remesh_3d.py` 86) and `_run_moving` has no process-count guard, so a 3D run under MPI fails at its first remesh; decision 5's MPI test stops before one. | Confirmed. Decision 3 says so; decision 3.1 (proposed) chooses refuse or remesh on rank 0; decision 5's MPI test follows it. |
+| 2 | major | The sphere twin never remeshes: a uniform outward front on a centred ball is an exact dilation, a uniform field is copied exactly, and the rescaled total is exact by construction. | Agreed (*inferred*, as the reviewer said). The twin uses the 3D furrow's front, a non-uniform species, forced remeshes, and the uncorrected transfer's mass change logged. |
+| 3 | major | The 3D supermesh exists: `core/supermesh.py` intersects tetrahedra through libsupermesh, tested at `d = 3`; #181 predates it. What remains is wiring and #181's item 2, the slivers, since `remesh_3d` keeps the old volume, not the old boundary. | Confirmed (also raised by Jim). Decision 3 says what exists; decision 3.2 (proposed) wires it in with a boundary-layer correction. |
+| 4 | major | `PinchOffError` fires at every 3D remesh where the region is under `h` thick, with a message about a closing neck: a segmentation's thin protrusion stops the run misleadingly. | Confirmed (`remesh_3d.py` 93–100). Decision 2's 3D check measures `local_thickness` at `t = 0` and refuses, naming the image's feature; a test added. |
+| 5 | minor–major | Cost: the realization meshes the whole box (up to 4M tetrahedra) and the remesh lattice spans the bounding box at down to `h/4`, serially. | Stated in decision 3 (*inferred* size); the lattice size logged; a limit set from decision 5's measurement. |
+| 6 | minor | Why pockets and pieces are refused in 3D is not stated: the 2D reason (a per-loop slide and contact check) does not apply. | Decision 2 says the 3D refusal is a choice, for one shape rule in both dimensions. |
+| 7 | minor | The 3D check is right, but a non-manifold edge (more than two triangles) is a third case. | Added: refused as "the surface touches itself"; rank 0, global indices under MPI. |
+| 8 | minor | Citations: the contact check is at `moving_partition.py` 324–339 / 432–434, not 406; the 3D transfer statement is `remesh_3d.py` 40–41, its code `bulk_remap_mesh.py` 94–116; `_run_moving` at 646, `can_remesh` at 1017. | Corrected. |
 
 ## References
 

@@ -430,6 +430,10 @@ Newest first. One entry per landed step or notable finding.
   - **Decided** (Jim, 2026-12-10): 1 (a), 2 (a), 4 and 5 as recommended; **3 (b)**, not the recommendation: a 3D
     image runs on the single-domain path (species inside the front), measured against a sphere twin, with decision
     2's check in its 3D form; a 3D image on the moving partition stays refused.
+  - **Second review** of the amendments (2026-12-10, 8 findings, addressed): the 3D remesh is serial, so MPI is
+    open (**decision 3.1, proposed**); libsupermesh already transfers tetrahedra, so a locally conservative 3D
+    transfer is wiring plus a boundary-layer sliver correction (**decision 3.2, proposed**); the sphere twin
+    replaced by the remeshing 3D furrow front; thin features refused at `t = 0`.
   - **Proposed** (2026-11-29; decision 3 since changed): in 2D an image geometry runs wherever an analytic geometry of the same shape runs; the moving
     membrane must be one closed curve, checked on the realized mesh in the runner for every loader (holes, pieces
     and an open curve refused by name, under MPI too); 3D images stay refused, in the runner; diffusing membrane
