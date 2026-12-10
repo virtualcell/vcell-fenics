@@ -90,7 +90,7 @@ driver** solves it, and the **CLI** routes to that driver. The matrix names the 
 | Equations on **one** subdomain, fixed geometry | `realize` → `assemble` → backward Euler (`solver.run`) or method of lines (`reaction_diffusion.integrate_discrete_problem`, PETSc `TS` BDF, GMRES + ILU) | T1 bulk reaction-advection-diffusion, T2 surface PDE with dilution, spatial T4 (a field without transport), coupled multi-species, Dirichlet / Neumann / Robin BCs on labelled faces, time-dependent data through `sim.t`. Nonlinear sources need the method of lines (backward Euler raises `NonlinearTermError` naming that fix); a SimulationTask defaults to the method of lines. |
 | Equations on **two or more** subdomains, fixed geometry | `realize_multi_compartment` → `multi_compartment.integrate_multi_compartment` (method of lines, exact or matrix-free Newton) | Any number of compartments and membranes; species on each, **membrane species** (receptor–ligand binding), **region variables** (T5 `region_ode`: a well-mixed species, a membrane potential), box-face values per compartment, analytic and **image** geometries ([ADR 012](decisions/012-image-geometry-realization.md)), 2D and 3D, MPI (tested in 2D). |
 | A **moving** subdomain (a VCell moving-boundary front) | `realize` → `assemble` → backward Euler through the ALE driver (`ale.run_moving_with_remeshing`) | One prescribed-velocity front, stated as the membrane's motion (ADR 013): the volume it encloses keeps its material at rest and its mesh follows the membrane; species are transported in the lab frame relative to that mesh. Species on the moving membrane (with VCell's `Dilution` flag) and outside it run on the multi-compartment solver, which moves the whole partition (ADR 014), carrying every species' nodal moments through each move so every total is kept exactly (ADR 015); in 2D on one process it is remeshed from its own skeleton with every total kept (ADR 016), elsewhere a run whose mesh tangles stops. The velocity may read the membrane's normal (`geom.normal`, VCell's `normalX()`) and depend on the species (one-step lag). 2D and 3D, remeshing when the mesh degrades (2D: Netgen on the deformed polygon with a conservative remap; 3D: `remesh_3d` + interpolation with a global mass correction), P1 only, a new bundle segment per remesh. Backward Euler by default; a source nonlinear in the species (e.g. RacRho's `a²/(1+a²)`) needs the method of lines (`--time-integration method_of_lines`), and under backward Euler fails with a run error naming that flag. In 2D a membrane-driven volume's boundary nodes slide along the membrane to keep their spacing. |
-| A **cell force balance** (T9: the cytoplasm's velocity from its stresses) | `multi_compartment.integrate_multi_compartment`, its strides through `moving_cell.py` when the cell moves | On a fixed skeleton with species on the member (ADRs 020–021, stage 5a); one cell moving in 2D on one process, its membrane material or a growing front, with no species (ADR 023, stage 4a). Species on the moving cell (ADR 024, stage 5b) are in PR #276. Other T9 models are refused by name. |
+| A **cell force balance** (T9: the cytoplasm's velocity from its stresses) | `multi_compartment.integrate_multi_compartment`, its strides through `moving_cell.py` when the cell moves | On a fixed skeleton with species on the member (ADRs 020–021, stage 5a); one cell moving in 2D on one process, its membrane material or a growing front, with no species (ADR 023, stage 4a). With species on the member too (ADR 024, stage 5b: a midpoint predictor-corrector). Other T9 models are refused by name. |
 
 Refused with a message, never mis-solved: FastSystem, field data, steady tasks, `StartTime ≠ 0`
 (`pyvcell_bridge/simtask.py`); non-diffusing species where a front moves, membrane species without VCell's `Dilution` flag, more than one front, image geometries on a moving front (SimulationTask and `.vcml`; ADR 025 proposes the 2D case); region variables outside the
@@ -120,7 +120,7 @@ The goal is a symmetric, modular system: the same model solved in 2D and 3D, wit
 the expected convergence, a manufactured solution where one can be built, and a comparison with the VCell
 oracle that fits. This matrix records how far each problem class is from that, **from the tests, not the
 design notes**: a mark means a test, the `mms/` gate or a `cross_validation/` script shows it. It was built on
-2026-12-09 at `e333f3d`. Update it when a PR changes a cell.
+2026-12-09 at `22321a0`. Update it when a PR changes a cell.
 
 Codes: ✓ tested · ~ partial · ✗ none found · R refused by name. Conservation: **L** local (nodal moments or
 per-cell volume, kept through moves), **G** only the total is tested. MMS: **S** in the `mms/` suite and gate,
@@ -141,13 +141,13 @@ analytic solution.
 | 9 | Remeshing and transfer | ✓ | ~ | ✗ | ✓ | L 2D; G 3D | ✗ | mb 2D (weak), exact waist 3D |
 | 10 | T9 on a fixed skeleton, with species | ✓ | ✗ | ~ | ~ | G | S | E2, E4a |
 | 11 | T9 moving, no species | ✓ | R | R | ~ | n/a | ✗ | E3 |
-| 12 | T9 moving, with species (PR #276) | R | R | R | R | — | ✗ | E4 (in #276) |
+| 12 | T9 moving, with species | ✓ | R | R | ~ | L | ✗ | E4-ZS0 |
 | 13 | Unknown motion, curvature forces | ✓ | R | ✗ | driver only | G | S | exact |
 | 14 | Stokes / FSI / multiphase | ✓ | ✗ | ✗ | driver only | G | E | exact |
 | 15 | Cahn–Hilliard | ✓ | ✗ | ✗ | driver only | G | ✗ | exact |
 | 16 | Moving boundary on an image geometry | R | R | R | R | — | ✗ | none (mb refuses images) |
 
-Of 16 rows: 2D ✓ 13, 3D ✓ 3, MPI ✓ 4 (all fixed geometry, all 2D), local conservation 3 (all moving), the MMS
+Of 16 rows: 2D ✓ 14, 3D ✓ 3, MPI ✓ 4 (all fixed geometry, all 2D), local conservation 4 (all moving), the MMS
 gate 5 (all 2D), a VCell solver (fv or mb) 5.
 
 **Evidence, by row** (test file::test, unless named otherwise):
@@ -181,7 +181,9 @@ gate 5 (all 2D), a VCell solver (fv or mb) 5.
     myosin conserved to 1e-11. vcell-core E2 through the CLI, E4a (`test_e4a.py`), contract C's vectors. MPI:
     ghost-facet classification only, no solve.
 11. `test_moving_cell.py` (E3 second order in Δt; E3's exact area). 3D and MPI refused (`moving_cell_scope`).
-12. PR #276: totals to < 1e-11; E4-ZS0 meets vcell-core's criteria to t = 30; E4-ZV's area at orders 3.15, 2.19.
+12. `test_moving_cell_species.py` (PR #276): totals kept to < 1e-11 over moves and across a remesh; E4-ZS0 meets
+    vcell-core's criteria to t = 30 (integration); E4-ZV's area at Δt orders 3.15, 2.19. ZV and ZS fail at the rear
+    edge before vcell-core's windows (ADR 024, Not decided here). 3D and MPI refused (`moving_cell_scope`).
 13. MMS `unknown_motion_receptor_dilution` (2, backward Euler); curvature flow first order against the exact
     radius. 3D refused.
 14. `test_fsi_stokes_mms.py`, `test_fsi_species_mms.py` (with a dilution negative control), Stokes and multiphase
