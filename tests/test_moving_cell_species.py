@@ -219,6 +219,37 @@ def test_the_first_half_moves_velocity_would_not_do(monkeypatch: pytest.MonkeyPa
     assert spread > 1e-3, spread
 
 
+def _myosin_run(monkeypatch: pytest.MonkeyPatch | None = None) -> tuple[np.ndarray, list[tuple[float, float, float]]]:
+    """E3's front with `m` driving the flow (active stress 2m) on a coarse disk, three strides: the final `m` and
+    the rows. With ``monkeypatch``, step 5 does not restore `mⁿ`: the corrector starts from the predictor's `m*`."""
+    if monkeypatch is not None:
+        original = moving_cell.stride_moving_cell
+
+        def never_restored(**kwargs: Any) -> Any:
+            species: CellSpecies = kwargs["species"]
+
+            def save() -> Callable[[], None]:
+                return lambda: None
+
+            kwargs["species"] = CellSpecies(species.sync, species.carry, species.integrate, save, species.fields)
+            return original(**kwargs)
+
+        monkeypatch.setattr(moving_cell, "stride_moving_cell", never_restored)
+    rows, result = _run(_front(), realize_multi_compartment(_disk(), h=0.3), 0.15, 0.05)
+    return result.fields["m"].x.array.copy(), rows
+
+
+def test_the_corrector_starts_from_the_strides_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Decision 2, step 5: the corrector integrates the whole stride from `mⁿ`, restored after the predictor. Not
+    restoring it (the negative control) integrates the first half twice, which shows in `m`."""
+    m, rows = _myosin_run()
+    total0 = rows[0][1]
+    assert max(abs(total / total0 - 1.0) for _, total, _ in rows) < 1e-11
+    unrestored, _ = _myosin_run(monkeypatch)
+    difference = float(np.abs(unrestored - m).max() / np.abs(m - m.mean()).max())
+    assert difference > 1e-2, difference
+
+
 def test_a_material_membrane_carries_its_tension_and_its_species() -> None:
     """Decision 1's carried-over 4a: a material membrane moves with `trace(v)`, its tension semi-implicit over each
     half-move. A species that does not enter the force balance leaves the motion exactly as with no species."""
@@ -289,6 +320,15 @@ def test_a_non_diffusing_species_on_the_member_is_refused() -> None:
     assert "'b' on the member 'cell' is governed by 'lumped_ode'" in _scope_error(raw)
 
 
+def test_a_species_condition_at_the_moving_membrane_is_refused() -> None:
+    """ADR 021 decision 3's rule at a stationary front, kept on a moving one, for both membrane kinds."""
+    for raw in (_front(), _material()):
+        raw["math_description"]["boundary_conditions"] = [
+            {"kind": "neumann", "variable": "m", "boundary": "pm", "expression": "0.1"}
+        ]
+        assert "a neumann BC on 'm' at the moving membrane 'pm'" in _scope_error(raw)
+
+
 def test_the_solver_refuses_by_the_scope() -> None:
     raw = _with(_front(), {"name": "c", "subdomain": "ec"}, _species("c", "ec"))
     with pytest.raises(ForceBalanceError, match="MovingCellScope: the species 'c' in 'ec'"):
@@ -344,13 +384,23 @@ def test_the_cli_moves_a_cell_with_its_species(tmp_path: Path) -> None:
     assert run["time_integration"] == "method_of_lines" and "rtol" in run
 
 
+def test_the_persistent_integrator_is_not_used_on_a_moving_cell(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Decision 5: each move remaps the species, so every stride restarts its integrator; the option is noted and
+    ignored, as on the prescribed-front route."""
+    _, run = _cli(tmp_path, _front(), "--h", "0.3", "--dt", "0.05", "--t-final", "0.05", "--persistent-integrator")
+    assert "on a moving cell each mesh move remaps the species" in capsys.readouterr().err
+    assert run["strides"] == 1
+
+
 def test_a_stride_interrupted_by_a_remesh_finishes_on_the_new_mesh(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Decision 5: a remesh needed between the corrector and the second half-move (forced here in the last stride,
     so the run stops at `t_final` with the half pending) leaves that half for the new mesh, which makes it by
-    forward Euler. The totals are kept through the transfer, and the cell's area agrees with an unremeshed run to
-    the stride's `O(Δt²)`.
+    forward Euler. The totals are kept through the transfer, and the cell's area is within `0.5·Δt²` of an
+    unremeshed run's at Δt = 0.025: a bound at one Δt, not a rate.
 
     Measured 2026-12-09 at h = 0.2, the area's difference at t = 0.1 for Δt = 0.1, 0.05, 0.025, 0.0125: 1.0e-1,
     1.3e-2, 1.7e-4, 5.7e-5. At the large steps the unremeshed run's own error dominates (E3's transient is stiff:
@@ -372,7 +422,8 @@ def test_a_stride_interrupted_by_a_remesh_finishes_on_the_new_mesh(
     totals = _totals(bundle)
     assert np.abs(totals / totals[0] - 1.0).max() < 1e-10
     difference = abs(_area(bundle, 2) - _area(plain, 2))
-    assert difference < 0.5 * dt**2, difference  # measured 1.7e-4
+    # a bound at this one Δt, not a measured rate (the docstring's numbers show why no rate is asserted)
+    assert difference < 0.5 * dt**2, f"area difference {difference:.3g} at Δt = {dt}: a bound at one Δt, not a rate"
 
 
 def _area(bundle: Any, row: int) -> float:

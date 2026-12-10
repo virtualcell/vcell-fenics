@@ -175,6 +175,14 @@ def moving_cell_scope(md: MathDescription, geometry: object, membrane: str) -> M
     part = geometry.membranes[membrane]
     if member not in (part.inside, part.outside):
         raise refuse(f"the moving membrane {membrane!r} does not bound the member {member!r}")
+    for bc in md.boundary_conditions:
+        if bc.variable in species and bc.boundary == membrane:
+            # the same rule as `member_species` at a stationary front (ADR 021 decision 3), not a new decision
+            raise refuse(
+                f"a {bc.kind} BC on {bc.variable!r} at the moving membrane {membrane!r}: the medium carries no "
+                f"species, so a flux there is an unbalanced source; a member species takes the natural zero total "
+                f"flux relative to its edge, as at a stationary front (ADR 021 decision 3)"
+            )
     sub = next(s for s in md.subdomains if s.name == membrane)
     on_membrane = [bc for bc in md.boundary_conditions if bc.variable == eq.variable and bc.boundary == membrane]
     surface = eq.surfaces.get(membrane, {})
@@ -328,6 +336,8 @@ def stride_moving_cell(
             return stopped(t, pending_move)
         solved = False
         t = t_move
+        if on_progress is not None:  # the stride is complete only now, on either route
+            on_progress(t)
         if on_output is not None and at_output(t):  # recorded once, on the new mesh, after the redone move
             output(t)
     elif on_output is not None and t <= 0.0 and at_output(t):

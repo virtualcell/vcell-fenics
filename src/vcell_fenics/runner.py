@@ -171,6 +171,11 @@ def run_model(
         options = replace(options, time_integration="method_of_lines")  # the manifest records what runs
     if options.persistent_integrator and force_balance is None:
         log("note: --persistent-integrator applies to a cell force balance's strides only; it is ignored")
+    elif options.persistent_integrator and force_balance is not None and force_balance.moving_membrane is not None:
+        log(
+            "note: --persistent-integrator applies to a cell force balance on a fixed skeleton; on a moving cell each "
+            "mesh move remaps the species, so every stride restarts its integrator (ADR 024 decision 5); it is ignored"
+        )
     moving = [] if force_balance is not None else _moving_subdomains(model)
     # a moving membrane with equations on more than one subdomain (its species, both sides' species): the
     # multi-compartment solver moves the whole partition (ADR 014); one subdomain is the moving path's (ADR 013)

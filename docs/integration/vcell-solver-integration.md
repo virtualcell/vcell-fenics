@@ -433,7 +433,10 @@ Newest first. One entry per landed step or notable finding.
     `MovingPartition.advance` split into `prepare` and `apply`; `sim.t` read at each half-move's start. A remesh
     before the second half-move leaves it pending, made on the new mesh by forward Euler. Scope: 2D, one process,
     one member, diffusing `bulk_radv_diff` species on it; medium species, membrane species, region variables and
-    non-diffusing species refused by name. The summary records the scheme, the solves and the remeshes.
+    non-diffusing species refused by name, and a species condition at the moving membrane (ADR 021 decision 3's
+    rule at a stationary front, kept). The summary records the scheme, the solves and the remeshes; its `run` keys
+    changed for a moving cell (`motion` became `scheme`; `steps` only with species), which nothing reads: VCell
+    reads the bundle's manifest (`FenicsBundle`), whose segment `motion` is unchanged.
   - **Measured** (`tests/test_moving_cell_species.py`): the species' total kept to 4e-15 over moves and 1e-14
     across a forced remesh; a uniform `m` on a uniformly expanding cell stays uniform to 4e-11, against 3e-3 with
     the first half-move's velocity (decision 3's negative control); E4-ZV's transient (h = 0.15, to t = 0.5,

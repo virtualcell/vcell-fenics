@@ -1343,10 +1343,15 @@ def _move_a_cell_alone(
 
 
 def _first_step(dt: float, t0: float, t1: float) -> float:
-    """A stride's first integrator step: the step carried from the last, or the whole interval when it covers it.
-    The whole interval is ``t1 − t0`` itself, so that ``t0`` plus the step lands exactly on ``t1``: a carried step
-    of 0.05 from 7.95 lands one ulp short of 8.0, and the integrator then takes a step of 1e-15 whose BDF history
-    gives NaN (found on E4-ZS0 at steady state, where the corrector covers its stride in one step)."""
+    """A stride's first integrator step: the step carried from the last, or the whole interval when it covers it
+    to within round-off. The whole interval is ``t1 − t0`` itself, so ``t0`` plus the step lands exactly on ``t1``.
+
+    The carried step is the previous integration's last, which the integrator clips to that interval: the stride
+    ends ``T·k/n`` are not equally spaced in floating point (162 of E4's 600 strides at Δt = 0.05 are a few ulps
+    longer than the one before), so a carried step can fall a few ulps short of this interval. ``min`` then took
+    it, the integrator landed a few ulps short of ``t1``, took a step of ~1e-15 to reach it, and the BDF formula
+    over that history gave NaN. Found on E4-ZS0 at steady state, where the corrector covers its stride in one
+    step."""
     interval = t1 - t0
     return interval if dt >= interval * (1.0 - 1.0e-9) else dt
 
