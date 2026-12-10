@@ -426,6 +426,25 @@ subvolumes meet. Design: [ADR 012](../decisions/012-image-geometry-realization.m
 
 Newest first. One entry per landed step or notable finding.
 
+- **2026-12-10** — **ADR 025 accepted: moving boundaries on image geometries (#182).**
+  - **Decided** (Jim, 2026-12-10): 1 (a), 2 (a), 4 and 5 as recommended; **3 (b)**, not the recommendation: a 3D
+    image runs on the single-domain path (species inside the front), measured against a sphere twin, with decision
+    2's check in its 3D form; a 3D image on the moving partition stays refused.
+  - **Second review** of the amendments (2026-12-10, 8 findings, addressed): the 3D remesh is serial, so MPI is
+    open (**decision 3.1, proposed**); libsupermesh already transfers tetrahedra, so a locally conservative 3D
+    transfer is wiring plus a boundary-layer sliver correction (**decision 3.2, proposed**); the sphere twin
+    replaced by the remeshing 3D furrow front; thin features refused at `t = 0`.
+  - **Decided** (Jim, 2026-12-10): **3.1 (b)**, not the recommendation: under MPI the 3D single-domain remesh gathers
+    to rank 0, remeshes and transfers there, and distributes (analytic geometries too); **3.2 (a)**: libsupermesh
+    wired into the 3D remesh, the slivers corrected on the boundary layer, lumped by default.
+  - **Proposed** (2026-11-29; decision 3 since changed): in 2D an image geometry runs wherever an analytic geometry of the same shape runs; the moving
+    membrane must be one closed curve, checked on the realized mesh in the runner for every loader (holes, pieces
+    and an open curve refused by name, under MPI too); 3D images stay refused, in the runner; diffusing membrane
+    species with `Dilution` in scope; a rasterized twin, conservation, a nested static compartment, the refusals
+    and moving_bleb (measured) as tests. Reviewed independently (11 findings, addressed).
+  - **Found:** `load_pair` never applied the moving-boundary refusals (closed by decision 2).
+  - **Next:** the implementation.
+
 - **2026-12-09** — **Stage 5b: species on a moving cell (ADR 024).**
   - **Built:** one stride loop for a moving cell with or without species (`moving_cell.stride_moving_cell`, driven
     by `integrate_multi_compartment`; `integrate_moving_cell` a thin wrapper). The explicit midpoint rule with a
@@ -446,10 +465,12 @@ Newest first. One entry per landed step or notable finding.
   - **Found:**
     - a moving partition stopped in its last stride with the second half-move pending could not restart (no
       stride ends left); the runner now passes `t_final`. The prescribed-front route had the same gap.
-    - a stride's first integrator step, carried from the last (0.05), landed one ulp short of the stride's end
-      (7.95 + 0.05 < 8.0); the integrator then took a 1e-15 step whose BDF history gave NaN, and E4-ZS0 stopped
-      at t = 8, at steady state, where the corrector covers its stride in one step. The first step is now the
-      interval itself when the carried step covers it (`_first_step`), on the fixed-skeleton strides too.
+    - a stride's first integrator step could land a few ulps short of the stride's end: the step carried over is
+      the previous stride's clipped last step, and stride ends `T·k/n` are not equally spaced in floating point
+      (162 of E4's 600 are a few ulps longer than the stride before), so `min(dt, interval)` took a carried step
+      just short of the interval. The integrator then took a ~1e-15 step whose BDF history gave NaN, and E4-ZS0
+      stopped at t ≈ 8, at steady state. The first step is now the interval itself when the carried step is
+      within 1e-9 of it (`_first_step`), on the fixed-skeleton strides too.
   - **Next:** the rear-edge instability of E4-ZV and E4-ZS (deferred to its own note), and reporting to vcell-core
     on Jim's word.
 
