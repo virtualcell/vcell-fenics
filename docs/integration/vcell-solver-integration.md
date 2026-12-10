@@ -433,6 +433,26 @@ subvolumes meet. Design: [ADR 012](../decisions/012-image-geometry-realization.m
 
 Newest first. One entry per landed step or notable finding.
 
+- **2026-12-10** — **ADR 026 accepted: the front update damps its odd–even mode** (the rear-edge spike's remedy 3).
+  - **Found** (spike, branch `spike/rear-edge`, not for merge): E4-ZV's rear sawtooth is the front discretization's.
+    The centred facet normal cannot see an odd–even mode, the periodic cubic-spline slide overshoots at the corner the
+    retracting rear forms and writes it back every step, and the myosin feedback through `trace(m)` does not drive it
+    (frozen, it grows faster). An entropy-satisfying corner rule with an Akima slide removes it at h = 0.1, 0.075 and
+    0.05 (amplitude ≤ 0.0008 against up to 0.011), the area and x-centroid within 6e-4 of main's before the onset; a seven-toothed
+    prescribed outward front that main folds at t = 0.295 then runs to t = 1.2.
+  - **Proposed:** the corner rule and the Akima slide on 2D **normal-law** fronts of the moving partition (prescribed
+    `s * geom.normal`, and a growing front held at `v = 0`); material membranes, free fronts (E4-ZS, which the rule
+    makes worse) and vector velocities keep today's update, as does the single-domain path for now; the front's loop
+    gathered on rank 0 under MPI. The rule is `O(h²)`-consistent (not the identity), neutral at linear order on the
+    sawtooth and damping at second order; a seven-toothed prescribed front follows the exact entropy solution to
+    within 0.10 % to t = 1.2 where main tangles at t = 0.295.
+  - **Reviewed independently** (14 findings, 2 blocking: the rule is not the identity on a smooth front, and it breaks
+    rigid and material motion; both addressed by restricting it to normal-law fronts).
+    A second review (6 findings) tightened the normal-law classifier (the speed reads neither the normal nor `v`;
+    ZV's `v = 0` checked on the membrane), the tolerances, the Akima/PCHIP arbiter, and the MPI gather.
+  - **Decided** (Jim, 2026-12-10): decisions 1–6 as recommended.
+  - **Next:** the implementation.
+
 - **2026-12-10** — **A moving front's step ratio, logged and summarized (rear-edge remedy 2, accepted by Jim).**
   - **Built** (`backend/front_step.py`): each mesh move records `r = max |d_i| / ds_i` over the front's nodes, the
     node's displacement over its shortest front edge, on the mesh before the move. **Per move:** a half-move on the
