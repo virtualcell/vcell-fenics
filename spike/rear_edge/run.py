@@ -77,11 +77,50 @@ def shape(points: np.ndarray) -> dict[str, float]:
     }
 
 
+def _linear_slide(points: np.ndarray, fractions: np.ndarray) -> np.ndarray:
+    """SPIKE: main's `_slid_to_fractions` with the closed polyline in place of the periodic cubic spline (no
+    overshoot at a corner, at the cost of cutting corners on a curved front)."""
+    closed = np.vstack([points, points[:1]])
+    arc = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(closed, axis=0), axis=1))])
+    length = arc[-1]
+    target = fractions * length
+    target = (target + np.mean(arc[:-1] - target)) % length
+    return np.column_stack([np.interp(target, arc, closed[:, 0]), np.interp(target, arc, closed[:, 1])])
+
+
+def _akima_slide(points: np.ndarray, fractions: np.ndarray) -> np.ndarray:
+    """SPIKE: main's `_slid_to_fractions` with a periodic Akima interpolant (local, no overshoot at a corner) in
+    place of the periodic cubic spline; the periodicity by wrapping four nodes each side."""
+    from scipy.interpolate import Akima1DInterpolator
+
+    closed = np.vstack([points, points[:1]])
+    arc = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(closed, axis=0), axis=1))])
+    length = arc[-1]
+    target = fractions * length
+    target = (target + np.mean(arc[:-1] - target)) % length
+    n, w = len(points), 4
+    idx = np.arange(-w, n + w + 1)
+    s_ext = arc[idx % n] + length * np.floor_divide(idx, n)
+    s_ext[idx == n] = length
+    xy_ext = points[idx % n]
+    curve = Akima1DInterpolator(s_ext, xy_ext, axis=0)
+    return np.asarray(curve(target))
+
+
 CFL: list[float] = []  # each prepared move's largest |front displacement| / its node's shorter adjacent segment
 
 
 def install_tension(
-    gamma: float, *, wide_normal: bool = False, slide: bool = True, entropy: bool = False, cap: float = 4.0
+    gamma: float,
+    *,
+    wide_normal: bool = False,
+    slide: bool = True,
+    entropy: bool = False,
+    cap: float = 4.0,
+    freeze_trace: float | None = None,
+    one_sided: bool = False,
+    linear_slide: bool = False,
+    akima_slide: bool = False,
 ) -> None:
     """SPIKE: replace `MovingPartition.prepare` with a copy (identical to main's when gamma = 0, wide_normal False,
     slide True) that can
@@ -102,14 +141,23 @@ def install_tension(
     def prepare(self, t_end, h, *, midpoint_of=None, t_front=None):  # type: ignore[no-untyped-def]
         gdim = self._gdim
         self.time.value = t_end if t_front is None else t_front
+        frozen = freeze_trace is not None and self.time.value >= freeze_trace
         for source, on_membrane, index in self._traces:
-            on_membrane.x.array[:] = source.x.array[index]
+            if not frozen:  # frozen: the front reads trace(m) as it was at freeze_trace, carried with its nodes
+                on_membrane.x.array[:] = source.x.array[index]
         self._inside_normal.refresh()
         normal = self._inside_normal.function.x.array.reshape((-1, gdim))
         self.normal.x.array[:] = normal[self._normal_from_inside].ravel()
         here = self.membrane_velocity.function_space.tabulate_dof_coordinates()[:, :gdim]
         loop = self._loop
         p = here[loop]
+        if one_sided:  # the normal of the edge after each node (p[i], p[i+1]): sees the odd-even mode
+            nrm = self.normal.x.array.reshape((-1, gdim))
+            edge = np.roll(p, -1, axis=0) - p
+            side = np.column_stack([edge[:, 1], -edge[:, 0]])
+            side /= np.linalg.norm(side, axis=1)[:, None]
+            side *= np.sign((side * nrm[loop]).sum(axis=1))[:, None]
+            nrm[loop] = side
         if wide_normal:
             nrm = self.normal.x.array.reshape((-1, gdim))
             chord = np.roll(p, -2, axis=0) - np.roll(p, 2, axis=0)
@@ -151,7 +199,13 @@ def install_tension(
         displacement = h * self.membrane_velocity.x.array.reshape((-1, gdim))
         if self._loop is not None and slide:
             moved = here[self._loop] + displacement[self._loop]
-            displacement[self._loop] = mp._slid_to_fractions(moved, self._fractions) - here[self._loop]
+            if linear_slide:
+                slid = _linear_slide(moved, self._fractions)
+            elif akima_slide:
+                slid = _akima_slide(moved, self._fractions)
+            else:
+                slid = mp._slid_to_fractions(moved, self._fractions)
+            displacement[self._loop] = slid - here[self._loop]
         seg = np.minimum(np.linalg.norm(e1, axis=1), np.linalg.norm(e2, axis=1))
         CFL.append(float((np.linalg.norm(displacement[loop], axis=1) / seg).max()))
         self._membrane_displacement.x.array[:] = displacement.ravel()
@@ -189,6 +243,18 @@ def main() -> None:
         elif args[i] == "--wide-normal":
             overrides["__wide_normal__"] = 1.0
             i += 1
+        elif args[i] == "--freeze-trace":
+            overrides["__freeze_trace__"] = float(args[i + 1])
+            i += 2
+        elif args[i] == "--akima-slide":
+            overrides["__akima_slide__"] = 1.0
+            i += 1
+        elif args[i] == "--linear-slide":
+            overrides["__linear_slide__"] = 1.0
+            i += 1
+        elif args[i] == "--one-sided":
+            overrides["__one_sided__"] = 1.0
+            i += 1
         elif args[i] == "--entropy":
             overrides["__entropy__"] = 1.0
             i += 1
@@ -205,6 +271,10 @@ def main() -> None:
         wide_normal="__wide_normal__" in overrides,
         slide="__no_slide__" not in overrides,
         entropy="__entropy__" in overrides,
+        freeze_trace=overrides.get("__freeze_trace__"),
+        one_sided="__one_sided__" in overrides,
+        linear_slide="__linear_slide__" in overrides,
+        akima_slide="__akima_slide__" in overrides,
     )
     records = [json.loads(line) for line in E4.read_text().splitlines() if line.strip()]
     record = next(r for r in records if r["case"] == case)

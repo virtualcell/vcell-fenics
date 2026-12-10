@@ -143,6 +143,47 @@ distortion limit at t ≈ 2.76, where the front also reaches the 5 × 4 box's en
 - **The paper's own figures** for ZS's early rear (its concavities, [Nickaeen 2017] pp. 9 ff.) against this spike's
   heart shape at t ≈ 0.45–0.7.
 
+## Option 4: settling ZS's notch (2026-12-10, after remedies 1–4 were accepted)
+
+**Method.** The realization has no front-only refinement (the membrane's nodes come from the bulk mesh at `h`), so
+the front was refined with the bulk, at a step small enough to keep item 2's displacement ratio near 0.2
+(Δt = 0.0025), and the notch was measured independently of the node spacing (`notch.py`): the tip is the rear node of
+most negative turning angle on the axis; its **opening angle** is the angle at the tip between the chords to the
+points an arc length L = 0.05, 0.1 and 0.2 away on either side, and its **depth** is the tip's distance behind the
+chord joining the L = 0.2 points. A continuum corner of finite angle shows an opening that converges in `h` at each L;
+a cusp shows the opening at small L falling as `h` shrinks and a breakdown time that converges from above. The
+entropy-satisfying corner rule is no discriminator here: the tip is a concave corner moving inward, the rarefaction
+side, where the rule leaves the vertex-normal motion unchanged.
+
+| h | Δt | Outcome | t | Opening at t = 0.45 (L = 0.05 / 0.1 / 0.2) | Depth at 0.45 | Opening at t = 0.5 | Depth at 0.5 |
+|---|---|---|---|---|---|---|---|
+| 0.1 | 0.0025 | completed | 0.7 | 157° / 156° / 156° | 0.042 | 100° / 106° / 116° | 0.102 |
+| 0.075 | 0.0025 | cells inverted | 0.5475 | 152° / 150° / 152° | 0.049 | 60° / 81° / 101° | 0.120 |
+| 0.05 | 0.0025 | cells inverted | 0.4975 | 153° / 149° / 150° | 0.051 | (failed at 0.4975) | |
+| 0.15 | 0.005 | distortion | 0.545 | 158° / 157° / 158° | 0.038 | 82° / 95° / 113° | 0.106 |
+| 0.1 | 0.005 | completed | 0.7 | 157° / 155° / 155° | 0.043 | 96° / 102° / 115° | 0.104 |
+| 0.075 | 0.005 | front contact | 0.52 | 150° / 150° / 151° | 0.050 | 53° / 76° / 100° | 0.122 |
+
+**Result** (*measured*; the reading *inferred*):
+- **Before t ≈ 0.45 the notch converges in `h`**: its opening at L = 0.2 is 156°, 152° and 150° and its depth 0.042,
+  0.049 and 0.051 for h = 0.1, 0.075 and 0.05 (Δt = 0.0025) — the differences shrinking.
+- **After it, the tip sharpens without limit as `h` shrinks, and the breakdown time falls toward t ≈ 0.5**: at
+  t = 0.5 the opening at L = 0.05 is 100° at h = 0.1 and 60° at h = 0.075, and the runs fail at t = 0.5475 (h = 0.075)
+  and 0.4975 (h = 0.05) where h = 0.1 completes. The tip is a single symmetric point on the axis, where myosin
+  focuses, not an alternation.
+- **Reading: a finite-time singularity of the continuum at the rear tip at t ≈ 0.5 — a cusp, not a corner of finite
+  angle** (*inferred*). A short-wave instability of the discretization would appear wherever the front is resolved
+  worst and alternate in sign; this one is localized, symmetric, and approached from a converged shape.
+- **Not settled** (still open, with what would settle it): the runs fail before the cusp, so its angle and its time
+  are extrapolated, not measured; a front refined at the tip independently of `h`, or a method that admits corners
+  and cusps (a level set on a fixed grid for the front law with `v` from the FEM solve), would measure the tip's
+  angle against L down to small L. Neither is cheap in this harness: the first needs a membrane resolution
+  independent of the bulk's (not in the realization), the second a new front representation.
+
+**Consequence for the remedies.** A cusp at the rear is the model's (remedy 1): no front discretization can carry the
+run past it; the question for vcell-core is whether the paper's ZS has it (its concavities, pp. 9 ff., second hand)
+and what carries the paper's runs through.
+
 ## Runs
 
 No remesh (`run.py`), unit disk in a 5 × 4 box. "Turn" is the largest turning angle at a membrane node (rad; the
