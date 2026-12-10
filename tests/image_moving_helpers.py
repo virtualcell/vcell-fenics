@@ -38,9 +38,17 @@ _EXTENT = re.compile(r'<Extent X="([^"]+)" Y="([^"]+)"')
 _ORIGIN = re.compile(r'<Origin X="([^"]+)" Y="([^"]+)"')
 
 
-def rasterize(text: str, labels: Labeller, n: int, pixel_value: dict[str, int]) -> str:
+Labeller3D = Callable[[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]], NDArray[np.integer[Any]]]
+_EXTENT_Z = re.compile(r'<Extent X="[^"]+" Y="[^"]+" Z="([^"]+)"')
+_ORIGIN_Z = re.compile(r'<Origin X="[^"]+" Y="[^"]+" Z="([^"]+)"')
+
+
+def rasterize(
+    text: str, labels: Labeller, n: int, pixel_value: dict[str, int], *, labels_3d: Labeller3D | None = None
+) -> str:
     """``text`` with its analytic subvolumes replaced by an ``n × n`` image: ``labels(x, y)`` gives each pixel's
-    value at its lattice point, and ``pixel_value`` maps each subvolume's name to its value."""
+    value at its lattice point, and ``pixel_value`` maps each subvolume's name to its value. A 3D geometry gets an
+    ``n × n × n`` stack, labelled by ``labels_3d(x, y, z)`` when given, else by ``labels(x, y)`` on every slice."""
 
     extent = _EXTENT.search(text)
     origin = _ORIGIN.search(text)
@@ -49,10 +57,18 @@ def rasterize(text: str, labels: Labeller, n: int, pixel_value: dict[str, int]) 
     ox, oy = float(origin.group(1)), float(origin.group(2))
     xc, yc = np.linspace(ox, ox + lx, n), np.linspace(oy, oy + ly, n)
     nz = 1
-    if 'Dimension="3"' in text:  # a 3D geometry: an n × n × n stack, labelled by (x, y) only (enough for a refusal)
+    if 'Dimension="3"' in text:
         nz = n
-    yy, xx = np.meshgrid(yc, xc, indexing="ij")  # (ny, nx): x fastest, as VCell stores it
-    values = np.broadcast_to(np.asarray(labels(xx, yy), dtype=np.uint8), (nz, n, n))
+    if nz > 1 and labels_3d is not None:
+        extent_z, origin_z = _EXTENT_Z.search(text), _ORIGIN_Z.search(text)
+        assert extent_z is not None and origin_z is not None
+        lz, oz = float(extent_z.group(1)), float(origin_z.group(1))
+        zc = np.linspace(oz, oz + lz, n)
+        zz3, yy3, xx3 = np.meshgrid(zc, yc, xc, indexing="ij")  # (nz, ny, nx): x fastest, as VCell stores it
+        values = np.asarray(labels_3d(xx3, yy3, zz3), dtype=np.uint8)
+    else:
+        yy, xx = np.meshgrid(yc, xc, indexing="ij")  # (ny, nx): x fastest, as VCell stores it
+        values = np.broadcast_to(np.asarray(labels(xx, yy), dtype=np.uint8), (nz, n, n))
     data = zlib.compress(np.ascontiguousarray(values).tobytes())
     matches = list(_SUBVOLUME.finditer(text))
     assert matches, "no analytic subvolumes to rasterize"

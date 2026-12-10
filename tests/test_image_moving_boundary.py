@@ -4,7 +4,7 @@ An image geometry reaches the moving paths only through its realization (ADR 012
 analytic geometry of the same shape runs (decision 1). What neither path can carry is a moving membrane that is not
 one closed curve: the runner checks the realized membrane and refuses, by name, a pocket of the outside label inside
 the cell, the cell in pieces, and a cell cut by the image edge (decision 2), whichever loader the model came through.
-A 3D image waits for part 2 (decision 3).
+3D images are part 2's (`tests/test_image_moving_3d.py`).
 
 The documents are the repository's own moving-boundary fixtures with their analytic geometry rasterized
 (`tests/image_moving_helpers.py`): the SimulationTask ``SimID_274641196`` (a disk translating at (sin t, cos t)),
@@ -35,7 +35,6 @@ from vcell_fenics.results import Bundle
 
 _FIXTURES = Path(__file__).resolve().parent / "fixtures" / "simtask"
 _MB = _FIXTURES / "SimID_274641196_0__0.simtask.xml"
-_FURROW_3D = _FIXTURES / "furrow3d_SimID_516481304_0__0.simtask.xml"
 _BUNDLE = "SimID_274641196_0_.fenics"
 _SHORT = ["--h", "0.5", "--t-final", "0.2", "--output-dt", "0.1"]
 
@@ -189,23 +188,6 @@ def test_the_pair_loader_runs_a_closed_image_cell_and_refuses_one_cut_by_the_edg
         assert np.allclose(totals, totals[0], rtol=1e-12), (domain, variable)
     assert main([*_pair(tmp_path, disk(0.0, -0.9, 0.5)), *argv, "--out", str(tmp_path / "edge")]) == 2
     assert "ends on the box (the image edge" in capsys.readouterr().err
-
-
-def test_a_3d_image_front_is_refused_until_part_2(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    # decision 3: before anything is realized or written, whichever loader (here a SimulationTask)
-    task = tmp_path / "image3d.simtask.xml"
-    task.write_text(
-        rasterize(
-            _FURROW_3D.read_text(),
-            lambda x, y: np.where(x * x + y * y < 30.0, 1, 2),
-            12,
-            {"Cyt": 1, "EC": 2},
-        )
-    )
-    assert main(["--simtask", str(task), "--out", str(tmp_path)]) == 2
-    err = capsys.readouterr().err
-    assert "3D image-based geometry" in err and "part 2" in err
-    assert not (tmp_path / "SimID_516481304_0_.fenics").exists()
 
 
 # -- the rasterized twin (decision 5) ------------------------------------------------------------------------------

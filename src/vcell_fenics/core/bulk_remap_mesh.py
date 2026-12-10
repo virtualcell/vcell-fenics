@@ -91,14 +91,25 @@ def _total_mass(u: fem.Function) -> float:
     return float(u.function_space.mesh.comm.allreduce(local.real, op=MPI.SUM))
 
 
-def remap_bulk_function_3d(u_old: fem.Function, V_new: fem.FunctionSpace, *, conserve: bool = True) -> fem.Function:
-    """Transfer a P1 field between two non-matching **tetrahedral** meshes of (nearly) the same region.
+def remap_bulk_function_3d(
+    u_old: fem.Function, V_new: fem.FunctionSpace, *, conserve: bool = True, lumped: bool = True
+) -> fem.Function:
+    """Transfer a P1 field between two non-matching **tetrahedral** meshes of (nearly) the same region: the
+    libsupermesh projection over their overlap, the slivers' mass corrected on the boundary layer only, lumped by
+    default (ADR 025 decision 3.2; `core.supermesh_transfer_3d`), in serial and under MPI. ``conserve=False`` leaves
+    the raw projection (no boundary-layer correction)."""
 
-    DOLFINx's non-matching interpolation evaluates ``u_old`` at the new mesh's nodes — a convex
-    combination per old cell, so no new extrema and no sign change — then, with ``conserve=True``, one
-    global rescale makes ∫ u_new equal ∫ u_old exactly (as in :func:`remap_bulk_function`). It is
-    globally, not locally, conservative: an exact 3D supermesh remap is the upgrade. New nodes a hair
-    outside the old region (the remesh resamples the boundary) are found within ``padding``."""
+    from vcell_fenics.core.supermesh_transfer_3d import transfer_p1_3d
+
+    return transfer_p1_3d(u_old, V_new, lumped=lumped, conserve=conserve)
+
+
+def interpolate_bulk_function_3d(
+    u_old: fem.Function, V_new: fem.FunctionSpace, *, conserve: bool = True
+) -> fem.Function:
+    """The transfer the 3D remesh used before ADR 025 decision 3.2, kept for comparison: DOLFINx's non-matching
+    interpolation, then (``conserve=True``) one global rescale of the total. Globally, not locally, conservative
+    (#181)."""
 
     mesh_new = V_new.mesh
     cell_map = mesh_new.topology.index_map(mesh_new.topology.dim)

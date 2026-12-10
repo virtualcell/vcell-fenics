@@ -131,24 +131,65 @@ def test_the_3d_remesh_keeps_the_region() -> None:
     assert radius.min() > 0.95 and radius.max() < 1.03
 
 
-def test_the_3d_transfer_is_exact_on_linear_fields_and_conserves() -> None:
-    from vcell_fenics.core.bulk_remap_mesh import remap_bulk_function_3d
+def _box_space(n: int) -> fem.FunctionSpace:
+    from dolfinx.mesh import CellType, create_box
+    from mpi4py import MPI
 
-    old, new = _ball_mesh(h=0.3), _ball_mesh(h=0.2)
-    V_old = fem.functionspace(old, ("Lagrange", 1))  # type: ignore[arg-type]
-    V_new = fem.functionspace(new, ("Lagrange", 1))  # type: ignore[arg-type]
+    box = create_box(
+        MPI.COMM_WORLD, [np.array([0.0, 0.0, 0.0]), np.array([1.0, 1.0, 1.0])], [n, n, n], CellType.tetrahedron
+    )
+    return fem.functionspace(box, ("Lagrange", 1))
+
+
+def _mass(f: fem.Function) -> float:
+    return float(fem.assemble_scalar(fem.form(f * ufl.dx)).real)
+
+
+def test_the_3d_transfer_is_exact_on_coinciding_domains() -> None:
+    """#181's acceptance on two meshes of one cube: the consistent projection reproduces a linear field exactly, and
+    both the consistent and the lumped one keep the total to round-off with no correction (``conserve=False``)."""
+
+    from vcell_fenics.core.bulk_remap_mesh import remap_bulk_function_3d
+    from vcell_fenics.core.supermesh_transfer_3d import take_reports
+
+    V_old, V_new = _box_space(4), _box_space(7)
     u = fem.Function(V_old)
     u.interpolate(lambda x: 2.0 + x[0] - 0.5 * x[2])
-    moved = remap_bulk_function_3d(u, V_new, conserve=False)
+    consistent = remap_bulk_function_3d(u, V_new, conserve=False, lumped=False)
     x = V_new.tabulate_dof_coordinates()
-    inside = np.linalg.norm(x, axis=1) < 0.9  # away from where the two boundaries differ
-    assert np.allclose(moved.x.array[inside], (2.0 + x[:, 0] - 0.5 * x[:, 2])[inside], atol=1e-10)
-    conserved = remap_bulk_function_3d(u, V_new)
+    assert np.allclose(consistent.x.array, 2.0 + x[:, 0] - 0.5 * x[:, 2], atol=1e-12)
+    lumped = remap_bulk_function_3d(u, V_new, conserve=False)
+    for moved in (consistent, lumped):
+        assert _mass(moved) == pytest.approx(_mass(u), rel=1e-13)
+    assert [r.how for r in take_reports()] == ["none", "none"]
 
-    def mass(f: fem.Function) -> float:
-        return float(fem.assemble_scalar(fem.form(f * ufl.dx)).real)
 
-    assert mass(conserved) == pytest.approx(mass(u), rel=1e-12)
+def test_the_3d_transfer_corrects_only_the_boundary_layer_and_stays_non_negative() -> None:
+    """A 3D remesh keeps the old volume, not the old boundary, so old and new regions differ by slivers: the lumped
+    transfer keeps a non-negative field non-negative, its total is restored exactly, and only the boundary layer is
+    touched: the interior nodes take the raw projection's values unchanged."""
+
+    from vcell_fenics.backend.remesh_3d import remesh_region_3d
+    from vcell_fenics.core.bulk_remap_mesh import remap_bulk_function_3d
+    from vcell_fenics.core.supermesh_transfer_3d import take_reports
+
+    old = _ball_mesh(h=0.15)
+    new = remesh_region_3d(old, 0.15)  # type: ignore[arg-type]
+    V_old = fem.functionspace(old, ("Lagrange", 1))  # type: ignore[arg-type]
+    V_new = fem.functionspace(new, ("Lagrange", 1))
+    u = fem.Function(V_old)
+    u.interpolate(lambda x: np.exp(-4.0 * ((x[0] - 0.3) ** 2 + x[1] ** 2)))
+    raw = remap_bulk_function_3d(u, V_new, conserve=False)
+    corrected = remap_bulk_function_3d(u, V_new)
+    raw_report, report = take_reports()
+    assert raw_report.how == "none" and report.how == "layer scaled"
+    assert _mass(corrected) == pytest.approx(_mass(u), rel=1e-13)
+    assert _mass(raw) == pytest.approx(_mass(u) * (1.0 + raw_report.uncorrected), rel=1e-12)
+    assert corrected.x.array.min() >= 0.0
+    interior = np.linalg.norm(V_new.tabulate_dof_coordinates(), axis=1) < 0.6  # the layer reaches r ≈ 0.66
+    assert interior.sum() > 100
+    assert np.array_equal(corrected.x.array[interior], raw.x.array[interior])
+    assert not np.array_equal(corrected.x.array, raw.x.array)
 
 
 def test_a_neck_too_thin_to_mesh_is_a_pinch_off_not_a_crash() -> None:

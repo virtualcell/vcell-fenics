@@ -37,8 +37,11 @@ fill only if it is **complete** — the tetrahedra's volume equals the volume th
 stays valid after the volume restore (no inverted tetrahedra). The last level, SurfaceNets' own boundary,
 cannot intersect itself. A fallback is reported as a :class:`RemeshWarning`.
 
-The field transfer (``core.bulk_remap_mesh.remap_bulk_function_3d``) then interpolates and rescales the
-mass, so the small volume change of step 3 costs no conservation.
+The field transfer (``core.bulk_remap_mesh.remap_bulk_function_3d``, ``core.supermesh_transfer_3d``) is the
+libsupermesh projection over the old and new regions' overlap, the slivers between them corrected on the boundary
+layer only (ADR 025 decision 3.2), so the remesh is locally conservative away from the boundary.
+
+**Under MPI** (ADR 025 decision 3.1 (b)) the region is gathered to rank 0 and remeshed there.
 """
 
 from __future__ import annotations
@@ -85,10 +88,82 @@ class RemeshError(RuntimeError):
 
 
 def remesh_region_3d(mesh: Mesh, h: float, *, min_h: float | None = None, lattice: float = 0.5) -> Mesh:
-    """A fresh tetrahedral mesh of the region ``mesh`` covers now (see the module docstring). Serial."""
+    """A fresh tetrahedral mesh of the region ``mesh`` covers now (see the module docstring).
+
+    Under MPI (ADR 025 decision 3.1 (b)) the region is gathered to rank 0, which remeshes it alone, as the image
+    realization meshes on rank 0; the new mesh is created from rank 0's arrays and distributed. A failure on rank 0
+    is raised on every rank. A gathered mesh larger than the image realization's serial limit is refused by name."""
 
     import basix.ufl
     import ufl
+    from mpi4py import MPI
+
+    comm = mesh.comm
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", "tetrahedron", 1, shape=(3,)))
+    from dolfinx.mesh import GhostMode, create_cell_partitioner
+
+    from vcell_fenics.backend.realize import _MAX_IMAGE_TETS
+
+    # serial and parallel alike: the region in its canonical order, remeshed alone (so both get the same mesh)
+    x, cells_old = gather_mesh(mesh)
+    if comm.size == 1:
+        serial = create_mesh(MPI.COMM_SELF, cells_old, domain, x)
+        new_points, cells = _remesh_serial(serial, h, min_h=min_h, lattice=lattice)
+        return create_mesh(comm, cells, domain, new_points)
+    result: tuple[Floats, Ints] | BaseException | None = None
+    if comm.rank == 0:
+        try:
+            if len(cells_old) > _MAX_IMAGE_TETS:
+                raise RemeshError(
+                    f"the region gathered to rank 0 for its remesh has {len(cells_old)} tetrahedra, over the serial "
+                    f"limit of {_MAX_IMAGE_TETS:.2g} (vcell-fenics ADR 025 decision 3.1): use a coarser h"
+                )
+            serial = create_mesh(MPI.COMM_SELF, cells_old, domain, x)
+            result = _remesh_serial(serial, h, min_h=min_h, lattice=lattice)
+        except Exception as exc:  # raised on every rank below
+            result = exc
+    shared = comm.bcast(result if isinstance(result, BaseException) else None, root=0)
+    if isinstance(shared, BaseException):
+        raise shared
+    if comm.rank == 0:
+        assert isinstance(result, tuple)
+        new_points, cells = result
+    else:
+        new_points, cells = np.empty((0, 3)), np.empty((0, 4), dtype=np.int64)
+    partitioner = create_cell_partitioner(GhostMode.shared_facet)
+    return create_mesh(comm, cells, domain, new_points, partitioner=partitioner)
+
+
+def gather_mesh(mesh: Mesh) -> tuple[Floats, Ints]:
+    """Rank 0's whole tetrahedral mesh in a canonical order, whatever the partition: the nodes in the order of their
+    input indices (``geometry.input_global_indices``, the order the mesh's creator gave them) and the cells in the
+    lexicographic order of their sorted node indices (``topology.original_cell_index`` is not available on a
+    submesh). So a serial run and a parallel one hand the remesher the same
+    arrays and get the same mesh (empties on the ranks other than 0). Every rank must call it."""
+
+    geometry_map = mesh.geometry.index_map()
+    owned = geometry_map.size_local
+    n_local = owned + geometry_map.num_ghosts
+    inputs = np.asarray(mesh.geometry.input_global_indices, dtype=np.int64)[:n_local]
+    x = np.asarray(mesh.geometry.x, dtype=np.float64)
+    n_cells = mesh.topology.index_map(mesh.topology.dim).size_local
+    cells = inputs[np.asarray(mesh.geometry.dofmap)[:n_cells]]
+    pieces = mesh.comm.gather((inputs[:owned], x[:owned], cells), root=0)
+    if mesh.comm.rank != 0:
+        return np.empty((0, 3)), np.empty((0, 4), dtype=np.int64)
+    assert pieces is not None
+    ids = np.concatenate([p[0] for p in pieces])
+    xs = np.concatenate([p[1] for p in pieces])
+    unique, first = np.unique(ids, return_index=True)  # sorted input indices: the canonical node order
+    points = xs[first]
+    all_cells = np.concatenate([p[2] for p in pieces])
+    key = np.sort(all_cells, axis=1)
+    canonical = np.searchsorted(unique, all_cells[np.lexsort(key.T[::-1])])
+    return points, canonical.astype(np.int64)
+
+
+def _remesh_serial(mesh: Mesh, h: float, *, min_h: float | None, lattice: float) -> tuple[Floats, Ints]:
+    """`remesh_region_3d` on one process: the new mesh's points and cells."""
 
     points, triangles = outward_boundary(mesh)
     floor = h / 2.0 if min_h is None else min_h
@@ -122,9 +197,7 @@ def remesh_region_3d(mesh: Mesh, h: float, *, min_h: float | None = None, lattic
                 RemeshWarning,
                 stacklevel=2,
             )
-        new_points, cells = filled
-        domain = ufl.Mesh(basix.ufl.element("Lagrange", "tetrahedron", 1, shape=(3,)))
-        return create_mesh(mesh.comm, cells, domain, new_points)
+        return filled
     raise RemeshError(
         f"no rebuilt surface could be tetrahedralized at mesh size {spacing:.3g} (lattice "
         f"{lattice * spacing:.3g}, region thinnest {thinnest:.3g}): " + "; ".join(failures)

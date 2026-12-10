@@ -184,8 +184,8 @@ def run_model(
     multi = (not moving and _is_multi_compartment(model)) or moving_partition is not None or force_balance is not None
     if moving_partition is not None:
         moving = []
-    if moving or moving_partition is not None:
-        _refuse_a_3d_image_front(model)
+    if moving_partition is not None:
+        _refuse_a_3d_image_partition(model)
     if not multi and force_balance is None:
         _refuse_region_variables(model.math)
         options = _scheme_for_nonlinear(model, options)
@@ -734,6 +734,7 @@ def _run_moving(
         geometry: Geometry = realize(model.geometry, h=options.h, comm=comm)
     if moving[0] in geometry.subdomains and geometry.subdomains[moving[0]].kind == "surface":
         _check_moving_membrane_shape(model, geometry.mesh_of(moving[0]), moving[0])
+    _check_thick_enough_to_remesh(model, geometry.mesh_of(domain), options.h)
     cells = mesh_cell_count(geometry.mesh_of(domain))
     status.phase(COMPILING)
     log(f"assembling a moving problem on {domain!r} (fe_degree {options.fe_degree}, {cells} cells)")
@@ -782,6 +783,14 @@ def _run_moving(
                 if state.remesh_count != remeshes:
                     new_cells = mesh_cell_count(state.problem.V.mesh)
                     log(f"remeshed at t = {state.t - dt:g} (mesh quality); continuing on {new_cells} cells")
+                    if state.transfers:
+                        worst = max(abs(float(getattr(r, "uncorrected", 0.0))) for r in state.transfers)
+                        share = max(float(getattr(r, "layer_share", 0.0)) for r in state.transfers)
+                        ways = sorted({str(getattr(r, "how", "none")) for r in state.transfers})
+                        log(
+                            f"  transfer (libsupermesh, {len(state.transfers)} fields): uncorrected total change up to "
+                            f"{worst:.2e}, restored on the boundary layer ({share:.0%} of the nodes; {', '.join(ways)})"
+                        )
                     recorder.start_segment(
                         {domain: (state.problem.V.mesh, _channels(state.problem.unknown, len(names)))}
                     )
@@ -805,17 +814,57 @@ def _run_moving(
     return cells, state.steps if mol else steps, dt_max, state.remesh_count, steps
 
 
-def _refuse_a_3d_image_front(model: ModelInput) -> None:
-    """A prescribed motion (a moving membrane, or a moving volume) on a 3D image geometry waits for ADR 025's part
-    2 (the 3D single-domain path with a rank-0 remesh and a locally conservative transfer, decisions 3, 3.1 and
-    3.2): refused here, before anything is realized or written, whichever loader the model came through."""
+def _refuse_a_3d_image_partition(model: ModelInput) -> None:
+    """A moving partition on a 3D image geometry (species outside the cell or on its membrane) is refused here,
+    before anything is realized or written, whichever loader the model came through: the partition does not remesh
+    in 3D (ADR 016 decision 8), so a segmented front would run only to its first tangle. A 3D image with its species
+    inside the front runs on the single-domain path (ADR 025 decision 3 (b))."""
 
     images = [sv.name for sv in model.geometry.subvolumes if sv.type == "image"]
     if model.geometry.dim == 3 and images:
         raise RunError(
-            f"a prescribed motion (a moving membrane or a moving volume) on a 3D image-based geometry (subvolumes "
-            f"{', '.join(images)}) is not run yet: vcell-fenics ADR 025 lifts it on the single-domain path in its "
-            "part 2 (a 2D image runs)"
+            f"a moving membrane with species outside it or on it, on a 3D image-based geometry (subvolumes "
+            f"{', '.join(images)}), is not run: the moving partition does not remesh in 3D (vcell-fenics ADR 025 "
+            "decision 3); a 3D image runs when its species live only inside the moving front"
+        )
+
+
+def _check_thick_enough_to_remesh(model: ModelInput, mesh: Any, h: float) -> None:
+    """Refuse, at t = 0, a 3D moving region thinner somewhere than its remesh can carry (ADR 025 decision 2 in 3D):
+    `remesh_3d.remesh_region_3d` stops where the region is under twice its finest mesh size (h / 2), with a message
+    about a closing neck that would misdescribe a segmentation's thin process. Under MPI the region's boundary is
+    gathered to rank 0, which measures it and shares the verdict."""
+
+    from vcell_fenics.backend.remesh_3d import gather_mesh
+    from vcell_fenics.core.region_remesh_netgen import local_thickness
+
+    if mesh.topology.dim != 3:
+        return
+    x, cells = gather_mesh(mesh)
+    verdict: tuple[float, list[float]] | None = None
+    if mesh.comm.rank == 0:
+        # each boundary face, oriented away from its tetrahedron's fourth vertex (outward), as `local_thickness` needs
+        local = np.array([[1, 2, 3, 0], [0, 2, 3, 1], [0, 1, 3, 2], [0, 1, 2, 3]])
+        faces = cells[:, local[:, :3]].reshape(-1, 3)
+        opposite = cells[:, local[:, 3]].ravel()
+        _, first, counts = np.unique(np.sort(faces, axis=1), axis=0, return_index=True, return_counts=True)
+        boundary, apex = faces[first[counts == 1]], opposite[first[counts == 1]]
+        a, b, c = (x[boundary[:, k]] for k in range(3))
+        inward = np.einsum("ij,ij->i", np.cross(b - a, c - a), x[apex] - a) > 0.0
+        boundary[inward] = boundary[inward][:, ::-1]
+        used, local_index = np.unique(boundary, return_inverse=True)
+        triangles = local_index.reshape(-1, 3).astype(np.int64)
+        thickness = local_thickness(x[used], triangles, radius=3.0 * h)
+        where = int(np.argmin(thickness))
+        verdict = (float(thickness[where]), [float(c) for c in x[used][where]])
+    thinnest, position = mesh.comm.bcast(verdict, root=0)
+    if thinnest < h:  # twice the 3D remesh's floor, h / 2
+        image = any(sv.type == "image" for sv in model.geometry.subvolumes)
+        what = "the segmented region (an image's thin feature)" if image else "the region"
+        raise RunError(
+            f"{what} is {thinnest:.3g} thick near ({', '.join(f'{c:.3g}' for c in position)}), under the {h:g} the 3D "
+            f"remesh needs at h = {h:g} (twice its finest mesh size): it could not be remeshed when the front moves. "
+            f"A mesh size h ≤ {thinnest:.3g} would carry it (vcell-fenics ADR 025 decision 2)"
         )
 
 

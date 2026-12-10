@@ -96,8 +96,8 @@ It drives the fixed-domain paths:
   values per compartment.
 
 It also drives VCell moving boundaries: a prescribed front with species inside it, ALE with remeshing, in 2D
-and 3D (the tracker's "Moving boundaries" section), on analytic and 2D image geometries (ADR 025; a 3D image front
-waits for its part 2), with membrane species (VCell's `Dilution`) on a moving partition in 2D, also under MPI
+and 3D (the tracker's "Moving boundaries" section), on analytic and image geometries (ADR 025; in 3D on the single-domain path, its
+species inside the front, remeshed on rank 0 under MPI with a locally conservative libsupermesh transfer), with membrane species (VCell's `Dilution`) on a moving partition in 2D, also under MPI
 (without the partition's slide and remesh).
 It runs a cell force balance (T9) with species on its member on a fixed skeleton, through the multi-compartment
 solver (ADR 021 decisions 3 and 8: the velocity solved before each stride, species beside the cell coupled across a
