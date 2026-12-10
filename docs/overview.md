@@ -93,7 +93,7 @@ driver** solves it, and the **CLI** routes to that driver. The matrix names the 
 | A **cell force balance** (T9: the cytoplasm's velocity from its stresses) | `multi_compartment.integrate_multi_compartment`, its strides through `moving_cell.py` when the cell moves | On a fixed skeleton with species on the member (ADRs 020–021, stage 5a); one cell moving in 2D on one process, its membrane material or a growing front, with no species (ADR 023, stage 4a). With species on the member too (ADR 024, stage 5b: a midpoint predictor-corrector). Other T9 models are refused by name. |
 
 Refused with a message, never mis-solved: FastSystem, field data, steady tasks, `StartTime ≠ 0`
-(`pyvcell_bridge/simtask.py`); non-diffusing species where a front moves, membrane species without VCell's `Dilution` flag, more than one front, image geometries on a moving front (SimulationTask and `.vcml`; ADR 025 proposes the 2D case); region variables outside the
+(`pyvcell_bridge/simtask.py`); non-diffusing species where a front moves, membrane species without VCell's `Dilution` flag, more than one front, image geometries on a moving front (SimulationTask and `.vcml`; ADR 025, accepted, lifts it); region variables outside the
 multi-compartment solver; boundary conditions across a remesh; `region_size` on ADR 013's single moving mesh (a moving partition
 re-measures it after every move).
 
@@ -120,7 +120,7 @@ The goal is a symmetric, modular system: the same model solved in 2D and 3D, wit
 the expected convergence, a manufactured solution where one can be built, and a comparison with the VCell
 oracle that fits. This matrix records how far each problem class is from that, **from the tests, not the
 design notes**: a mark means a test, the `mms/` gate or a `cross_validation/` script shows it. It was built on
-2026-12-09 at `22321a0`. Update it when a PR changes a cell.
+2026-12-09 at `22321a0` and updated 2026-12-10 for ADR 025. Update it when a PR changes a cell.
 
 Codes: ✓ tested · ~ partial · ✗ none found · R refused by name. Conservation: **L** local (nodal moments or
 per-cell volume, kept through moves), **G** only the total is tested. MMS: **S** in the `mms/` suite and gate,
@@ -145,7 +145,7 @@ analytic solution.
 | 13 | Unknown motion, curvature forces | ✓ | R | ✗ | driver only | G | S | exact |
 | 14 | Stokes / FSI / multiphase | ✓ | ✗ | ✗ | driver only | G | E | exact |
 | 15 | Cahn–Hilliard | ✓ | ✗ | ✗ | driver only | G | ✗ | exact |
-| 16 | Moving boundary on an image geometry | R | R | R | R | — | ✗ | none (mb refuses images) |
+| 16 | Moving boundary on an image geometry | R† | R† | R | R | — | ✗ | none (mb refuses images) |
 
 Of 16 rows: 2D ✓ 14, 3D ✓ 3, MPI ✓ 4 (all fixed geometry, all 2D), local conservation 4 (all moving), the MMS
 gate 5 (all 2D), a VCell solver (fv or mb) 5.
@@ -190,7 +190,9 @@ gate 5 (all 2D), a VCell solver (fv or mb) 5.
     manufactured solutions; all 2D.
 15. `test_backend_cahn_hilliard.py` (∫φ conserved, the tanh interface, the dispersion relation, Gibbs–Thomson);
     2D.
-16. Refused (`test_simtask.py`); ADR 025 (proposed) covers 2D.
+16. Refused (`test_simtask.py`). † ADR 025 (accepted 2026-12-10) lifts it: in 2D wherever an analytic geometry of
+    the same shape runs, and in 3D on the single-domain path, with a rank-0 remesh under MPI and the libsupermesh
+    transfer made locally conservative in 3D (its decision 3.2, for analytic geometries too); not yet built.
 
 **The largest gaps against the goal:**
 
