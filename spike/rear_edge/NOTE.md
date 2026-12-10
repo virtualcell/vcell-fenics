@@ -143,6 +143,48 @@ distortion limit at t ≈ 2.76, where the front also reaches the 5 × 4 box's en
 - **The paper's own figures** for ZS's early rear (its concavities, [Nickaeen 2017] pp. 9 ff.) against this spike's
   heart shape at t ≈ 0.45–0.7.
 
+## Option 3: ZV's driver and a front update that damps the mode (2026-12-10)
+
+All at Δt = 0.01, no remesh, to t = 2.5; amplitude is the sawtooth amplitude (`sawtooth.py`), "flips" the largest
+count of sign changes of the turning angle in 13 nodes.
+
+| Run | h | Sawtooth amplitude at t = 2.4 | Flips at t = 2.4 (most in the run) | Area, centroid x at t = 2.4 | Outcome |
+|---|---|---|---|---|---|
+| main | 0.075 | 0.0110 | 11 (11) | 3.8995, 1.7764 | distortion, 2.71 |
+| main | 0.05 | 0.0096 | 12 (12) | 3.8992, 1.7765 | front contact, 2.52 |
+| main | 0.1 | 0.0024 | 11 (11) | 3.9002, 1.7758 | distortion, 2.77 |
+| `trace(m)` frozen from t = 1.5 | 0.075 | 0.0157 (0.0187 at 2.5) | 10 (11) | (motion changed: the front reads old `m`) | completed |
+| one-sided normal | 0.075 | 0.0048 at t = 2.0 | 8 at t = 2.0 | 3.9168, 1.3980 at t = 2.0 | cells inverted, 2.07 |
+| entropy corner rule | 0.075 | 0.0027 | 6 (7) | 3.8995, 1.7770 | completed |
+| entropy corner rule | 0.05 | 0.0022 | 10 (10) | 3.8993, 1.7766 | completed |
+| polyline slide | 0.075 | 0.0030 | 2 (6); a corner, turn 1.43 | 3.8934, 1.7877 | completed |
+| polyline slide | 0.05 | 0.0016 | 2 (6); turn 1.69 | 3.8951, 1.7853 | completed |
+| Akima slide | 0.075 | 0.0042 | 2 (6); turn 2.07 | 3.9014, 1.7740 | completed |
+| **Akima slide + entropy rule** | 0.075 | **0.0007** | **2 (2)** | **3.8993, 1.7771** | completed |
+| **Akima slide + entropy rule** | 0.05 | **0.0006** | **2 (2)** | **3.8993, 1.7768** | completed |
+| **Akima slide + entropy rule** | 0.1 | **0.0006** | **2 (2)** | **3.9000, 1.7769** | distortion, 2.66 |
+
+**Results** (*measured*; readings *inferred*):
+- **The driver is not the myosin**: with the front's `trace(m)` frozen from t = 1.5 the sawtooth grows faster. The
+  feedback through `trace(m)` does not drive it, which rules out the short-wave instability of the continuum that the
+  second review left open, as far as the front's reading of `m` goes.
+- **The cubic-spline slide amplifies it**: the polyline slide reduces the alternation (2 flips at t = 2.4, at most 6) but cuts the corner
+  and loses area (3.8934 against 3.8995), #221's reason for the spline; Akima, local and non-overshooting, cuts the
+  amplitude threefold and keeps the area.
+- **A normal that sees the mode is not enough by itself**: the one-sided normal makes it worse; the entropy-satisfying
+  corner rule (`run.py --entropy`: at a corner the normal motion compresses, the node keeps both adjacent edges at
+  normal speed, `F (n₁ + n₂)/(1 + n₁·n₂)`) cuts it fourfold.
+- **Together, the Akima slide and the corner rule remove it** at h = 0.1, 0.075 and 0.05 (amplitude ≤ 0.0007, never
+  four flips), with the area within 2e-4 of main's and the centroid within 1e-3 (main's own spread across h is 1e-4
+  and 7e-4).
+- **Prescribed fronts** (`star.py`, a seven-toothed cell under an outward normal front at speed 0.5, h = 0.05,
+  Δt = 0.005): main's update folds the valleys and tangles at t = 0.295; with the fix the run reaches its end,
+  t = 1.2, its valleys kept as corners. moving_bleb's fold (ADR 025) is the same defect (*inferred*).
+- **Verdict for ZV**: the sawtooth is the discretization's — the spline slide's overshoot at a corner the front law
+  forms, written back every step, under a normal that cannot see the alternation — and a front update that respects
+  the entropy condition removes it without changing the continuum law. Drafted as ADR 026
+  (`ADR026_DRAFT.md` here; branch `docs/adr-026-front-odd-even`).
+
 ## Option 4: settling ZS's notch (2026-12-10, after remedies 1–4 were accepted)
 
 **Method.** The realization has no front-only refinement (the membrane's nodes come from the bulk mesh at `h`), so

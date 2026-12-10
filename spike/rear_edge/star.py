@@ -26,7 +26,7 @@ from vcell_fenics.formalism.geometry_schema import GeometryDescription, SubVolum
 def main() -> None:
     h, dt, t_final, out = float(sys.argv[1]), float(sys.argv[2]), float(sys.argv[3]), sys.argv[4]
     entropy = "--entropy" in sys.argv
-    install_tension(0.0, entropy=entropy)
+    install_tension(0.0, entropy=entropy, akima_slide="--akima-slide" in sys.argv)
     geometry_d = GeometryDescription(
         name="star",
         dim=2,
