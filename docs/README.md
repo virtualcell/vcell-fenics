@@ -5,7 +5,7 @@ acceptance, a backend implementation, and availability through the CLI are separ
 
 | Read for | Start here |
 |---|---|
-| Project orientation | [Overview](overview.md) (with the dated capability matrix by entry point) and [architecture](architecture.md) (current module map); both rewritten 2026-10-08 |
+| Project orientation | [Overview](overview.md) (the dated routing list by entry point and the verification matrix, 2026-12-09) and [architecture](architecture.md) (current module map); both rewritten 2026-10-08 |
 | Documentation discrepancies and evidence | [2026-10-08 review](reviews/2026-10-08-documentation-discrepancies.md): ten findings, their evidence, and what PR #213 corrected |
 | New cell kinematics and mechanics work | [Cell-mechanics workspace](modeling/cell-mechanics/README.md): the [framework](modeling/cell-mechanics/modeling-framework.md) and the [worked use cases](modeling/cell-mechanics/use-cases.md) (three published models mapped to it) |
 | Mathematical language and geometry | [Declarative formalism](modeling/declarative-formalism.md) and [geometric formalism](modeling/geometric-formalism.md) |

@@ -319,7 +319,11 @@ these problems (cross-validated against mbsolver: `cross_validation/mb_translati
 scoped set below runs through the CLI in 2D and 3D** (M1–M5, 3M1–3M3). `simtask._check_moving_boundary`
 still refuses: no membrane `<Velocity>`, a dimension other than 2 or 3, image subvolumes, more than
 one moving front, membrane species, and species outside the moving compartment; boundary conditions
-are not refused up front but fail at the first remesh (`assemble.rebuild_on_mesh`). Since ADR 013 (2026-11-09) the front is stated as the membrane's motion, may read the normal,
+are not refused up front but fail at the first remesh (`assemble.rebuild_on_mesh`). *Updated 2026-12-09:* since
+ADRs 014–016, membrane species that dilute (VCell's `Dilution`) and species outside the moving compartment run on
+the moving partition; `simtask.check_moving_boundary` (shared with `.vcml` since #274) now refuses no
+`<Velocity>`, a dimension other than 2 or 3, image subvolumes, more than one front, non-diffusing species on the
+moving membrane or in a swept compartment, and membrane species without `Dilution`. Since ADR 013 (2026-11-09) the front is stated as the membrane's motion, may read the normal,
 and the enclosed volume's material is at rest.
 
 **First-pass scope** (decided 2026-09-22):
