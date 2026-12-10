@@ -240,7 +240,7 @@ stand.
 > **E4-ZS:** at h = 0.1 the cell's area agrees to three digits between Δt = 0.005 and 0.0025. Its rear inverts into a
 > notch at t ≈ 0.44–0.45 at every Δt (0.0025–0.05) and h (0.075–0.15) we tried, with a tip one or two mesh nodes wide
 > whose angle converges in Δt at fixed h. Runs at the larger steps, and at h = 0.075 and 0.15, stop at that tip by
-> t ≈ 0.52–0.55.
+> t ≈ 0.50–0.55.
 >
 > **E4-ZV:** at h = 0.1 its motion agrees to three digits across Δt = 0.02, 0.01 and 0.005. From t ≈ 1.8–2.2 its
 > flattened rear develops a node-to-node zigzag. It appears to be a mode our front discretization does not see; we are
