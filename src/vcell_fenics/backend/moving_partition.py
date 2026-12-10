@@ -6,7 +6,9 @@ The multi-compartment solver keeps every compartment and membrane on one parent 
 1. **The front.** The membrane's prescribed velocity `v` is evaluated on the membrane mesh at the move's end:
    `geom.normal` is the membrane's normal out of its inside compartment (the area-weighted facet normal of the
    inside compartment's submesh, `BoundaryNormal`), `trace(X)` reads the bulk species `X` at the membrane's
-   nodes, and `sim.t` is the move's end time. Its displacement over a move of length `h` is `h·v`.
+   nodes, and `sim.t` is the move's end time (a moving cell's half-move reads it at its start, ADR 024 decision 2).
+   Its displacement over a move of length `h` is `h·v`. `prepare` computes a move and `apply` makes it, so a
+   driver can read the displacement before the mesh moves (ADR 024 decision 3); `advance` is both.
 2. **The slide** (2D, decision 4). The membrane's nodes are slid along the moved membrane, along the periodic
    spline through them, back to the fractions of its length they had when the mesh was built; only the
    front's normal motion is physical, and the membrane's species are transported relative to the slide.
@@ -339,6 +341,7 @@ class MovingPartition:
         # is undone (`advance`), for a driver to remesh (ADR 016 decision 2) or stop.
         self._orientation = CellOrientation(parent)
         self._growth = 1.0
+        self._prepared: tuple[float, np.ndarray] | None = None  # a move `prepare` computed, for `apply`
         self._built_volume = np.abs(signed_cell_volumes(parent))
 
     def degraded(self) -> bool:
@@ -352,30 +355,32 @@ class MovingPartition:
 
         return bool(self._geometry.parent_mesh.comm.allreduce(local, op=MPI.MIN) < REMESH_SHRINK)
 
-    def advance(self, t_end: float, h: float, *, midpoint_of: np.ndarray | None = None) -> None:
+    def advance(
+        self, t_end: float, h: float, *, midpoint_of: np.ndarray | None = None, t_front: float | None = None
+    ) -> None:
         """Move every mesh by `h` times the front's velocity read at `t_end` (the module docstring): a whole stride,
-        or half of one (ADR 015).
+        or half of one (ADR 015). `prepare` then `apply`.
 
         `midpoint_of`, the front's velocity of the stride's first half-move (`membrane_velocity` then), makes this
         the second half-move of the explicit midpoint rule (ADR 023 decision 3): the move is `h·(2F − midpoint_of)`
-        with `F` the velocity read now, so the stride moves by `2h·F` read on the midpoint mesh.
+        with `F` the velocity read now, so the stride moves by `2h·F` read on the midpoint mesh. `t_front` is the
+        time the front's `sim.t` reads, `t_end` by default (ADR 024 decision 2 reads it at the half-move's start).
 
         A move that would invert a cell, or distort the mesh past the hard limit, is undone, every mesh restored
         to its stored coordinates (not `x + d - d`, which is not bitwise `x`), and raises `MeshTangled`: a driver
         that can remesh does so and redoes the move (ADR 016 decision 2). Contact (`FrontContact`) is a stop."""
-        saved = [mesh.geometry.x.copy() for mesh, _ in self._moves]
-        try:
-            self._advance(t_end, h, midpoint_of)
-        except FrontContact:
-            raise
-        except MeshQualityError as error:
-            for (mesh, _), x in zip(self._moves, saved, strict=True):
-                mesh.geometry.x[:] = x
-            raise MeshTangled(str(error)) from error
+        self.prepare(t_end, h, midpoint_of=midpoint_of, t_front=t_front)
+        self.apply()
 
-    def _advance(self, t_end: float, h: float, midpoint_of: np.ndarray | None = None) -> None:
+    def prepare(
+        self, t_end: float, h: float, *, midpoint_of: np.ndarray | None = None, t_front: float | None = None
+    ) -> np.ndarray:
+        """A move without making it (ADR 024 decision 3): the front's velocity on the mesh as it is now (reading the
+        traces, copied now), the slide and the harmonic extension. Sets `membrane_velocity`,
+        `membrane_mesh_velocity` and `parent_velocity` (the displacement over `h`), and returns a copy of the
+        parent's displacement, node-major; `apply` makes this move."""
         gdim = self._gdim
-        self.time.value = t_end
+        self.time.value = t_end if t_front is None else t_front
         for source, on_membrane, index in self._traces:
             on_membrane.x.array[:] = source.x.array[index]
         self._inside_normal.refresh()
@@ -399,7 +404,28 @@ class MovingPartition:
         self._extension.solve()
         parent_displacement = self._displacement.x.array.reshape((-1, gdim))
         self.parent_velocity.x.array[:] = parent_displacement.ravel() / h
+        self._prepared = (t_end, parent_displacement.copy())
+        return self._prepared[1].ravel().copy()
 
+    def apply(self) -> None:
+        """Make the move `prepare` computed, then check it (the module docstring, step 4). A move that tangles the
+        mesh is undone and raises `MeshTangled`, as `advance`; contact (`FrontContact`) is a stop."""
+        if self._prepared is None:
+            raise RuntimeError("MovingPartition.apply: no move prepared")
+        t_end, parent_displacement = self._prepared
+        self._prepared = None
+        saved = [mesh.geometry.x.copy() for mesh, _ in self._moves]
+        try:
+            self._apply(t_end, parent_displacement)
+        except FrontContact:
+            raise
+        except MeshQualityError as error:
+            for (mesh, _), x in zip(self._moves, saved, strict=True):
+                mesh.geometry.x[:] = x
+            raise MeshTangled(str(error)) from error
+
+    def _apply(self, t_end: float, parent_displacement: np.ndarray) -> None:
+        gdim = self._gdim
         for mesh, index in self._moves:
             mesh.geometry.x[:, :gdim] += parent_displacement[index]
         where = f"the moving partition at t = {t_end:g}"

@@ -51,6 +51,12 @@ compartment's own mesh. The member's species ride its velocity ``v`` in the cons
 solved from the species before each stride and held over it, a fresh integrator per stride (ADR 021 decision 1).
 The scope is ``member_species``'s: a fixed skeleton, one member, species elsewhere across a held membrane.
 
+**A moving cell** (T9 with ``motion_membrane``; ADRs 023 and 024): the member's membrane moves, material or a growing
+front, and the strides are `moving_cell.stride_moving_cell`'s, the explicit midpoint rule for the motion with a
+predicted midpoint for the member's species (ADR 024 decision 2). The species ride ``v + d − w`` with ``w`` the
+stride's own displacement over the integration interval (decision 3), and each move carries their moments. With no
+species, no state, integrator or mass forms are built. The scope is ``moving_cell_scope``'s (decision 6).
+
 Lab-frame ``advection`` and the interface value-equality constraint are refused.
 """
 
@@ -321,6 +327,7 @@ class MultiCompartmentResult:
     # A cell force balance (T9): its velocity, solved from the final species (ADR 021 decision 8)
     velocity: fem.Function | None = None
     strides: int = 0  # strides integrated (a moving membrane or a force balance), each a fresh integrator
+    solves: int = 0  # force-balance solves (a moving cell: two per stride, ADR 023 decision 3)
 
 
 def integrate_multi_compartment(
@@ -389,47 +396,48 @@ def integrate_multi_compartment(
     template_eqs = [eq for eq in md.equations if isinstance(eq, TemplateEquation)]
     t9 = next((eq for eq in template_eqs if eq.template == CELL_FORCE_BALANCE), None)
     member: str | None = None
+    cell_scope = None  # a moving cell (ADR 023; ADR 024): its member, membrane, kind and species
     if t9 is not None:
-        from vcell_fenics.backend.cell_force_balance import member_species
+        if motion_membrane is not None:  # one cell moving, with or without species (ADR 024 decision 1)
+            from vcell_fenics.backend.moving_cell import moving_cell_scope
 
-        if motion_membrane is not None:  # one cell moving, with no species (stage 4a, ADR 023)
-            from vcell_fenics.backend.moving_cell import integrate_moving_cell
+            _check_stride_ends(stride_ends, t_final)
+            cell_scope = moving_cell_scope(md, geometry, motion_membrane)
+            member = cell_scope.member
+        else:
+            from vcell_fenics.backend.cell_force_balance import member_species
 
-            moving = integrate_moving_cell(
+            member, _ = member_species(md, geometry)
+            _check_stride_ends(stride_ends, t_final)
+            if t_start != 0.0 or initial is not None or pending_move is not None or stop_for_remesh:
+                raise NotImplementedError(
+                    "a cell force balance runs from t = 0 on a fixed partition: no restart, pending move or remesh stop"
+                )
+        ends = [t_start, *stride_ends]
+        missed = [
+            t
+            for t in output_times
+            if t >= t_start - 1.0e-12 * max(1.0, abs(t_start))
+            and not any(abs(t - e) <= 1.0e-12 * max(1.0, abs(e)) for e in ends)
+        ]
+        if on_output is not None and missed:
+            raise ValueError(
+                f"output times {missed} are not stride ends: a force balance records only at a stride's end"
+            )
+        if cell_scope is not None and not cell_scope.species:  # no species: no state, integrator or mass forms
+            return _move_a_cell_alone(
                 md,
                 geometry,
-                motion_membrane,
-                t_final=t_final,
+                cell_scope,
+                t_start=t_start,
                 stride_ends=stride_ends,
                 output_times=output_times,
                 on_output=on_output,
                 on_progress=on_progress,
-                t_start=t_start,
                 pending_move=pending_move,
                 stop_for_remesh=stop_for_remesh,
+                fresh=initial is not None or pending_move is not None or t_start > 0.0,
                 velocity_override=velocity_override,
-            )
-            return MultiCompartmentResult(
-                {},
-                {},
-                moving.solves,
-                moving.final_time,
-                needs_remesh=moving.needs_remesh,
-                pending_move=moving.pending_move,
-                velocity=_copy(moving.velocity),
-                strides=moving.strides,
-            )
-        member, _ = member_species(md, geometry)
-        _check_stride_ends(stride_ends, t_final)
-        if t_start != 0.0 or initial is not None or pending_move is not None or stop_for_remesh:
-            raise NotImplementedError(
-                "a cell force balance runs from t = 0 on a fixed partition: no restart, pending move or remesh stop"
-            )
-        ends = [0.0, *stride_ends]
-        missed = [t for t in output_times if not any(abs(t - e) <= 1.0e-12 * max(1.0, abs(e)) for e in ends)]
-        if on_output is not None and missed:
-            raise ValueError(
-                f"output times {missed} are not stride ends: a force balance records only at a stride's end"
             )
         template_eqs = [eq for eq in template_eqs if eq is not t9]
     elif velocity_override is not None:
@@ -553,26 +561,47 @@ def integrate_multi_compartment(
 
     # Each variable by name: a scalar P1 view of its block's component (a copy), or its Real.
     views = _Views(names, where, spaces, n_fields)
-    motion = None
-    if motion_membrane is not None:
-        from vcell_fenics.backend.moving_partition import MovingPartition
-
-        bulk_species = [eq.variable for eq in field_eqs if eq.subdomain in geometry.compartments]
-        motion = MovingPartition(
-            md, geometry, motion_membrane, traces={name: views.function(name) for name in bulk_species}
-        )
-        size_constants += motion.size_constants
-
     # A cell force balance (ADR 021 decision 8): assembled on the member compartment's own mesh, reading the
-    # member's species as they are (the states), so its velocity and the species share one mesh
+    # member's species as they are (the states), so its velocity and the species share one mesh. On a moving cell
+    # its semi-implicit tension takes each solve's half-move (ADR 023 decision 4).
     balance = None
     velocity: fem.Function | None = None
     if t9 is not None:
         from vcell_fenics.backend.cell_force_balance import assemble_cell_force_balance, build_members_mesh
 
         carried = {eq.variable: part(states, eq.variable) for eq in members.get(cast(str, member), [])}
-        balance = assemble_cell_force_balance(md, geometry, prebuilt=build_members_mesh(md, geometry), fields=carried)
+        balance = assemble_cell_force_balance(
+            md,
+            geometry,
+            prebuilt=build_members_mesh(md, geometry),
+            fields=carried,
+            semi_implicit_dt=1.0 if cell_scope is not None and cell_scope.tension else None,
+        )
         velocity = balance.velocity
+
+    motion = None
+    w_cell: fem.Function | None = None  # a moving cell's mesh velocity for its species (ADR 024 decision 3)
+    if motion_membrane is not None:
+        from vcell_fenics.backend.moving_partition import MovingPartition
+
+        bulk_species = [eq.variable for eq in field_eqs if eq.subdomain in geometry.compartments]
+        if cell_scope is not None:
+            assert balance is not None and velocity is not None and t9 is not None
+            motion = MovingPartition(
+                md,
+                geometry,
+                motion_membrane,
+                traces={name: views.function(name) for name in bulk_species},
+                vector_traces={t9.variable: velocity},
+                velocity=f"trace({t9.variable})" if cell_scope.kind == "material" else None,
+            )
+            size_constants += balance.size_constants
+            w_cell = fem.Function(motion.parent_velocity.function_space, name="w_cell")
+        else:
+            motion = MovingPartition(
+                md, geometry, motion_membrane, traces={name: views.function(name) for name in bulk_species}
+            )
+        size_constants += motion.size_constants
 
     def trace(compartment: str, f: UflExpr) -> UflExpr:
         return f("+") * chi[compartment]("+") + f("-") * chi[compartment]("-")
@@ -645,6 +674,8 @@ def integrate_multi_compartment(
             # relative to the mesh (at rest), integrated by parts, so ∫u is conserved by the transport and the
             # natural condition is zero total flux relative to the cell's boundary
             carrier = velocity if drift is None else velocity + drift
+            if w_cell is not None:  # on a moving cell, relative to its moving mesh (ADR 024 decision 3)
+                carrier = carrier - w_cell
             form += -u * ufl.dot(carrier, ufl.grad(w)) * dx
         elif motion is not None and eq.subdomain in geometry.compartments:
             # material at rest, on a moving mesh (ADR 014 decision 3): the carrier (the drift, 0 by default)
@@ -933,7 +964,8 @@ def integrate_multi_compartment(
         return ts
 
     if motion is not None or balance is not None:
-        # Strides: a moving membrane, a cell force balance's velocity, or both later (stage 5b).
+        # Strides: a moving membrane, a cell force balance's velocity, or both (a moving cell, ADR 024, whose
+        # strides are `moving_cell.stride_moving_cell`'s: below, after the shared pieces).
         # A moving membrane (ADR 015): each stride moves the mesh by half a stride, integrates the whole stride on
         # that midpoint mesh with a fresh integrator (so the BDF history never spans a move), then moves the
         # other half. Each move carries every species' nodal moments ∫φᵢu exactly, M⁺u⁺ = M⁻u⁻ with the mass
@@ -960,7 +992,8 @@ def integrate_multi_compartment(
 
         masses = assemble_masses()  # on the mesh as it is now
 
-        def move(t_move: float, length: float) -> None:
+        def carry(apply: Callable[[], None]) -> None:
+            """Make a mesh move (``apply``), carrying every species' nodal moments through it."""
             nonlocal masses
             scatter(state_vec, states)
             views.of(states)  # the bulk fields the front's velocity reads, as traces
@@ -969,14 +1002,12 @@ def integrate_multi_compartment(
                 b = masses[mass_key[k]].createVecLeft()
                 masses[mass_key[k]].mult(states[k].x.petsc_vec, b)
                 moments.append(b)
-            assert motion is not None
             try:
-                motion.advance(t_move, length)
+                apply()
             except Exception:  # undone (or a stop): the moments are not needed
                 for b in moments:
                     b.destroy()
                 raise
-            remeasure_sizes()
             for mass in masses.values():
                 mass.destroy()
             masses = assemble_masses()
@@ -1003,6 +1034,11 @@ def integrate_multi_compartment(
                 b.destroy()
             for k in range(n_fields):
                 state_vec.array[offsets[k] : offsets[k + 1]] = states[k].x.array[: sizes[k]]
+
+        def move(t_move: float, length: float) -> None:
+            assert motion is not None
+            carry(lambda: motion.advance(t_move, length))
+            remeasure_sizes()
 
         from vcell_fenics.backend.discrete import MeshTangled
         from vcell_fenics.backend.moving_partition import FrontCannotAdvance
@@ -1032,7 +1068,7 @@ def integrate_multi_compartment(
         steps, strides, t = 0, 0, t_start
         dt = dt_initial if dt_initial is not None else (stride_ends[0] - t_start) / 10.0
         recorded = sorted(output_times) if on_output is not None else []
-        if on_output is not None and recorded and t_start <= 0.0 and recorded[0] <= 0.0:
+        if on_output is not None and recorded and t_start <= 0.0 and recorded[0] <= 0.0 and cell_scope is None:
             on_output(0.0, output_fields(0.0))
         fresh = initial is not None  # a geometry just remeshed: its first move must succeed
 
@@ -1064,13 +1100,69 @@ def integrate_multi_compartment(
 
         needs_remesh, pending = False, None
         kept: PETSc.TS | None = None  # the one integrator across strides (persistent_integrator)
-        if pending_move is not None:  # the second half of a stride, left undone before the remesh
+        cell_solves = 0
+        if cell_scope is not None:  # a moving cell's strides (ADR 024 decision 2), species and motion together
+            from vcell_fenics.backend.moving_cell import CellSpecies, stride_moving_cell
+
+            assert motion is not None and balance is not None and w_cell is not None and t9 is not None
+            cell_w = w_cell
+
+            def sync() -> None:
+                scatter(state_vec, states)
+                views.of(states)
+
+            def integrate(t0: float, t1: float, w: np.ndarray) -> None:
+                """The species over ``[t0, t1]`` on the mesh as it is, with the mesh velocity ``w`` and the
+                velocity as last solved held; a fresh integrator, from ``t0``'s state."""
+                nonlocal steps, dt
+                cell_w.x.array[:] = w
+                cell_w.x.scatter_forward()
+                ts = make_ts(t0, t1, _first_step(dt, t0, t1))
+                solve(ts)
+                steps += ts.getStepNumber()
+                dt = float(ts.getTimeStep())
+                ts.destroy()
+
+            def save() -> Callable[[], None]:
+                saved = state_vec.copy()
+
+                def restore() -> None:
+                    state_vec.array[:] = saved.array_r
+                    saved.destroy()
+                    scatter(state_vec, states)
+
+                return restore
+
+            def species_fields() -> dict[str, fem.Function]:
+                scatter(state_vec, states)
+                return views.of(states)
+
+            moving = stride_moving_cell(
+                scope=cell_scope,
+                velocity_name=t9.variable,
+                balance=balance,
+                motion=motion,
+                remeasure=remeasure_sizes,
+                species=CellSpecies(sync, carry, integrate, save, species_fields),
+                t_start=t_start,
+                stride_ends=stride_ends,
+                output_times=output_times,
+                on_output=on_output,
+                on_progress=on_progress,
+                pending_move=pending_move,
+                stop_for_remesh=stop_for_remesh,
+                fresh=fresh or pending_move is not None or t_start > 0.0,
+                velocity_override=velocity_override,
+            )
+            needs_remesh, pending, t = moving.needs_remesh, moving.pending_move, moving.final_time
+            strides, cell_solves, solved = moving.strides, moving.solves, True
+        if pending_move is not None and cell_scope is None:  # the second half of a stride, left undone
             moved(*pending_move)
             if on_progress is not None:
                 on_progress(t)
             if on_output is not None and at_output(t):  # recorded once, on the new mesh, after the redone move
                 on_output(t, output_fields(t))
-        for t_end in stride_ends:
+        for t_end in stride_ends if cell_scope is None else ():
             if t_end <= t + 1.0e-12 * max(1.0, abs(t)):
                 continue
             if not moved(0.5 * (t + t_end), 0.5 * (t_end - t)):
@@ -1080,7 +1172,7 @@ def integrate_multi_compartment(
                 solve_velocity(t)
             solved = False
             if kept is None:
-                ts = make_ts(t, t_end, min(dt, t_end - t))
+                ts = make_ts(t, t_end, _first_step(dt, t, t_end))
                 solve(ts)
                 steps += ts.getStepNumber()
                 dt = float(ts.getTimeStep())
@@ -1131,6 +1223,7 @@ def integrate_multi_compartment(
             last_dt=dt,
             velocity=final_velocity,
             strides=strides,
+            solves=cell_solves,
         )
 
     ts = make_ts(0.0, t_final, dt_initial if dt_initial is not None else t_final / 1.0e4)
@@ -1169,6 +1262,98 @@ def integrate_multi_compartment(
         operator.destroy()
     final = {name: _copy(f) for name, f in views.of(states).items()}
     return MultiCompartmentResult(final, subdomain_of, steps, final_time)
+
+
+def _move_a_cell_alone(
+    md: MathDescription,
+    geometry: MultiCompartmentGeometry,
+    scope: Any,
+    *,
+    t_start: float,
+    stride_ends: Sequence[float],
+    output_times: Sequence[float],
+    on_output: Callable[[float, dict[str, fem.Function]], None] | None,
+    on_progress: Callable[[float], None] | None,
+    pending_move: tuple[float, float] | None,
+    stop_for_remesh: bool,
+    fresh: bool,
+    velocity_override: Callable[[float, fem.Function], None] | None,
+) -> MultiCompartmentResult:
+    """A moving cell with no species (ADR 023; ADR 024 decision 1): the force balance and the moving partition, and
+    the moving cell's strides with no state vector, integrator, mass or transport forms."""
+
+    from vcell_fenics.backend.cell_force_balance import (
+        assemble_cell_force_balance,
+        build_members_mesh,
+        t9_equation,
+    )
+    from vcell_fenics.backend.moving_cell import MovingCellScope, stride_moving_cell
+    from vcell_fenics.backend.moving_partition import MovingPartition
+
+    assert isinstance(scope, MovingCellScope)
+    eq = t9_equation(md)
+    balance = assemble_cell_force_balance(
+        md, geometry, prebuilt=build_members_mesh(md, geometry), semi_implicit_dt=1.0 if scope.tension else None
+    )
+    motion = MovingPartition(
+        md,
+        geometry,
+        scope.membrane,
+        traces={},
+        vector_traces={eq.variable: balance.velocity},
+        velocity=f"trace({eq.variable})" if scope.kind == "material" else None,
+    )
+    size_constants = [*motion.size_constants, *balance.size_constants]
+    surface_tags = {name: m.facet_tag for name, m in geometry.membranes.items()}
+
+    def remeasure() -> None:
+        geometry.sizes |= _measures(geometry, surface_tags)
+        for name, constant in size_constants:
+            constant.value = geometry.sizes[name]
+
+    remeasure()  # the sizes of the geometry as handed over (a remeshed one included)
+    moving = stride_moving_cell(
+        scope=scope,
+        velocity_name=eq.variable,
+        balance=balance,
+        motion=motion,
+        remeasure=remeasure,
+        species=None,
+        t_start=t_start,
+        stride_ends=stride_ends,
+        output_times=output_times,
+        on_output=on_output,
+        on_progress=on_progress,
+        pending_move=pending_move,
+        stop_for_remesh=stop_for_remesh,
+        fresh=fresh,
+        velocity_override=velocity_override,
+    )
+    return MultiCompartmentResult(
+        {},
+        {},
+        0,
+        moving.final_time,
+        needs_remesh=moving.needs_remesh,
+        pending_move=moving.pending_move,
+        velocity=_copy(moving.velocity),
+        strides=moving.strides,
+        solves=moving.solves,
+    )
+
+
+def _first_step(dt: float, t0: float, t1: float) -> float:
+    """A stride's first integrator step: the step carried from the last, or the whole interval when it covers it
+    to within round-off. The whole interval is ``t1 − t0`` itself, so ``t0`` plus the step lands exactly on ``t1``.
+
+    The carried step is the previous integration's last, which the integrator clips to that interval: the stride
+    ends ``T·k/n`` are not equally spaced in floating point (162 of E4's 600 strides at Δt = 0.05 are a few ulps
+    longer than the one before), so a carried step can fall a few ulps short of this interval. ``min`` then took
+    it, the integrator landed a few ulps short of ``t1``, took a step of ~1e-15 to reach it, and the BDF formula
+    over that history gave NaN. Found on E4-ZS0 at steady state, where the corrector covers its stride in one
+    step."""
+    interval = t1 - t0
+    return interval if dt >= interval * (1.0 - 1.0e-9) else dt
 
 
 def _zero_like(zero: fem.Constant, test: UflExpr) -> UflExpr:

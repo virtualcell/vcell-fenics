@@ -157,11 +157,24 @@ def test_the_runner_writes_the_species_and_the_velocity_by_component(tmp_path: P
     assert np.abs(bundle.field("cell", "v_x", 0)).max() > 1e-3  # the gradient in m drives a flow
 
 
-def test_a_moving_cell_with_species_is_refused_before_a_bundle_starts(tmp_path: Path) -> None:
-    """A free membrane moves with the cell (stage 4a, ADR 023), but a cell carrying species moves only at 5b."""
+def test_a_moving_cell_with_a_species_in_the_medium_is_refused_before_a_bundle_starts(tmp_path: Path) -> None:
+    """A free membrane moves with the cell, which carries its species (ADR 024), but only the member carries species
+    on a moving cell (ADR 024 decision 6)."""
     raw = _raw()
-    raw["math_description"]["boundary_conditions"] = []  # a free membrane: the cell would move
-    with pytest.raises(RunError, match=r"MovingCellScope: species or region variables \['m'\].*stage 5b"):
+    md = raw["math_description"]
+    md["boundary_conditions"] = []  # a free membrane: the cell moves
+    md["variables"].append({"name": "c", "subdomain": "ec"})
+    md["equations"].append(
+        {
+            "template": "bulk_radv_diff",
+            "variable": "c",
+            "subdomain": "ec",
+            "temporality": "time_dependent",
+            "terms": {"diffusion": "1"},
+            "initial_condition": "1",
+        }
+    )
+    with pytest.raises(RunError, match=r"MovingCellScope: the species 'c' in 'ec', beside the moving cell"):
         _run(raw, tmp_path)
     assert not (tmp_path / "results.fenics").exists()
 
