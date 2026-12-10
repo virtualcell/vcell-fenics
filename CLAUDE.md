@@ -14,7 +14,7 @@ zarr bundle (`results/`). Verification is standing infrastructure: `mms/` (manuf
 order-regression gate) and `cross_validation/` (numerical comparison against VCell's fvsolver/mbsolver);
 each has a README that is the source of truth.
 
-Orientation: `docs/README.md` (the documentation map: which document owns what, and which are design history), `docs/overview.md` (short tour, with the dated capability matrix) and `docs/architecture.md` (code structure + data flow).
+Orientation: `docs/README.md` (the documentation map: which document owns what, and which are design history), `docs/overview.md` (short tour, the dated routing list and the verification matrix: 2D/3D, MPI, conservation, MMS, oracles per problem class) and `docs/architecture.md` (code structure + data flow).
 Live progress on the VCell-solver work: `docs/integration/vcell-solver-integration.md`.
 
 ## Project intent
@@ -96,7 +96,7 @@ It drives the fixed-domain paths:
   values per compartment.
 
 It also drives VCell moving boundaries: a prescribed front with species inside it, ALE with remeshing, in 2D
-and 3D (the tracker's "Moving boundaries" section). Not yet: membrane species on a moving front.
+and 3D (the tracker's "Moving boundaries" section), with membrane species (VCell's `Dilution`) on a moving partition in 2D.
 It runs a cell force balance (T9) with species on its member on a fixed skeleton, through the multi-compartment
 solver (ADR 021 decisions 3 and 8: the velocity solved before each stride, species beside the cell coupled across a
 held membrane), writing the velocity by component; and one cell moving in 2D, its membrane material or a growing
