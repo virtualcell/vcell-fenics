@@ -51,6 +51,7 @@ import numpy as np
 from mpi4py import MPI
 
 import vcell_fenics
+from vcell_fenics.backend import front_step
 from vcell_fenics.backend.assemble import assemble
 from vcell_fenics.backend.discrete import DiscreteProblem
 from vcell_fenics.backend.geometry import Geometry
@@ -210,6 +211,20 @@ def run_model(
     )
     recorder = BundleRecorder(writer, comm=comm)
     recorder.on_row(lambda t, row: reporter.row(t))
+    # how far the front moves per mesh move against its node spacing (rear-edge remedy 2): a line per output
+    front_step.reset()
+    advised = [False]
+
+    def front_step_line(t: float, row: int) -> None:
+        step = front_step.take_interval()
+        if step is None:
+            return
+        log(f"t = {t:g}: largest {front_step.describe(step)} since the last output")
+        if step.ratio > front_step.ADVISORY and not advised[0]:
+            advised[0] = True
+            log(f"warning: {front_step.ADVICE}")
+
+    recorder.on_row(front_step_line)
     run_info: dict[str, Any] = {
         "h": options.h,
         "t_final": options.t_final,
@@ -281,8 +296,26 @@ def run_model(
             if options.time_integration == "method_of_lines":
                 run_info |= _tolerances(options, scales)
     except BaseException as error:
-        writer.finalize("failed", f"{type(error).__name__}: {error}")
+        message = f"{type(error).__name__}: {error}"
+        step = front_step.run_maximum()
+        if step is not None:  # a run that moved its front: the ratio its failure came at, in the log and summary
+            log(f"the run's largest {front_step.describe(step)}")
+            if step.ratio > front_step.ADVISORY and not advised[0]:
+                log(f"warning: {front_step.ADVICE}")
+            failed = {
+                "source": model.provenance,
+                "bundle": str(bundle),
+                "status": "failed",
+                "error": message,
+                "run": run_info | front_step.summary(step),
+                "outputs": recorder.records,
+            }
+            writer.write_provenance("summary.json", json.dumps(failed, indent=2) + "\n")
+        writer.finalize("failed", message)
         raise
+    largest_front_step = front_step.run_maximum()
+    if largest_front_step is not None:
+        run_info |= front_step.summary(largest_front_step)
 
     reporter.phase(WRITING)
     records = recorder.records

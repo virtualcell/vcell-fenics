@@ -39,6 +39,7 @@ from mpi4py import MPI
 from petsc4py import PETSc
 from scipy.spatial import cKDTree
 
+from vcell_fenics.backend import front_step
 from vcell_fenics.backend.boundary_normal import BoundaryNormal
 from vcell_fenics.backend.compiler import CompileContext, compile_expression, region_size_symbol
 from vcell_fenics.backend.discrete import (
@@ -50,6 +51,7 @@ from vcell_fenics.backend.discrete import (
     _slid_to_fractions,
     signed_cell_volumes,
 )
+from vcell_fenics.backend.front_step import edges_of, step_ratio
 from vcell_fenics.backend.geometry import prescribed_velocity
 from vcell_fenics.backend.interface_coupled import _param_symbols
 from vcell_fenics.formalism.parser import parse
@@ -322,6 +324,9 @@ class MovingPartition:
         )
         self._membrane_displacement = fem.Function(V_m)
         self.membrane_mesh_velocity = fem.Function(V_m, name="w_membrane")
+        # the front's edges, node pairs on V_m's dofs, for the step ratio each move records (`front_step`)
+        self._front_edges = edges_of(V_m.dofmap.list)
+        self._front_owned = V_m.dofmap.index_map.size_local
 
         # --- the slide: the membrane's nodes back to their fractions of its length (2D) --------------------
         self._loop: np.ndarray | None = None
@@ -451,6 +456,9 @@ class MovingPartition:
             displacement[self._loop] = _slid_to_fractions(moved, self._fractions) - here[self._loop]
         self._membrane_displacement.x.array[:] = displacement.ravel()
         self.membrane_mesh_velocity.x.array[:] = displacement.ravel() / h
+        nodes = self.membrane_velocity.function_space.dofmap.index_map
+        ratio, node = step_ratio(here, displacement, self._front_edges, self._front_owned, index_map=nodes)
+        front_step.record(self._geometry.parent_mesh.comm, t_end, ratio, here[node] if node >= 0 else None)
 
         self._front_copy.copy(self._front_value, displacement)
         self._extension.solve()
