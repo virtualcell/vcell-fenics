@@ -1,7 +1,10 @@
-# ADR 025 — Moving boundaries on 2D image geometries
+# ADR 025 — Moving boundaries on image geometries: 2D, and 3D on the single-domain path
 
 **Date:** 2026-11-29, revised 2026-11-29 after an independent review (11 findings, addressed below)
-**Status:** Proposed. Asked for by Jim on 2026-11-28 (issue #182: "are we ready to solve this?"; a spike, then
+**Status:** Accepted (Jim, 2026-12-10): 1 (a), parity in 2D; 2 (a), the realized geometry; **3 (b), the 3D
+single-domain path allowed, measured against a sphere twin** (not the recommendation, which was (a)); 4, membrane
+species in scope; 5, the tests. Decisions 1, 2, 3 and 5 and the title are amended to match 3 (b), marked "Amended
+2026-12-10". Asked for by Jim on 2026-11-28 (issue #182: "are we ready to solve this?"; a spike, then
 this note). Builds on PR #274 (merged 2026-12-09, `e333f3d`), which moves the image refusal into the shared `check_moving_boundary`, so that a
 `.vcml` and a SimulationTask are refused, or let through, alike.
 
@@ -116,8 +119,9 @@ the membrane `Cyt_EC_membrane` (A + X → B, so X + B is conserved on the membra
      gets from an analytic geometry: tagged parent mesh, compartment and membrane submeshes, facet tags (*checked*:
      `realize_multi_compartment` takes "any analytic, box-touching or image geometry", `multi_compartment.py` 8).
      The spike ran moving_bleb so, unchanged.
-   - Parity is 2D by choice, not by capability: an analytic 3D moving partition runs, without remeshing, and a 3D
-     image is refused by decision 3.
+   - *Amended 2026-12-10 (decision 3 (b)):* in 3D an image runs on the single-domain path, the species in the
+     volume the front encloses (ADR 013), as an analytic geometry does; a 3D image on the moving partition
+     (species outside the cell or on its membrane) stays refused (decision 3).
    - **The options:**
      - **(a) Parity**, as above, with decision 2's refusals for the shapes neither path can carry, whatever the
        geometry's kind. A static subvolume with its own membrane inside the cell, membrane species with dilution,
@@ -140,6 +144,11 @@ the membrane `Cyt_EC_membrane` (A + X → B, so X + B is conserved on the membra
      of global vertex indices with their coordinates, to rank 0; rank 0 counts each vertex's segments (two for a
      closed curve) and the connected components, tells nesting from side by side by point-in-polygon, and
      broadcasts the verdict. This is one check for serial and parallel runs, independent of the slide.
+   - **In 3D** (*amended 2026-12-10*, for decision 3 (b)): the same check, written once for both dimensions,
+     reads the moving membrane as a surface: one closed surface (each edge on exactly two triangles, one
+     connected component). Several components are refused by name as pieces, or as pockets when one encloses
+     another (point in polyhedron); an edge on one triangle only is a surface ending on the box (the image edge),
+     which `remesh_3d`'s padded lattice cannot carry (decision 3).
    - The existing refusal of a single-domain volume bounded by more than its moving membrane (ADR 013,
      `geometry.py` 510–580) stays as it is; a hole that is another subvolume is refused there on the
      single-domain path and carried on the moving partition.
@@ -162,20 +171,26 @@ the membrane `Cyt_EC_membrane` (A + X → B, so X + B is conserved on the membra
      realization, as a failed run with these messages.
    - *Recommendation: (a).*
 
-3. **3D image geometries stay refused, in the runner.**
-   - The image line leaves `check_moving_boundary`, and the runner refuses a moving model on a 3D image geometry
-     before realization, so the SimulationTask, `.vcml` and pair loaders all meet it.
-   - Why (*checked* unless marked):
-     - the moving partition does not remesh in 3D (ADR 016 decision 8), and moving_bleb's image tangles in 2D
-       without a remesh at t ≈ 1.4–1.5 (ADR 016 Context); a segmented surface's voxel-scale detail would make an
-       early tangle likely in 3D too (*inferred*);
-     - the single-domain 3D remesh's surface only approximates the old one and its transfer is globally, not
-       locally, conservative (`remesh_3d.py` 1–40; #181);
-     - its lattice is padded around the region with no box faces (`remesh_3d.py` 108, 324), so a region touching
-       the box is outside its design (#182 item 3);
-     - no 3D twin (#182's sphere) has been run.
-   - **The options:** (a) keep refused; (b) allow the single-domain path in 3D, measured against the sphere twin.
-   - *Recommendation: (a)*, until a 3D ADR (ADR 016 decision 8's items).
+3. **3D image geometries: the single-domain path allowed, measured against a sphere twin; the moving partition
+   refused** (*amended 2026-12-10*: Jim chose (b)).
+   - **Allowed:** a 3D image with a prescribed front whose species live in the volume it encloses, on the
+     single-domain ALE path (`_run_moving`, ADR 013), with its 3D remesh (`remesh_3d.remesh_region_3d`) when the
+     mesh degrades, as for an analytic geometry. Decision 2's check, in its 3D form, runs first.
+   - **Refused, in the runner, before realization:** a 3D image on the moving partition (species outside the
+     cell or on its membrane), so the SimulationTask, `.vcml` and pair loaders all meet it. The image line leaves
+     `check_moving_boundary`.
+   - **What the 3D path does not give** (*checked* unless marked), recorded as the run's approximations:
+     - its transfer across a remesh is globally, not locally, conservative: interpolation and a rescale of the
+       total (`remesh_3d.py` 1–40; #181);
+     - its remeshed surface only approximates the old one, and its lattice is padded around the region with no
+       box faces (`remesh_3d.py` 108, 324), so a region touching the box is refused by decision 2;
+     - a segmented surface's voxel-scale detail may make an early tangle or a pinch-off (`PinchOffError`) likely
+       (*inferred* from the 2D spike: moving_bleb's image tangles at t ≈ 1.4); decision 5's twin measures it.
+   - **Why the partition stays refused in 3D:** it does not remesh in 3D (ADR 016 decision 8), so a segmented
+     front would run only until its first tangle; and it has no 3D slide or contact check (`moving_partition.py`
+     272, 406).
+   - **The options** (as proposed): (a) keep 3D refused; (b) allow the single-domain path in 3D, measured against
+     the sphere twin. *Recommendation was (a)*, until a 3D ADR (ADR 016 decision 8's items); **Jim chose (b).**
 
 4. **Membrane species are in scope, as for an analytic geometry.**
    - Diffusing membrane species with VCell's `Dilution` ride the moving partition (ADR 014); the existing
@@ -200,13 +215,19 @@ the membrane `Cyt_EC_membrane` (A + X → B, so X + B is conserved on the membra
    - **A static subvolume inside a moving image cell** (a nucleus), and its analytic twin: both run through a
      forced remesh; totals kept as above; the contact stop fires against the nested membrane when the front is
      driven onto it.
+   - **The 3D sphere twin** (*amended 2026-12-10*, decision 3 (b)): a ball under a uniform outward front,
+     rasterized at voxel sizes `2h`, `h` and `h/2`, against the analytic ball, on the single-domain path with
+     species inside: the same non-growth and bound as the 2D twin for the volume, the centroid and the species'
+     total; the total's drift across each 3D remesh recorded against #181's global correction (it is corrected
+     to the total, so local error is what the twin's field difference shows).
    - **The refusals** of decisions 2 and 3, through the runner and all three loaders: a pocket of the outside
-     label inside the cell; two cells on one label, and a one-voxel island; a cell cut by the image edge; a 3D
-     image. Decision 2's check is also run under `mpiexec -n 2` (as `tests/test_realize_mpi.py` runs realization),
+     label inside the cell; two cells on one label, and a one-voxel island; a cell cut by the image edge; in 3D,
+     the same three as surfaces, and a 3D image on the moving partition. Decision 2's check is also run under `mpiexec -n 2` (as `tests/test_realize_mpi.py` runs realization),
      refusing the same shapes and letting a closed one through to its first output.
    - **moving_bleb, measured, not asserted** (an integration test with its own document, `Dilution` set): it runs
      through the remeshes to `FrontCannotAdvance`; the time of the stop, the remeshes and X + B recorded.
-   - **The `.vcml`, SimulationTask and pair paths:** a 2D image moving model is let through by all three.
+   - **The `.vcml`, SimulationTask and pair paths:** a 2D image moving model, and a 3D one with species inside
+     only, are let through by all three.
    - *Recommendation: yes.*
 
 ## Not decided here
@@ -217,7 +238,7 @@ the membrane `Cyt_EC_membrane` (A + X → B, so X + B is conserved on the membra
 - **A moving membrane of several loops** (pockets, several cells): a slide and a contact check per loop.
 - **Absorbing raw islands** of the moving cell's label below a size.
 - **A moving membrane cut by the image edge** (#182 phase 4): a front with a fixed part on the box.
-- **3D** (decision 3).
+- **3D on the moving partition**, and local conservation of the 3D remesh (#181): a 3D ADR (decision 3).
 - **Fronts that fold at a segmentation's corners** (the spike): a curvature term in the front law (ADR 019
   decision 4 names it as a later remedy) is the model's choice; smoothing the realized shape beyond ADR 012's is
   not proposed.
