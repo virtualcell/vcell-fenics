@@ -4,6 +4,8 @@
 t ≈ 0.5–0.6 and E4-ZV touched itself at t ≈ 2.4–2.8 in the ADR 024 spike. Is that the **model** (the continuum problem
 forms a corner or cusp in finite time) or the **scheme** (the time stepping, or the front's spatial discretization)?
 
+**Remedies 1–4 accepted as recommended (Jim, 2026-12-10).**
+
 **Revised 2026-12-10 after an independent review** (12 findings; "Review" at the end). The first version's verdict,
 "the model's, not the time step's", overstated what was shown. The revised verdict is below.
 
