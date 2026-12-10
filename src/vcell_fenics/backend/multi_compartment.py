@@ -51,6 +51,12 @@ compartment's own mesh. The member's species ride its velocity ``v`` in the cons
 solved from the species before each stride and held over it, a fresh integrator per stride (ADR 021 decision 1).
 The scope is ``member_species``'s: a fixed skeleton, one member, species elsewhere across a held membrane.
 
+**A moving cell** (T9 with ``motion_membrane``; ADRs 023 and 024): the member's membrane moves, material or a growing
+front, and the strides are `moving_cell.stride_moving_cell`'s, the explicit midpoint rule for the motion with a
+predicted midpoint for the member's species (ADR 024 decision 2). The species ride ``v + d − w`` with ``w`` the
+stride's own displacement over the integration interval (decision 3), and each move carries their moments. With no
+species, no state, integrator or mass forms are built. The scope is ``moving_cell_scope``'s (decision 6).
+
 Lab-frame ``advection`` and the interface value-equality constraint are refused.
 """
 
@@ -958,7 +964,8 @@ def integrate_multi_compartment(
         return ts
 
     if motion is not None or balance is not None:
-        # Strides: a moving membrane, a cell force balance's velocity, or both (a moving cell, ADR 024).
+        # Strides: a moving membrane, a cell force balance's velocity, or both (a moving cell, ADR 024, whose
+        # strides are `moving_cell.stride_moving_cell`'s: below, after the shared pieces).
         # A moving membrane (ADR 015): each stride moves the mesh by half a stride, integrates the whole stride on
         # that midpoint mesh with a fresh integrator (so the BDF history never spans a move), then moves the
         # other half. Each move carries every species' nodal moments ∫φᵢu exactly, M⁺u⁺ = M⁻u⁻ with the mass
@@ -1110,7 +1117,7 @@ def integrate_multi_compartment(
                 nonlocal steps, dt
                 cell_w.x.array[:] = w
                 cell_w.x.scatter_forward()
-                ts = make_ts(t0, t1, min(dt, t1 - t0))
+                ts = make_ts(t0, t1, _first_step(dt, t0, t1))
                 solve(ts)
                 steps += ts.getStepNumber()
                 dt = float(ts.getTimeStep())
@@ -1165,7 +1172,7 @@ def integrate_multi_compartment(
                 solve_velocity(t)
             solved = False
             if kept is None:
-                ts = make_ts(t, t_end, min(dt, t_end - t))
+                ts = make_ts(t, t_end, _first_step(dt, t, t_end))
                 solve(ts)
                 steps += ts.getStepNumber()
                 dt = float(ts.getTimeStep())
@@ -1333,6 +1340,15 @@ def _move_a_cell_alone(
         strides=moving.strides,
         solves=moving.solves,
     )
+
+
+def _first_step(dt: float, t0: float, t1: float) -> float:
+    """A stride's first integrator step: the step carried from the last, or the whole interval when it covers it.
+    The whole interval is ``t1 − t0`` itself, so that ``t0`` plus the step lands exactly on ``t1``: a carried step
+    of 0.05 from 7.95 lands one ulp short of 8.0, and the integrator then takes a step of 1e-15 whose BDF history
+    gives NaN (found on E4-ZS0 at steady state, where the corrector covers its stride in one step)."""
+    interval = t1 - t0
+    return interval if dt >= interval * (1.0 - 1.0e-9) else dt
 
 
 def _zero_like(zero: fem.Constant, test: UflExpr) -> UflExpr:

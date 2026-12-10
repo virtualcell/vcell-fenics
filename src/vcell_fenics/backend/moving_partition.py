@@ -6,7 +6,9 @@ The multi-compartment solver keeps every compartment and membrane on one parent 
 1. **The front.** The membrane's prescribed velocity `v` is evaluated on the membrane mesh at the move's end:
    `geom.normal` is the membrane's normal out of its inside compartment (the area-weighted facet normal of the
    inside compartment's submesh, `BoundaryNormal`), `trace(X)` reads the bulk species `X` at the membrane's
-   nodes, and `sim.t` is the move's end time. Its displacement over a move of length `h` is `h·v`.
+   nodes, and `sim.t` is the move's end time (a moving cell's half-move reads it at its start, ADR 024 decision 2).
+   Its displacement over a move of length `h` is `h·v`. `prepare` computes a move and `apply` makes it, so a
+   driver can read the displacement before the mesh moves (ADR 024 decision 3); `advance` is both.
 2. **The slide** (2D, decision 4). The membrane's nodes are slid along the moved membrane, along the periodic
    spline through them, back to the fractions of its length they had when the mesh was built; only the
    front's normal motion is physical, and the membrane's species are transported relative to the slide.

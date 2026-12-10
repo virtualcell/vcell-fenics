@@ -400,7 +400,8 @@ def _e4_geometry(h: float) -> MultiCompartmentGeometry:
 def test_vcell_cores_e4_zs0_meets_its_criteria(tmp_path: Path) -> None:
     """E4-ZS0 against vcell-core's criteria, to t = 30 at h = 0.1 and Δt = 0.05 under decision 2's scheme: myosin
     conserved, `m` bounded, the centroid travels less than 0.05 in all, and the largest centroid-to-edge distance is
-    within 5% of the smallest."""
+    within 5% of the smallest. Measured 2026-12-09: myosin kept to 8.4e-13, peak 0.1375, `min m / mean` 0.81,
+    travel 0.021, roundness 0.19% (600 strides, 1201 solves, 4291 steps)."""
     from vcell_fenics.cli import main
     from vcell_fenics.results import Bundle
 
@@ -440,7 +441,8 @@ def test_vcell_cores_e4_zs0_meets_its_criteria(tmp_path: Path) -> None:
 @pytest.mark.skipif(not _E4.exists(), reason="vcell-core's E4 document needs the sibling checkout")
 def test_vcell_cores_e4_zv_transient_is_second_order_in_dt() -> None:
     """Decision 2's order on E4-ZV's transient (to t = 0.5 at h = 0.15, Δt from 0.05 halving to 0.00625): the area's
-    rate is asserted ≥ 1.8; the centroid's and `max m`'s are measured and printed."""
+    rate is asserted ≥ 1.8; the centroid's and `max m`'s are measured and printed. Measured 2026-12-09: area 3.15,
+    2.19; centroid 1.66, 1.72; `max m` 0.51, 1.52 (its slow convergence is open, ADR 024 "Not decided here")."""
     md = _record("e4_zv")["fenics"]
     values = []
     for dt in (0.05, 0.025, 0.0125, 0.00625):
