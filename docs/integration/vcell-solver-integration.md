@@ -434,6 +434,9 @@ Newest first. One entry per landed step or notable finding.
     open (**decision 3.1, proposed**); libsupermesh already transfers tetrahedra, so a locally conservative 3D
     transfer is wiring plus a boundary-layer sliver correction (**decision 3.2, proposed**); the sphere twin
     replaced by the remeshing 3D furrow front; thin features refused at `t = 0`.
+  - **Decided** (Jim, 2026-12-10): **3.1 (b)**, not the recommendation: under MPI the 3D single-domain remesh gathers
+    to rank 0, remeshes and transfers there, and distributes (analytic geometries too); **3.2 (a)**: libsupermesh
+    wired into the 3D remesh, the slivers corrected on the boundary layer, lumped by default.
   - **Proposed** (2026-11-29; decision 3 since changed): in 2D an image geometry runs wherever an analytic geometry of the same shape runs; the moving
     membrane must be one closed curve, checked on the realized mesh in the runner for every loader (holes, pieces
     and an open curve refused by name, under MPI too); 3D images stay refused, in the runner; diffusing membrane

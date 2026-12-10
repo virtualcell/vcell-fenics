@@ -4,8 +4,9 @@
 **Status:** Accepted (Jim, 2026-12-10): 1 (a), parity in 2D; 2 (a), the realized geometry; **3 (b), the 3D
 single-domain path allowed, measured against a sphere twin** (not the recommendation, which was (a)); 4, membrane
 species in scope; 5, the tests. Decisions 1, 2, 3 and 5 and the title are amended to match 3 (b), marked "Amended
-2026-12-10"; a second independent review of the amendments (Review, second round) added **decisions 3.1 and 3.2,
-proposed and awaiting Jim**. Asked for by Jim on 2026-11-28 (issue #182: "are we ready to solve this?"; a spike, then
+2026-12-10"; a second independent review of the amendments (Review, second round) added decisions 3.1 and 3.2, **accepted (Jim,
+2026-12-10): 3.1 (b), remesh on rank 0** (not the recommendation, which was (a)), **3.2 (a), libsupermesh in the 3D
+remesh**. Asked for by Jim on 2026-11-28 (issue #182: "are we ready to solve this?"; a spike, then
 this note). Builds on PR #274 (merged 2026-12-09, `e333f3d`), which moves the image refusal into the shared `check_moving_boundary`, so that a
 `.vcml` and a SimulationTask are refused, or let through, alike.
 
@@ -222,15 +223,20 @@ the membrane `Cyt_EC_membrane` (A + X → B, so X + B is conserved on the membra
    - **The options** (as proposed): (a) keep 3D refused; (b) allow the single-domain path in 3D, measured against
      the sphere twin. *Recommendation was (a)*, until a 3D ADR (ADR 016 decision 8's items); **Jim chose (b).**
 
-   **3.1. MPI on the 3D single-domain path** (*proposed 2026-12-10, awaiting Jim*).
+   **3.1. MPI on the 3D single-domain path** (*accepted 2026-12-10: Jim chose (b)*).
    - **(a) Refuse a 3D moving run on more than one process,** by name, before realization, for analytic and image
      geometries alike (the same gap exists for an analytic 3D front today), until the remesh is parallel.
    - **(b) Remesh on rank 0:** gather the mesh, remesh and transfer there, and distribute the new mesh. The
      image realization already meshes serially on rank 0 (`realize.py` 99), so this has a precedent; it costs a
      gather per remesh.
-   - *Recommendation: (a)* now, with (b) as the follow-up once 3.2 lands (the transfer would be gathered too).
+   - *Recommendation was (a)* now, with (b) as the follow-up once 3.2 lands; **Jim chose (b).** So under MPI a 3D
+     single-domain remesh gathers the region's mesh and every transferred field to rank 0, remeshes and makes
+     3.2's transfer there, and distributes the new mesh and fields (as the image realization distributes its
+     mesh, `realize.py` 99). It applies to analytic and image geometries alike, so it also closes today's gap for
+     an analytic 3D front under MPI. The gather is recorded in the run's log with its size; a run whose gathered
+     mesh would exceed the serial realization's limit (`_MAX_IMAGE_TETS`) is refused by name.
 
-   **3.2. A locally conservative 3D transfer** (*proposed 2026-12-10, awaiting Jim*; the project's goal is local
+   **3.2. A locally conservative 3D transfer** (*accepted 2026-12-10: (a)*; the project's goal is local
    conservation in 2D and 3D).
    - **(a) Wire libsupermesh into the 3D remesh in this ADR's implementation,** for analytic and image
      geometries: `core/supermesh.py`'s projection over Ω_old ∩ Ω_new, with the slivers' mass corrected on the
@@ -278,8 +284,13 @@ the membrane `Cyt_EC_membrane` (A + X → B, so X + B is conserved on the membra
      by construction. Under 3.2 (a), the boundary-layer correction's size is asserted small instead.
    - **Thin features:** a 3D image with a protrusion thinner than `h` is refused at `t = 0` by decision 2's
      check, not stopped at its first remesh.
-   - **Under MPI:** per 3.1 — (a) a 3D moving run on two processes is refused by name; (b) it is run through at
-     least one remesh under `mpiexec -n 2`.
+   - **Under MPI** (3.1 (b)): the 3D furrow, analytic and rasterized, run under `mpiexec -n 2` through at least
+     one remesh on rank 0; the result agrees with the serial run to the transfer's tolerance (same rank-0 remesh,
+     so the same mesh), and every species' total is kept across the remesh.
+   - **The 3D transfer** (3.2 (a)): #181's acceptance — linear fields reproduced and the total kept to round-off
+     on coinciding domains with no rescale; the 3D furrow's boundary-layer correction logged and small, the
+     interior untouched; non-negative under the lumped variant; the transfer's time and peak memory at the
+     largest test mesh recorded.
    - **The refusals** of decisions 2 and 3, through the runner and all three loaders: a pocket of the outside
      label inside the cell; two cells on one label, and a one-voxel island; a cell cut by the image edge; in 3D,
      the same three as surfaces, and a 3D image on the moving partition. Decision 2's check is also run under `mpiexec -n 2` (as `tests/test_realize_mpi.py` runs realization),
