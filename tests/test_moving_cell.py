@@ -289,6 +289,8 @@ def test_the_cli_moves_a_cell_and_writes_its_velocity_and_centroid(tmp_path: Pat
     assert np.abs(centroid).max() < 0.02  # a symmetric cell does not translate (the mesh is not quite symmetric)
     run = json.loads((out / "results.fenics" / "provenance" / "summary.json").read_text())["run"]
     assert run["moving_membrane"] == "pm" and run["strides"] == 2 and run["solves"] == 5
+    # the front's step ratio (rear-edge remedy 2): recorded for every half-move, well below the advisory
+    assert 0.0 < run["front_step_ratio_max"] < 0.3 and "front_step_ratio_note" not in run
 
 
 def test_the_runner_refuses_more_than_a_moving_cell_by_name(tmp_path: Path) -> None:
