@@ -430,6 +430,17 @@ subvolumes meet. Design: [ADR 012](../decisions/012-image-geometry-realization.m
 
 Newest first. One entry per landed step or notable finding.
 
+- **2026-12-10** — **ADR 026 proposed: the front update damps its odd–even mode** (the rear-edge spike's remedy 3).
+  - **Found** (spike, branch `spike/rear-edge`, not for merge): E4-ZV's rear sawtooth is the front discretization's.
+    The centred facet normal cannot see an odd–even mode, the periodic cubic-spline slide overshoots at the corner the
+    retracting rear forms and writes it back every step, and the myosin feedback through `trace(m)` does not drive it
+    (frozen, it grows faster). An entropy-satisfying corner rule with an Akima slide removes it at h = 0.1, 0.075 and
+    0.05 (amplitude ≤ 0.0007 against ≈ 0.01) with the area within 2e-4 and the centroid within 1e-3; a seven-toothed
+    prescribed outward front that main folds at t = 0.295 then runs to t = 1.2.
+  - **Proposed:** the corner rule and the Akima slide on every 2D front that slides (the moving partition and the
+    single-domain path), the continuum law and existing orders unchanged, the tests that show the mode damped.
+  - **Next:** an independent review, then Jim's decisions.
+
 - **2026-12-10** — **ADR 025 accepted: moving boundaries on image geometries (#182).**
   - **Decided** (Jim, 2026-12-10): 1 (a), 2 (a), 4 and 5 as recommended; **3 (b)**, not the recommendation: a 3D
     image runs on the single-domain path (species inside the front), measured against a sphere twin, with decision
