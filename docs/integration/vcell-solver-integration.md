@@ -444,16 +444,22 @@ Newest first. One entry per landed step or notable finding.
       floor) is refused, naming the image's thin feature and the `h` that would carry it, instead of
       `PinchOffError`'s "neck closing" at the first remesh (`runner._check_thick_enough_to_remesh`; analytic and
       image, serial and MPI). An image feature thinner than `h` is usually smoothed away by the realization (ADR 012);
-      one that survives (a 0.6-thick plate in a voxel-0.25 image, realized 0.41 thick at h = 1) is refused.
+      one that survives (a 0.6-thick plate in a voxel-0.25 image, realized 0.41 thick at h = 1) is refused. The check
+      applies to every 3D moving region, analytic ones and runs that may never remesh included: deliberately, since
+      whether a run remeshes is not known at the start (ADR 025, amended).
     - **The transfer (decision 3.2; #181):** `core/supermesh_transfer_3d.py`, called by
       `bulk_remap_mesh.remap_bulk_function_3d` for every field the rebuild transfers (the current and the previous
-      step's). libsupermesh's projection over `Ω_old ∩ Ω_new`; lumped by default, normalized by each node's covered
-      mass (a convex combination of old values, so non-negative; the standard lumped projection wherever a node's
-      support is wholly covered); a node outside the old region takes its nearest covered neighbour's value. The
-      slivers' mass is restored by one factor on the **boundary layer** only: the new nodes whose support is not
-      wholly covered or that lie on the new boundary (a positive deficit added uniformly, or the whole field scaled,
-      only if the layer holds too little; reported). The consistent projection is kept as an option
-      (`lumped=False`). Each remesh logs the largest uncorrected change of the total and the layer's share. The old
+      step's), with one supermesh per remesh (`supermesh_transfer_3d.Transfer3D`, built once and applied to every
+      field and component, as ADR 016's transfer is per compartment). libsupermesh's projection over
+      `Ω_old ∩ Ω_new`, per field by ADR 016 decision 3's rule: the **consistent** projection, or the lumped one
+      (normalized by each node's covered mass: a convex combination of old values) for a non-negative field the
+      consistent one would make negative below `-1e-12` of its maximum. A node outside the old region takes its nearest
+      covered neighbour's value. The slivers' mass is restored on the **boundary layer** only (the new nodes whose
+      support is not wholly covered or that lie on the new boundary) by one factor within [0.5, 2]; past it, a
+      positive deficit scales the layer by 2 and adds the rest uniformly by mass ("layer added"), a negative one scales
+      the whole field ("global scaled"), and a zero field takes a uniform addition ("global added"); the way taken is
+      reported. Each remesh logs the largest uncorrected change of the total and the layer's share. A failure on rank
+      0 (the remesh, the transfer, the thickness check) is shared as a message and raised on every rank. The old
       interpolation is kept as `interpolate_bulk_function_3d`.
     - **MPI (decision 3.1 (b)):** `remesh_region_3d` gathers the region to rank 0 in a canonical order (the nodes by
       their input index, the cells by their sorted nodes: `remesh_3d.gather_mesh`), remeshes it there and creates the
@@ -463,18 +469,29 @@ Newest first. One entry per landed step or notable finding.
       owned and ghost values. The ALE driver's sliver check now reduces over the ranks (a collective), so every rank
       takes the same remesh decision.
   - **#181:** item 1 (a tetrahedral supermesh) was done by ADR 016; items 2 (the domain mismatch: the boundary-layer
-    correction, option (c)) and 3 (boundedness: lumped by default, non-negative) are built here. Its acceptance:
-    linear fields exact and the total kept to round-off with no correction on coinciding domains (the consistent
-    projection; the lumped one keeps the total), the interior untouched and the field non-negative on a remeshed
+    correction, option (c)) and 3 (boundedness: ADR 016's per-field rule, consistent unless it would go negative)
+    are built here. Its acceptance, by default: linear fields exact and the total kept to round-off with no correction
+    on coinciding domains, the interior untouched and a non-negative field non-negative (to `1e-12`) on a remeshed
     ball (`test_backend_ale_3d.py`); the 3D furrow's correction confined to the boundary layer (below). It can close
     when this merges.
   - **Measured:**
-    - **The 3D furrow's remeshes** (h = 1): the uncorrected change of the total 4.8e-6 – 6.4e-5 per remesh (the
-      interpolation it replaces: 4e-4 – 1.4e-3, #181), restored on a layer of 76–83 % of the nodes, which the rebuilt
-      surface (meshed at the lattice spacing) concentrates; 60–66 % at h = 0.5–0.645. Forced every third step,
-      analytic and image (voxel 0.5): 1.8e-6 – 1.4e-4, every total kept to 1e-12.
-    - **Cost:** 0.64 s for 4,874 → 41,031 tetrahedra at h = 0.645 (the remesh: 4.0 s) and 1.3 s for 8,732 → 89,213
-      at h = 0.5; peak memory up 210–250 MB.
+    - **The slivers' mass** (the consistent projection's raw total is the overlap's mass exactly, so its uncorrected
+      change is the old-only slivers' mass): forced every third step at h = 1, 1.55e-3, 4.7e-4, 1.06e-3 (analytic) and
+      2.31e-3, 1.07e-3, 1.06e-3 (voxel-0.5 image), every total kept to 1e-12. (The interpolation it replaces changed
+      the total by 4e-4 – 1.4e-3 with no account of where, #181.) The lumped variant fills the slivers by its
+      normalization, so its uncorrected change is smaller (5e-6 – 1.4e-4) but not a sliver mass.
+    - **Accuracy:** the consistent projection's error on a smooth Gaussian across a remesh is 3.6e-2 against the
+      lumped one's 5.4e-2 relative L2 at h = 0.15 (the reviewer's measurement; `test_backend_ale_3d.py` asserts the
+      consistent one smaller by 20 %).
+    - **The layer:** 76–83 % of the nodes at h = 1, 60–66 % at h = 0.5–0.645. The 3D remesh multiplies the node count
+      6.7–8.7× (1,347 → 9,907 at h = 0.645; 2,261 → 19,738 at h = 0.5), its surface coming from SurfaceNets at half
+      the lattice spacing: boundary nodes are 58–74 % of the new nodes (the reviewer's measurement). That is why the
+      layer is most of the mesh, and a cost of its own (recorded, not changed here). Whether the correction should be
+      more local than one factor over the layer (each old node's uncovered mass to its nearest new boundary nodes) is
+      a question for Jim.
+    - **Cost**, with one supermesh per remesh: building it 0.62 s for 4,874 → 41,031 tetrahedra at h = 0.645 (the
+      remesh: 4.0 s) and 1.30 s for 8,732 → 89,213 at h = 0.5; then 0.02 s or less per field; peak memory up
+      223–243 MB.
     - **The 3D twin** (the furrow's ball off the lattice, voxels 2h, h, h/2 at h = 1, to t = 2 past a remesh): volume
       within 47 %, 10 %, 3.9 % against the analytic run's own 1.3 % from h to h/2 (the bound not met, recorded as in
       2D: the realization's smoothing at ≈ h); centroid 0.07, 0.03, 0.008 voxel, a half-voxel shift 0.52; Dex's L2

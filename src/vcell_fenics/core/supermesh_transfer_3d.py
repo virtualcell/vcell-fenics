@@ -7,37 +7,42 @@ The transfer is a supermesh (libsupermesh, `core.supermesh`) projection over the
 corrected on the boundary layer only:
 
 1. **The projection over the overlap.** ``B[j, i] = ∫_{Ω_old ∩ Ω_new} φ_new_j φ_old_i`` is assembled exactly on the
-   supermesh, and ``w_j = Σ_i B[j, i] = ∫_{Ω_old ∩ Ω_new} φ_new_j`` is node ``j``'s covered mass.
-   - **Lumped (the default, for positivity):** ``c_j = (B c_old)_j / w_j``, the average of the old field over node
-     ``j``'s covered support: a convex combination of old values, so non-negative where the old field is, and where
-     the support lies wholly inside the overlap (every interior node) ``w_j`` is its lumped mass ``m_j``, the
-     standard lumped projection. On coinciding domains ``Σ_j m_j c_j = Σ B c_old = ∫ c_old``: the total is kept to
-     round-off with no correction.
-   - **Consistent:** ``M c = B c_old``, second order, reproducing linear fields exactly on coinciding domains; it
-     may undershoot, and with mismatched domains ``M⁻¹`` spreads the slivers' deficit inward, so it is not the
-     default.
+   supermesh, and ``w_j = Σ_i B[j, i] = ∫_{Ω_old ∩ Ω_new} φ_new_j`` is node ``j``'s covered mass. Each field takes
+   ADR 016 decision 3's rule (as `backend.partition_remesh` does):
+   - **the consistent projection** ``M c = B c_old`` (second order; a linear field reproduced exactly and the total
+     kept to round-off on coinciding domains);
+   - **the lumped variant** for a field that had no negative values and that the projection would make negative
+     (below ``-1e-12`` of its largest magnitude): ``c_j = (B c_old)_j / w_j``, the average of the old field over node
+     ``j``'s covered support, a convex combination of old values, so non-negative; wherever the support lies wholly
+     inside the overlap (every interior node) ``w_j`` is the lumped mass ``m_j``, the standard lumped projection.
    A node whose support misses the old region entirely (``w_j = 0``, a new-only sliver) takes the value of the
    nearest covered node.
 2. **The slivers' mass, on the boundary layer.** The projected total differs from ``∫ c_old`` by the old-only
    slivers' mass, less what the new-only slivers took. That difference is put back on the **boundary layer** only:
    the new nodes whose support is not wholly covered (the slivers are about a lattice cell thick, so these form a band
-   about a cell deep) or that lie on the new boundary. The layer is scaled by one factor, which keeps every sign; the
-   interior is untouched. Should the layer hold too little of the field for a factor to carry the difference (a
-   field vanishing near the boundary), a positive difference is added uniformly over the layer instead, and a
-   negative one falls back to scaling the whole field (reported).
+   about a cell deep) or that lie on the new boundary. The layer is scaled by one factor between 0.5 and 2, which
+   keeps every sign; the interior is untouched. Where that cannot carry the difference (a field vanishing near the
+   boundary): a positive difference scales the layer by at most 2 and adds the rest uniformly over it, by mass
+   ("layer added"); a negative one scales the whole field ("global scaled"), or, the projected field being zero,
+   is added uniformly over it ("global added"). The way taken is reported, never silent.
 
-Under MPI every rank sends its owned nodes (coordinates, values, by global index) and owned cells (by global node
-index) to rank 0, which projects and corrects, and sends every rank the values of its owned and ghost nodes. Every
-rank takes part in every collective; the result does not depend on the partition.
+The supermesh, ``B`` and the masses are built once per pair of meshes (`Transfer3D`) and applied to every field: each
+species' component and the previous step's field, as ADR 016's transfer does per compartment.
 
-Each transfer's report (`TransferReport`) gives the uncorrected relative change of the total, the layer's share of
-the nodes, the correction and how it was made, so a run can log it at each remesh.
+Under MPI every rank sends its owned geometry nodes (coordinates, by global index) and owned cells to rank 0, once per
+pair of meshes, and each field's owned node values per application. Rank 0 projects and corrects, and every rank
+receives the values of its owned and ghost nodes. Every rank takes part in every collective; a failure on rank 0 is
+raised on every rank (as a message, which always pickles). The result does not depend on the partition.
+
+Each application's report (`TransferReport`) gives the uncorrected relative change of the total, the layer's share
+of the nodes, the projection used, the correction and how it was made, so a run can log it at each remesh.
 """
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
 from dolfinx import fem
@@ -46,18 +51,30 @@ from scipy.spatial import cKDTree
 
 Floats = NDArray[np.float64]
 Ints = NDArray[np.int64]
+Bools = NDArray[np.bool_]
 
-Correction = Literal["none", "layer scaled", "layer added", "global scaled"]
+Correction = Literal["none", "layer scaled", "layer added", "global scaled", "global added"]
+Projection = Literal["consistent", "lumped"]
+
+# a projected field "goes negative" below this (relative to max |u|), as in `backend.partition_remesh`
+NEGATIVE = 1.0e-12
+# the boundary layer's factor stays within [1 / _CAP, _CAP]
+_CAP = 2.0
+
+
+class TransferError(RuntimeError):
+    """The transfer failed on rank 0 (raised on every rank)."""
 
 
 @dataclass(frozen=True)
 class TransferReport:
-    """One transfer: the old total, the uncorrected relative change of the projected total, the boundary layer's
-    share of the new nodes, the relative correction made, and how (`Correction`)."""
+    """One field's transfer: the old total, the uncorrected relative change of the projected total, the boundary
+    layer's share of the new nodes, the projection used, the relative correction made, and how (`Correction`)."""
 
     total: float
     uncorrected: float
     layer_share: float
+    projection: Projection
     correction: float
     how: Correction
     seconds: float
@@ -74,139 +91,205 @@ def take_reports() -> list[TransferReport]:
     return out
 
 
-def _gather_p1(V: fem.FunctionSpace, values: Floats | None) -> tuple[Floats, Ints, Floats | None, int]:
-    """Rank 0's whole-mesh arrays of a scalar P1 space: node coordinates and the values given (by global dof
-    index), the cells' global dof indices; and the global node count (on every rank). Other ranks get empties."""
+def _local_to_global(index_map: Any) -> Ints:
+    n = index_map.size_local + index_map.num_ghosts
+    return np.asarray(index_map.local_to_global(np.arange(n, dtype=np.int32)), dtype=np.int64)
 
-    comm = V.mesh.comm
-    index_map = V.dofmap.index_map
-    n_owned = index_map.size_local
-    to_global = np.asarray(index_map.local_to_global(np.arange(n_owned + index_map.num_ghosts, dtype=np.int32)))
-    coords = np.asarray(V.tabulate_dof_coordinates()[:n_owned, :3], dtype=np.float64)
-    cell_map = V.mesh.topology.index_map(V.mesh.topology.dim)
-    cells = to_global[np.asarray(V.dofmap.list)[: cell_map.size_local]].astype(np.int64)
-    owned_globals = to_global[:n_owned].astype(np.int64)
-    owned_values = None if values is None else np.asarray(values[:n_owned], dtype=np.float64)
-    n_global = int(index_map.size_global)
-    pieces = comm.gather((owned_globals, coords, cells, owned_values), root=0)
-    if comm.rank != 0:
-        return np.empty((0, 3)), np.empty((0, 4), np.int64), None, n_global
+
+def _gather_geometry(mesh: Any) -> tuple[Floats, Ints]:
+    """Rank 0's whole mesh by global geometry index: the node coordinates and every rank's owned cells (empties
+    elsewhere)."""
+
+    geometry_map = mesh.geometry.index_map()
+    to_global = _local_to_global(geometry_map)
+    owned = geometry_map.size_local
+    n_cells = mesh.topology.index_map(mesh.topology.dim).size_local
+    cells = to_global[np.asarray(mesh.geometry.dofmap)[:n_cells]]
+    x = np.asarray(mesh.geometry.x, dtype=np.float64)[:owned, :3]
+    pieces = mesh.comm.gather((to_global[:owned], x, cells), root=0)
+    if mesh.comm.rank != 0:
+        return np.empty((0, 3)), np.empty((0, 4), dtype=np.int64)
     assert pieces is not None
-    x = np.empty((n_global, 3))
-    v = None if values is None else np.empty(n_global)
-    all_cells = []
-    for globals_, xs, cs, vs in pieces:
-        x[globals_] = xs
-        if v is not None and vs is not None:
-            v[globals_] = vs
-        all_cells.append(cs)
-    return x, np.concatenate(all_cells), v, n_global
+    points = np.empty((int(geometry_map.size_global), 3))
+    for ids, xs, _ in pieces:
+        points[ids] = xs
+    return points, np.concatenate([c for _, _, c in pieces]).astype(np.int64)
 
 
-def _scatter_p1(V: fem.FunctionSpace, full: Floats | None, name: str) -> fem.Function:
-    """A Function on ``V`` whose every local node (owned and ghost) takes rank 0's ``full`` value by global index."""
+def _dof_nodes(V: fem.FunctionSpace) -> Ints:
+    """Each local dof's local geometry node, for a scalar P1 space (a P1 dof sits on a vertex: the cell's dofs and
+    geometry nodes are listed in the same order)."""
 
-    comm = V.mesh.comm
-    full = comm.bcast(full, root=0)
-    index_map = V.dofmap.index_map
-    to_global = np.asarray(
-        index_map.local_to_global(np.arange(index_map.size_local + index_map.num_ghosts, dtype=np.int32))
-    )
-    u = fem.Function(V, name=name)
-    assert full is not None
-    u.x.array[:] = full[to_global]
-    return u
+    mesh = V.mesh
+    dofs = np.asarray(V.dofmap.list)
+    nodes = np.asarray(mesh.geometry.dofmap)
+    out = np.full(V.dofmap.index_map.size_local + V.dofmap.index_map.num_ghosts, -1, dtype=np.int64)
+    out[dofs.ravel()] = nodes.ravel()
+    return out
 
 
-def _lumped_masses(x: Floats, cells: Ints) -> Floats:
-    from vcell_fenics.core.supermesh import mass_matrix
+def boundary_layer(cells: Ints, partial: Bools) -> Bools:
+    """The nodes not wholly covered (``partial``) or on the boundary of the tetrahedral mesh ``cells``."""
 
-    return np.asarray(mass_matrix(x, cells).sum(axis=1)).ravel()
-
-
-def project_and_correct(
-    x_old: Floats,
-    cells_old: Ints,
-    c_old: Floats,
-    x_new: Floats,
-    cells_new: Ints,
-    *,
-    lumped: bool = True,
-    conserve: bool = True,
-    rel_tol: float = 1.0e-9,
-) -> tuple[Floats, TransferReport]:
-    """The transfer on whole-mesh arrays (the module docstring): ``c_old`` on ``(x_old, cells_old)`` to the nodes of
-    ``(x_new, cells_new)``. ``conserve=False`` leaves out the boundary layer's correction (the raw projection)."""
-
-    import time
-
-    from vcell_fenics.core.supermesh import mixed_mass_matrix, project
-
-    start = time.perf_counter()
-    mixed, _covered = mixed_mass_matrix(x_old, cells_old, x_new, cells_new)
-    m_old = _lumped_masses(x_old, cells_old)
-    m_new = _lumped_masses(x_new, cells_new)
-    total = float(m_old @ c_old)  # ∫ c_old: a P1 basis function's integral is its lumped mass
-    w = np.asarray(mixed.sum(axis=1)).ravel()  # each new node's covered mass
-    partial = w < m_new * (1.0 - rel_tol)
-    covered = w > 0.0
-    if lumped:
-        c_new = np.zeros(len(x_new))
-        c_new[covered] = (mixed @ c_old)[covered] / w[covered]
-    else:
-        c_new = project(x_old, cells_old, c_old, x_new, cells_new, mixed=mixed)
-    if not covered.all() and covered.any():  # a new-only sliver: the nearest covered node's value
-        _, nearest = cKDTree(x_new[covered]).query(x_new[~covered])
-        c_new[~covered] = c_new[covered][nearest]
-    raw = float(m_new @ c_new)
-    uncorrected = (raw - total) / abs(total) if total != 0.0 else raw
-    # the boundary layer: the nodes whose support is not wholly covered (the slivers' width) or on the new boundary
-    tets = cells_new
     faces = np.sort(
-        np.concatenate([tets[:, [1, 2, 3]], tets[:, [0, 2, 3]], tets[:, [0, 1, 3]], tets[:, [0, 1, 2]]]), axis=1
+        np.concatenate([cells[:, [1, 2, 3]], cells[:, [0, 2, 3]], cells[:, [0, 1, 3]], cells[:, [0, 1, 2]]]), axis=1
     )
     unique_faces, counts = np.unique(faces, axis=0, return_counts=True)
     layer = partial.copy()
     layer[unique_faces[counts == 1].ravel()] = True
+    return layer
+
+
+def correct(c_new: Floats, masses: Floats, layer: Bools, total: float) -> tuple[Floats, Correction]:
+    """``c_new`` with its total ``masses @ c_new`` restored to ``total`` (the module docstring's step 2)."""
+
+    c = c_new.copy()
+    raw = float(masses @ c)
     difference = total - raw
-    how: Correction = "none"
-    if conserve and abs(difference) > 1.0e-14 * max(abs(total), 1e-300):
-        held = float(m_new[layer] @ c_new[layer])
-        if held != 0.0 and 1.0 + difference / held > 0.5:
-            c_new[layer] *= 1.0 + difference / held
-            how = "layer scaled"
-        elif difference > 0.0:
-            c_new[layer] += difference / float(m_new[layer].sum())
-            how = "layer added"
-        elif raw != 0.0:
-            c_new *= total / raw
-            how = "global scaled"
-    report = TransferReport(
-        total=total,
-        uncorrected=uncorrected,
-        layer_share=float(layer.mean()) if len(layer) else 0.0,
-        correction=(difference / abs(total) if total != 0.0 else difference) if how != "none" else 0.0,
-        how=how,
-        seconds=time.perf_counter() - start,
-    )
-    return c_new, report
+    if abs(difference) <= 1.0e-14 * max(abs(total), abs(raw), 1e-300):
+        return c, "none"
+    held = float(masses[layer] @ c[layer])
+    layer_mass = float(masses[layer].sum())
+    factor = 1.0 + difference / held if held != 0.0 else np.inf
+    if held != 0.0 and 1.0 / _CAP <= factor <= _CAP:
+        c[layer] *= factor
+        return c, "layer scaled"
+    if difference > 0.0 and layer_mass > 0.0:
+        if held > 0.0:  # scale the layer by at most the cap, then add the rest uniformly by mass
+            c[layer] *= _CAP
+            difference = total - float(masses @ c)
+        c[layer] += difference / layer_mass
+        return c, "layer added"
+    if raw != 0.0 and total / raw > 0.0:
+        c *= total / raw
+        return c, "global scaled"
+    c += difference / float(masses.sum())
+    return c, "global added"
+
+
+class Transfer3D:
+    """The transfer from one tetrahedral mesh to another, built once (the supermesh, ``B``, the masses, the boundary
+    layer, on rank 0) and applied to any number of scalar P1 fields (the module docstring)."""
+
+    def __init__(self, old_mesh: Any, new_mesh: Any) -> None:
+        from vcell_fenics.core.supermesh import mass_matrix, mixed_mass_matrix
+
+        self.comm = new_mesh.comm
+        self.old_mesh, self.new_mesh = old_mesh, new_mesh
+        self._old_l2g = _local_to_global(old_mesh.geometry.index_map())
+        self._new_l2g = _local_to_global(new_mesh.geometry.index_map())
+        self._old_owned = old_mesh.geometry.index_map().size_local
+        self.n_old = int(old_mesh.geometry.index_map().size_global)
+        x_old, cells_old = _gather_geometry(old_mesh)
+        x_new, cells_new = _gather_geometry(new_mesh)
+        self.seconds = 0.0
+        if self.comm.rank != 0:
+            return
+        start = time.perf_counter()
+        self.x_old, self.cells_old, self.x_new, self.cells_new = x_old, cells_old, x_new, cells_new
+        self.mixed, _ = mixed_mass_matrix(x_old, cells_old, x_new, cells_new)
+        self.mass_new = mass_matrix(x_new, cells_new)
+        self.m_old = np.asarray(mass_matrix(x_old, cells_old).sum(axis=1)).ravel()
+        self.m_new = np.asarray(self.mass_new.sum(axis=1)).ravel()
+        self.w = np.asarray(self.mixed.sum(axis=1)).ravel()
+        self.covered = self.w > 0.0
+        partial = self.w < self.m_new * (1.0 - 1.0e-9)
+        self.layer = boundary_layer(cells_new, partial)
+        self.nearest: Ints | None = None
+        if not self.covered.all() and self.covered.any():
+            _, nearest = cKDTree(x_new[self.covered]).query(x_new[~self.covered])
+            self.nearest = np.asarray(nearest, dtype=np.int64)
+        self.seconds = time.perf_counter() - start
+
+    def project_and_correct(
+        self, c_old: Floats, *, lumped: bool | None = None, conserve: bool = True
+    ) -> tuple[Floats, TransferReport]:
+        """Rank 0's transfer of the whole-mesh nodal values ``c_old``: ``lumped=None`` takes ADR 016's per-field
+        rule, ``True`` or ``False`` forces the lumped or the consistent projection; ``conserve=False`` leaves out the
+        boundary layer's correction (the raw projection)."""
+
+        from vcell_fenics.core.supermesh import project
+
+        start = time.perf_counter()
+        total = float(self.m_old @ c_old)  # ∫ c_old: a P1 basis function's integral is its lumped mass
+        projection: Projection = "consistent"
+        if lumped:
+            c_new, projection = self._lumped(c_old), "lumped"
+        else:
+            c_new = project(
+                self.x_old, self.cells_old, c_old, self.x_new, self.cells_new, mixed=self.mixed, mass=self.mass_new
+            )
+            largest = float(np.abs(c_old).max()) if c_old.size else 0.0
+            if lumped is None and c_old.size and c_old.min() >= 0.0 and c_new.min() < -NEGATIVE * largest:
+                c_new, projection = self._lumped(c_old), "lumped"
+        if self.nearest is not None:  # a new-only sliver: the nearest covered node's value
+            c_new[~self.covered] = c_new[self.covered][self.nearest]
+        raw = float(self.m_new @ c_new)
+        how: Correction = "none"
+        if conserve:
+            c_new, how = correct(c_new, self.m_new, self.layer, total)
+        report = TransferReport(
+            total=total,
+            uncorrected=(raw - total) / abs(total) if total != 0.0 else raw,
+            layer_share=float(self.layer.mean()) if self.layer.size else 0.0,
+            projection=projection,
+            correction=(total - raw) / abs(total) if (how != "none" and total != 0.0) else 0.0,
+            how=how,
+            seconds=time.perf_counter() - start,
+        )
+        return c_new, report
+
+    def _lumped(self, c_old: Floats) -> Floats:
+        c_new = np.zeros(len(self.x_new))
+        c_new[self.covered] = (self.mixed @ c_old)[self.covered] / self.w[self.covered]
+        return c_new
+
+    def apply(
+        self, u_old: fem.Function, V_new: fem.FunctionSpace, *, lumped: bool | None = None, conserve: bool = True
+    ) -> fem.Function:
+        """``u_old`` (a scalar P1 field on the old mesh) on ``V_new`` (a scalar P1 space on the new mesh)."""
+
+        old_nodes = _dof_nodes(u_old.function_space)
+        owned_dofs = u_old.function_space.dofmap.index_map.size_local
+        local = old_nodes[:owned_dofs]
+        keep = local < self._old_owned  # each owned geometry node once, from the rank that owns it
+        values = np.asarray(u_old.x.array, dtype=np.float64)[:owned_dofs][keep]
+        pieces = self.comm.gather((self._old_l2g[local[keep]], values), root=0)
+        result: tuple[str, Any] | None = None
+        if self.comm.rank == 0:
+            try:
+                assert pieces is not None
+                c_old = np.zeros(self.n_old)
+                for ids, vs in pieces:
+                    c_old[ids] = vs
+                full, report = self.project_and_correct(c_old, lumped=lumped, conserve=conserve)
+                _REPORTS.append(report)
+                result = ("ok", full)
+            except Exception as exc:  # shared as a message: every rank raises below
+                result = ("error", f"{type(exc).__name__}: {exc}")
+        kind, payload = self.comm.bcast(result, root=0)
+        if kind == "error":
+            raise TransferError(f"the 3D remesh transfer failed on rank 0: {payload}")
+        u_new = fem.Function(V_new, name=u_old.name)
+        u_new.x.array[:] = payload[self._new_l2g[_dof_nodes(V_new)]]
+        return u_new
 
 
 def transfer_p1_3d(
-    u_old: fem.Function, V_new: fem.FunctionSpace, *, lumped: bool = True, conserve: bool = True
+    u_old: fem.Function, V_new: fem.FunctionSpace, *, lumped: bool | None = None, conserve: bool = True
 ) -> fem.Function:
-    """``u_old`` (scalar P1 on a tetrahedral mesh) on ``V_new``'s mesh by the module docstring's transfer, on any
-    number of ranks (gathered to rank 0). The report is kept for `take_reports`."""
+    """``u_old`` (scalar P1 on a tetrahedral mesh) on ``V_new``'s mesh, building a `Transfer3D` for this one field
+    (a remesh builds one and applies it to every field)."""
 
-    old_values = np.asarray(u_old.x.array, dtype=np.float64)
-    x_old, cells_old, c_old, _ = _gather_p1(u_old.function_space, old_values)
-    x_new, cells_new, _, _ = _gather_p1(V_new, None)
-    full: Floats | None = None
-    if V_new.mesh.comm.rank == 0:
-        assert c_old is not None
-        full, report = project_and_correct(x_old, cells_old, c_old, x_new, cells_new, lumped=lumped, conserve=conserve)
-        _REPORTS.append(report)
-    return _scatter_p1(V_new, full, u_old.name)
+    return Transfer3D(u_old.function_space.mesh, V_new.mesh).apply(u_old, V_new, lumped=lumped, conserve=conserve)
 
 
-__all__ = ["TransferReport", "project_and_correct", "take_reports", "transfer_p1_3d"]
+__all__ = [
+    "Transfer3D",
+    "TransferError",
+    "TransferReport",
+    "boundary_layer",
+    "correct",
+    "take_reports",
+    "transfer_p1_3d",
+]

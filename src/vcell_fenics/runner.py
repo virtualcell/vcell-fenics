@@ -836,28 +836,20 @@ def _check_thick_enough_to_remesh(model: ModelInput, mesh: Any, h: float) -> Non
     gathered to rank 0, which measures it and shares the verdict."""
 
     from vcell_fenics.backend.remesh_3d import gather_mesh
-    from vcell_fenics.core.region_remesh_netgen import local_thickness
 
     if mesh.topology.dim != 3:
         return
     x, cells = gather_mesh(mesh)
-    verdict: tuple[float, list[float]] | None = None
+    verdict: tuple[float, list[float]] | str | None = None
     if mesh.comm.rank == 0:
-        # each boundary face, oriented away from its tetrahedron's fourth vertex (outward), as `local_thickness` needs
-        local = np.array([[1, 2, 3, 0], [0, 2, 3, 1], [0, 1, 3, 2], [0, 1, 2, 3]])
-        faces = cells[:, local[:, :3]].reshape(-1, 3)
-        opposite = cells[:, local[:, 3]].ravel()
-        _, first, counts = np.unique(np.sort(faces, axis=1), axis=0, return_index=True, return_counts=True)
-        boundary, apex = faces[first[counts == 1]], opposite[first[counts == 1]]
-        a, b, c = (x[boundary[:, k]] for k in range(3))
-        inward = np.einsum("ij,ij->i", np.cross(b - a, c - a), x[apex] - a) > 0.0
-        boundary[inward] = boundary[inward][:, ::-1]
-        used, local_index = np.unique(boundary, return_inverse=True)
-        triangles = local_index.reshape(-1, 3).astype(np.int64)
-        thickness = local_thickness(x[used], triangles, radius=3.0 * h)
-        where = int(np.argmin(thickness))
-        verdict = (float(thickness[where]), [float(c) for c in x[used][where]])
-    thinnest, position = mesh.comm.bcast(verdict, root=0)
+        try:
+            verdict = _thinnest(x, cells, h)
+        except Exception as exc:  # shared as a message: every rank raises below, none is left in the bcast
+            verdict = f"{type(exc).__name__}: {exc}"
+    shared = mesh.comm.bcast(verdict, root=0)
+    if isinstance(shared, str):
+        raise RunError(f"measuring the moving region's thickness failed on rank 0: {shared}")
+    thinnest, position = shared
     if thinnest < h:  # twice the 3D remesh's floor, h / 2
         image = any(sv.type == "image" for sv in model.geometry.subvolumes)
         what = "the segmented region (an image's thin feature)" if image else "the region"
@@ -866,6 +858,27 @@ def _check_thick_enough_to_remesh(model: ModelInput, mesh: Any, h: float) -> Non
             f"remesh needs at h = {h:g} (twice its finest mesh size): it could not be remeshed when the front moves. "
             f"A mesh size h ≤ {thinnest:.3g} would carry it (vcell-fenics ADR 025 decision 2)"
         )
+
+
+def _thinnest(x: Any, cells: Any, h: float) -> tuple[float, list[float]]:
+    """The thinnest place of the region ``(x, cells)`` (whole-mesh arrays) and where it is."""
+
+    from vcell_fenics.core.region_remesh_netgen import local_thickness
+
+    # each boundary face, oriented away from its tetrahedron's fourth vertex (outward), as `local_thickness` needs
+    local = np.array([[1, 2, 3, 0], [0, 2, 3, 1], [0, 1, 3, 2], [0, 1, 2, 3]])
+    faces = cells[:, local[:, :3]].reshape(-1, 3)
+    opposite = cells[:, local[:, 3]].ravel()
+    _, first, counts = np.unique(np.sort(faces, axis=1), axis=0, return_index=True, return_counts=True)
+    boundary, apex = faces[first[counts == 1]], opposite[first[counts == 1]]
+    a, b, c = (x[boundary[:, k]] for k in range(3))
+    inward = np.einsum("ij,ij->i", np.cross(b - a, c - a), x[apex] - a) > 0.0
+    boundary[inward] = boundary[inward][:, ::-1]
+    used, local_index = np.unique(boundary, return_inverse=True)
+    triangles = local_index.reshape(-1, 3).astype(np.int64)
+    thickness = local_thickness(x[used], triangles, radius=3.0 * h)
+    where = int(np.argmin(thickness))
+    return float(thickness[where]), [float(c) for c in x[used][where]]
 
 
 def _check_moving_membrane_shape(model: ModelInput, mesh: Any, membrane: str) -> None:

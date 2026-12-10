@@ -110,7 +110,8 @@ def remesh_region_3d(mesh: Mesh, h: float, *, min_h: float | None = None, lattic
         serial = create_mesh(MPI.COMM_SELF, cells_old, domain, x)
         new_points, cells = _remesh_serial(serial, h, min_h=min_h, lattice=lattice)
         return create_mesh(comm, cells, domain, new_points)
-    result: tuple[Floats, Ints] | BaseException | None = None
+    result: tuple[Floats, Ints] | None = None
+    failure: tuple[str, str] | None = None
     if comm.rank == 0:
         try:
             if len(cells_old) > _MAX_IMAGE_TETS:
@@ -120,11 +121,14 @@ def remesh_region_3d(mesh: Mesh, h: float, *, min_h: float | None = None, lattic
                 )
             serial = create_mesh(MPI.COMM_SELF, cells_old, domain, x)
             result = _remesh_serial(serial, h, min_h=min_h, lattice=lattice)
-        except Exception as exc:  # raised on every rank below
-            result = exc
-    shared = comm.bcast(result if isinstance(result, BaseException) else None, root=0)
-    if isinstance(shared, BaseException):
-        raise shared
+        except Exception as exc:  # shared as (type, message), which always pickles; raised on every rank below
+            failure = (type(exc).__name__, str(exc))
+    shared = comm.bcast(failure, root=0)
+    if shared is not None:
+        name, message = shared
+        if name == "PinchOffError":
+            raise PinchOffError(message)
+        raise RemeshError(message if name == "RemeshError" else f"{name} on rank 0: {message}")
     if comm.rank == 0:
         assert isinstance(result, tuple)
         new_points, cells = result

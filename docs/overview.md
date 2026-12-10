@@ -182,10 +182,10 @@ gate 5 (all 2D), a VCell solver (fv or mb) 5.
 9. 2D: Netgen + a supermesh projection (single domain); the partition's projection or lumped transfer
    (`test_moving_partition_remesh.py`, totals to 1e-12). 3D (ADR 025 decision 3.2): libsupermesh's projection
    over the old and new regions' overlap, the slivers' mass restored on the boundary layer only
-   (`core/supermesh_transfer_3d.py`; `test_backend_ale_3d.py`: exact on coinciding meshes, the interior
-   untouched, non-negative; the 3D furrow's uncorrected change per remesh 5e-6 – 1.4e-4, against the
-   interpolation's 4e-4 – 1.4e-3 it replaces, #181). The layer is the nodes not wholly covered or on the
-   boundary: 60–83 % of a 3D remesh's nodes, which the rebuilt surface concentrates. Under MPI the 3D
+   (`core/supermesh_transfer_3d.py`, consistent per field unless it would go negative, as ADR 016;
+   `test_backend_ale_3d.py`: a linear field exact on coinciding meshes, the interior untouched, non-negative; the 3D
+   furrow's slivers hold 5e-4 – 2.3e-3 of the total per remesh, put back on the layer). The layer is the nodes not
+   wholly covered or on the boundary: 60–83 % of a 3D remesh's nodes, which multiplies the node count 6.7–8.7×. Under MPI the 3D
    single-domain remesh is gathered to rank 0 (decision 3.1 (b)); the partition remeshes only in 2D on one
    process (`runner.py` `can_remesh`).
 10. MMS `member_transport_carried` (1.83), `member_transport_reading` (1.75); the Bessel relaxation (> 1.8);

@@ -257,6 +257,21 @@ the membrane `Cyt_EC_membrane` (A + X → B, so X + B is conserved on the membra
      #181 as its own increment.
    - *Recommendation: (a).* The kernel exists and is tested in 3D; the remaining work is the sliver correction
      and wiring, not a new transfer, and without it every 3D moving row stays globally conservative only.
+   - *Amended 2026-12-10 (implementation, after its independent review):*
+     - **The projection per field** follows ADR 016 decision 3's rule, which "as the 2D partition's transfer allows"
+       refers to: the consistent projection, or the lumped variant for a non-negative field the consistent one would
+       make negative (below `-1e-12` of its maximum). So #181's linear exactness holds by default; the lumped variant
+       is normalized by each node's covered mass.
+     - **The boundary layer** is the new nodes whose support is not wholly covered by the old region, or that lie on
+       its boundary; one factor within [0.5, 2] restores the total there. Past it: a positive deficit scales the layer
+       by 2 and adds the rest uniformly by mass; a negative one scales the whole field; a zero field takes a uniform
+       addition. Each is reported. A new node outside the old region takes its nearest covered neighbour's value.
+     - **The layer is most of a 3D remesh's nodes** (60–83 %): the remesh multiplies the node count 6.7–8.7× with a
+       surface from SurfaceNets at half the lattice spacing, so boundary nodes are 58–74 % of the new nodes. Recorded,
+       not changed; whether the correction should be more local than one factor over the layer is open (Not decided
+       here).
+     - **The thickness check** (decision 2 in 3D) applies to every 3D moving region, analytic ones and runs that may
+       never remesh included: whether a run remeshes is not known at its start.
 
 4. **Membrane species are in scope, as for an analytic geometry.**
    - Diffusing membrane species with VCell's `Dilution` ride the moving partition (ADR 014); the existing
@@ -311,6 +326,8 @@ the membrane `Cyt_EC_membrane` (A + X → B, so X + B is conserved on the membra
    - *Recommendation: yes.*
 
 ## Not decided here
+
+- **A more local sliver correction** than one factor over the boundary layer (each old node's uncovered mass to its nearest new boundary nodes), and the 3D remesh's node multiplication behind the layer's size (decision 3.2's implementation amendment).
 
 - **VCell's side:** lifting the image clause of `FenicsSolver.unsupportedReasons` (`FenicsSolver.java` 273–278)
   for 2D, a pre-check of decision 2's shapes, and the messages of vcell#2262. A follow-up in `../vcell` once

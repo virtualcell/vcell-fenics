@@ -146,8 +146,9 @@ def _mass(f: fem.Function) -> float:
 
 
 def test_the_3d_transfer_is_exact_on_coinciding_domains() -> None:
-    """#181's acceptance on two meshes of one cube: the consistent projection reproduces a linear field exactly, and
-    both the consistent and the lumped one keep the total to round-off with no correction (``conserve=False``)."""
+    """#181's acceptance on two meshes of one cube: the default transfer (the consistent projection, ADR 016 decision
+    3's rule) reproduces a linear field exactly, and it and the lumped variant keep the total to round-off with no
+    correction (``conserve=False``)."""
 
     from vcell_fenics.core.bulk_remap_mesh import remap_bulk_function_3d
     from vcell_fenics.core.supermesh_transfer_3d import take_reports
@@ -155,41 +156,103 @@ def test_the_3d_transfer_is_exact_on_coinciding_domains() -> None:
     V_old, V_new = _box_space(4), _box_space(7)
     u = fem.Function(V_old)
     u.interpolate(lambda x: 2.0 + x[0] - 0.5 * x[2])
-    consistent = remap_bulk_function_3d(u, V_new, conserve=False, lumped=False)
+    default = remap_bulk_function_3d(u, V_new, conserve=False)
     x = V_new.tabulate_dof_coordinates()
-    assert np.allclose(consistent.x.array, 2.0 + x[:, 0] - 0.5 * x[:, 2], atol=1e-12)
-    lumped = remap_bulk_function_3d(u, V_new, conserve=False)
-    for moved in (consistent, lumped):
+    assert np.allclose(default.x.array, 2.0 + x[:, 0] - 0.5 * x[:, 2], atol=1e-12)
+    lumped = remap_bulk_function_3d(u, V_new, conserve=False, lumped=True)
+    for moved in (default, lumped):
         assert _mass(moved) == pytest.approx(_mass(u), rel=1e-13)
-    assert [r.how for r in take_reports()] == ["none", "none"]
+    reports = take_reports()
+    assert [(r.projection, r.how) for r in reports] == [("consistent", "none"), ("lumped", "none")]
 
 
-def test_the_3d_transfer_corrects_only_the_boundary_layer_and_stays_non_negative() -> None:
-    """A 3D remesh keeps the old volume, not the old boundary, so old and new regions differ by slivers: the lumped
-    transfer keeps a non-negative field non-negative, its total is restored exactly, and only the boundary layer is
-    touched: the interior nodes take the raw projection's values unchanged."""
-
+def _remeshed_ball() -> tuple[fem.FunctionSpace, fem.FunctionSpace]:
     from vcell_fenics.backend.remesh_3d import remesh_region_3d
-    from vcell_fenics.core.bulk_remap_mesh import remap_bulk_function_3d
-    from vcell_fenics.core.supermesh_transfer_3d import take_reports
 
     old = _ball_mesh(h=0.15)
     new = remesh_region_3d(old, 0.15)  # type: ignore[arg-type]
-    V_old = fem.functionspace(old, ("Lagrange", 1))  # type: ignore[arg-type]
-    V_new = fem.functionspace(new, ("Lagrange", 1))
+    return fem.functionspace(old, ("Lagrange", 1)), fem.functionspace(new, ("Lagrange", 1))  # type: ignore[arg-type]
+
+
+def test_the_3d_transfer_corrects_only_the_boundary_layer() -> None:
+    """A 3D remesh keeps the old volume, not the old boundary, so old and new regions differ by slivers: the
+    transfer's total is restored exactly, only the boundary layer is touched (the interior nodes take the raw
+    projection's values unchanged), and a non-negative field stays non-negative to ADR 016's ``1e-12``."""
+
+    from vcell_fenics.core.bulk_remap_mesh import remap_bulk_function_3d
+    from vcell_fenics.core.supermesh_transfer_3d import take_reports
+
+    V_old, V_new = _remeshed_ball()
     u = fem.Function(V_old)
     u.interpolate(lambda x: np.exp(-4.0 * ((x[0] - 0.3) ** 2 + x[1] ** 2)))
     raw = remap_bulk_function_3d(u, V_new, conserve=False)
     corrected = remap_bulk_function_3d(u, V_new)
     raw_report, report = take_reports()
     assert raw_report.how == "none" and report.how == "layer scaled"
+    assert report.projection == raw_report.projection
     assert _mass(corrected) == pytest.approx(_mass(u), rel=1e-13)
     assert _mass(raw) == pytest.approx(_mass(u) * (1.0 + raw_report.uncorrected), rel=1e-12)
-    assert corrected.x.array.min() >= 0.0
-    interior = np.linalg.norm(V_new.tabulate_dof_coordinates(), axis=1) < 0.6  # the layer reaches r ≈ 0.66
+    assert corrected.x.array.min() >= -1e-12 * float(np.abs(u.x.array).max())
+    # the layer's nodes reach r ≈ 0.84 (those whose support is not wholly covered) and 0.98 (the boundary's)
+    interior = np.linalg.norm(V_new.tabulate_dof_coordinates(), axis=1) < 0.8
     assert interior.sum() > 100
     assert np.array_equal(corrected.x.array[interior], raw.x.array[interior])
     assert not np.array_equal(corrected.x.array, raw.x.array)
+
+
+def test_the_consistent_projection_is_more_accurate_than_the_lumped_one() -> None:
+    """The reason the consistent projection is the default (ADR 016 decision 3's rule): on a smooth field across a
+    remesh its error is the smaller (measured: 3.6e-2 against 5.4e-2 relative L2 at h = 0.15)."""
+
+    from vcell_fenics.core.bulk_remap_mesh import remap_bulk_function_3d
+
+    V_old, V_new = _remeshed_ball()
+
+    def gaussian(x: np.ndarray) -> np.ndarray:
+        return np.asarray(np.exp(-4.0 * ((x[0] - 0.3) ** 2 + x[1] ** 2)))
+
+    u = fem.Function(V_old)
+    u.interpolate(gaussian)
+    exact = fem.Function(V_new)
+    exact.interpolate(gaussian)
+
+    def error(f: fem.Function) -> float:
+        return float(np.linalg.norm(f.x.array - exact.x.array) / np.linalg.norm(exact.x.array))
+
+    consistent = error(remap_bulk_function_3d(u, V_new, lumped=False))
+    lumped = error(remap_bulk_function_3d(u, V_new, lumped=True))
+    assert consistent < 0.8 * lumped, (consistent, lumped)
+
+
+def test_the_correction_takes_each_way_by_name() -> None:
+    """The boundary layer's correction (`supermesh_transfer_3d.correct`): one factor within [0.5, 2] on the layer;
+    past the cap a positive deficit adds the rest uniformly over the layer; a negative one the layer cannot carry
+    scales the whole field; a zero field with a negative deficit is added to everywhere. Never silent, every total
+    restored."""
+
+    from vcell_fenics.core.supermesh_transfer_3d import correct
+
+    masses = np.ones(6)
+    layer = np.array([True, True, False, False, False, False])
+    field = np.array([1.0, 1.0, 1.0, 1.0, 1.0, 1.0])  # total 6
+
+    def check(c: np.ndarray, total: float, expected: str) -> np.ndarray:
+        out, how = correct(c, masses, layer, total)
+        assert how == expected, (how, expected)
+        assert float(masses @ out) == pytest.approx(total, rel=1e-14)
+        return out
+
+    out = check(field, 7.0, "layer scaled")  # the layer's 2 becomes 3: a factor of 1.5
+    assert np.array_equal(out[2:], field[2:])
+    tiny = np.array([1e-6, 1e-6, 1.0, 1.0, 1.0, 1.0])
+    out = check(tiny, 5.0, "layer added")  # factor capped at 2, the rest added by mass over the layer
+    assert np.array_equal(out[2:], tiny[2:]) and np.all(out[:2] > 0.0)
+    out = check(np.array([0.0, 0.0, 1.0, 1.0, 1.0, 1.0]), 5.0, "layer added")  # nothing held on the layer
+    assert np.allclose(out[:2], 0.5)
+    check(field, 3.0, "global scaled")  # −3 is more than the layer's 2 can give up
+    check(np.zeros(6), -1.0, "global added")
+    _, how = correct(field, masses, layer, 6.0)
+    assert how == "none"
 
 
 def test_a_neck_too_thin_to_mesh_is_a_pinch_off_not_a_crash() -> None:

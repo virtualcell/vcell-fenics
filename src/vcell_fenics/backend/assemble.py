@@ -27,7 +27,7 @@ initial condition is applied here by interpolation (§3.2.2).
 
 from __future__ import annotations
 
-from typing import cast, overload
+from typing import Any, cast, overload
 
 import numpy as np
 import ufl
@@ -156,8 +156,13 @@ def rebuild_on_mesh(
         fe_degree=degree,
         driving_surface=problem.driving_surface,
     )
-    _transfer_state(problem.unknown, new_problem.unknown, conserve=conserve)
-    _transfer_state(problem.previous, new_problem.previous, conserve=conserve)
+    transfer = None
+    if new_mesh.topology.dim == 3:  # one supermesh for every field (ADR 025 decision 3.2, as ADR 016's transfer)
+        from vcell_fenics.core.supermesh_transfer_3d import Transfer3D
+
+        transfer = Transfer3D(problem.V.mesh, new_mesh)
+    _transfer_state(problem.unknown, new_problem.unknown, conserve=conserve, transfer=transfer)
+    _transfer_state(problem.previous, new_problem.previous, conserve=conserve, transfer=transfer)
     return new_problem
 
 
@@ -483,7 +488,7 @@ def _dirichlet_bc(
     return fem.dirichletbc(value, dofs, sub), (value, expression)
 
 
-def _transfer_state(src: fem.Function, dst: fem.Function, *, conserve: bool) -> None:
+def _transfer_state(src: fem.Function, dst: fem.Function, *, conserve: bool, transfer: Any = None) -> None:
     """Conservatively transfer `src` (old mesh) into `dst` (new mesh), component by
     component for a coupled vector space. The remap is chosen by topological
     dimension: a 2D or 3D subdomain is a bulk field, a 1D subdomain a surface field."""
@@ -491,18 +496,23 @@ def _transfer_state(src: fem.Function, dst: fem.Function, *, conserve: bool) -> 
     tdim = src.function_space.mesh.topology.dim
     n = src.function_space.num_sub_spaces
     if n == 0:
-        dst.x.array[:] = _remap_scalar(src, dst.function_space, tdim, conserve).x.array
+        dst.x.array[:] = _remap_scalar(src, dst.function_space, tdim, conserve, transfer).x.array
         return
     for k in range(n):
         V_src_k, src_dofs = src.function_space.sub(k).collapse()
         src_k = fem.Function(V_src_k, name=src.name)
         src_k.x.array[:] = src.x.array[src_dofs]
         V_dst_k, dst_dofs = dst.function_space.sub(k).collapse()
-        dst.x.array[dst_dofs] = _remap_scalar(src_k, V_dst_k, tdim, conserve).x.array
+        dst.x.array[dst_dofs] = _remap_scalar(src_k, V_dst_k, tdim, conserve, transfer).x.array
 
 
-def _remap_scalar(src: fem.Function, V_new: fem.FunctionSpace, tdim: int, conserve: bool) -> fem.Function:
+def _remap_scalar(
+    src: fem.Function, V_new: fem.FunctionSpace, tdim: int, conserve: bool, transfer: Any = None
+) -> fem.Function:
     if tdim == 3:
+        if transfer is not None:
+            result: fem.Function = transfer.apply(src, V_new, conserve=conserve)
+            return result
         from vcell_fenics.core.bulk_remap_mesh import remap_bulk_function_3d
 
         return remap_bulk_function_3d(src, V_new, conserve=conserve)
