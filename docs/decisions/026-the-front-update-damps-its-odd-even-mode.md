@@ -1,6 +1,7 @@
 # ADR 026 — The front update damps its odd–even mode
 
-**Date:** 2026-12-10, revised the same day after an independent review (14 findings, 2 blocking; "Review" at the end)
+**Date:** 2026-12-10, revised the same day after two independent reviews (14 findings, 2 blocking; then 6; "Review" at
+the end)
 **Status:** Proposed. Asked for by Jim on 2026-12-10 (the rear-edge spike's remedy 3, "ZV's zigzag: test the front's
 discretization first", accepted with remedies 1, 2 and 4).
 
@@ -61,12 +62,11 @@ nodes' normal offsets from their neighbours' chord, `sawtooth.py`) first exceeds
   damped at second order**; on a retracting front the shock nodes are the sawtooth's convex peaks, which it retracts
   faster. Alone it lowers the amplitude at t = 2.4 to 0.0027 (h = 0.075) and 0.0022 (h = 0.05).
 - **The rule with the Akima slide removes the sawtooth on ZV** at h = 0.1, 0.075 and 0.05: the amplitude stays
-  ≤ 0.0007 to t = 2.5 (main: 0.0024, 0.0110, 0.0096 at t = 2.4) and no 13-node window has more than 2 sign flips.
+  ≤ 0.0008 to t = 2.5 (its largest, 0.0008, at t = 1.9, h = 0.075) (main: 0.0024, 0.0110, 0.0096 at t = 2.4) and no 13-node window has more than 2 sign flips.
   These runs end no later than main's: at h = 0.1 the fix stops at t = 2.66 on the mesh's distortion limit (no remesh
   in this harness), where main stops at 2.77; the others reached t = 2.5, the runs' end. That the fix carries ZV past
   main's contact at t = 4.42 (through the CLI) is not shown; it is decision 5's acceptance test.
-- **The large-scale motion**, compared before the sawtooth's onset (t = 1.6), changes by less than the discretization
-  error main has across `h` there:
+- **The large-scale motion**, compared before the sawtooth's onset (t = 1.6):
 
   | h | area, main / fix | x-centroid, main / fix | y-centroid, fix |
   |---|---|---|---|
@@ -74,9 +74,11 @@ nodes' normal offsets from their neighbours' chord, `sawtooth.py`) first exceeds
   | 0.075 | 3.9293 / 3.9289 | 1.0225 / 1.0231 | 0.0003 |
   | 0.05 | 3.9289 / 3.9286 | 1.0224 / 1.0227 | −0.0003 |
 
-  The fix changes the area by 3–6e-4 and the x-centroid by 3–6e-4; main's own spread across these `h` is 1.2e-3 in area
-  and 5e-4 in centroid. At t = 2.4 the comparison is with a reference that already carries main's sawtooth, and there
-  the fix's y-centroid drifts more than main's (−0.0017, −0.0006, 0.0009 against ≤ 5e-4 in magnitude): a small
+  The fix changes the area by 3–6e-4, inside main's own spread across these `h` (1.2e-3), and the x-centroid by 3e-4,
+  6e-4 and 3e-4, at or just above main's spread (5e-4): the change is of the size of the discretization error, not
+  below it (1e-3 is 1–2 % of the cell size h = 0.05–0.1). At t = 2.4 the comparison is with a reference that already carries main's sawtooth, and there
+  the fix's y-centroid drifts more than main's (−0.0017, 0.0009, −0.0006 at h = 0.1, 0.075, 0.05, against ≤ 5e-4 in
+  magnitude): a small
   asymmetry the fix introduces (*measured*, cause not examined). Akima alone shifts the area by +1.9e-3 at t = 2.4, so
   the combined agreement there may be partly offsetting errors.
 - **What did not work:** a one-sided normal (the edge after each node) sees the mode but makes it worse (amplitude
@@ -86,8 +88,9 @@ nodes' normal offsets from their neighbours' chord, `sawtooth.py`) first exceeds
 ### Prescribed normal fronts: the toothed cell (*measured*, `star.py`)
 
 A seven-toothed cell (radius `0.8 + 0.15 cos 7θ`, a species diffusing in the cell and the medium so the run takes the
-moving partition) under the prescribed front `0.5 * geom.normal`, Δt = 0.005. Its exact solution is the entropy one,
-`Ω(t) = {x : dist(x, Ω₀) ≤ 0.5 t}` (the reviewer's computation and `checks.py`'s, on a 2001² grid; the realized initial
+moving partition) under the prescribed front `0.5 * geom.normal`, Δt = 0.005. Its exact solution is taken to be the entropy one,
+`Ω(t) = {x : dist(x, Ω₀) ≤ 0.5 t}` — the project's chosen semantics for a front moving along `normalX()`,
+`normalY()` at a given speed (*inferred*: VCell's moving-boundary solver's behaviour at a corner is not cited here) (the reviewer's computation and `checks.py`'s, on a 2001² grid; the realized initial
 area at h = 0.05 is 2.0449 against 2.0460):
 
 | t | exact area | main, h = 0.05 | fix, h = 0.05 | fix, h = 0.035 |
@@ -102,7 +105,9 @@ Main's vertex-normal update falls below the exact area as its valleys fold into 
 t = 0.295 (largest turning angle 2.9 rad); with the rule and the Akima slide the front follows the entropy solution to
 within 0.0009–0.0039 (h = 0.05) and 0.0014–0.0028 (h = 0.035) to t = 1.2, its valleys kept as corners (turning angle
 1.0–1.4 rad). Between the two `h` the error does not shrink measurably: it is of the size of the initial polygon's own
-area error, so no order is read from it. moving_bleb's fold (ADR 025) is the same kind of event (*inferred*).
+area error, so no order is read from it. moving_bleb's fold (ADR 025) is the same kind of event (*inferred*). A comparison of the toothed front
+with mbsolver (FronTier, `cross_validation/`) would test that choice of semantics against VCell's own moving-boundary
+solver; it is worth adding as a cross-validation case, not as this ADR's acceptance.
 
 ### Where the rule must not act (*measured* on polygons and on ZS, `checks.py`)
 
@@ -146,11 +151,20 @@ area error, so no order is read from it. moving_bleb's fold (ADR 025) is the sam
    - *Recommendation: (a)* for normal-law fronts (decision 2).
 
 2. **Where it applies: 2D normal-law fronts on the moving partition.**
-   - **A front is a normal law** when its velocity, after the membrane's conditions, is a scalar times `geom.normal`:
-     a prescribed `s * geom.normal` (VCell's moving fronts written along `normalX()`, `normalY()`), or a T9 growing
-     front `trace(v) + s * geom.normal` whose membrane holds `v = 0` (`dirichlet` zero, as E4-ZV), where
-     `trace(v)` vanishes. The classification is made once, from the velocity expression and the membrane's conditions,
-     when the partition is built, and reported in the run's log.
+   - **A front is a normal law** when its velocity is `s * geom.normal`, or `trace(v) + s * geom.normal` with `trace(v)`
+     identically zero on that membrane, where the scalar speed `s` reads **neither `geom.normal` nor the solved
+     velocity `v`** (it may read species, `trace(m)`, `sim.t`, `region_size`, parameters). The corner formula assumes
+     both edges at a node share one speed; a speed that depends on the normal (`F(n)`, anisotropic) or a normal
+     projection of a material velocity (`dot(trace(v), geom.normal) * geom.normal`) is not a normal law in this sense.
+   - **`trace(v)` is identically zero** when the force balance holds `v = 0` on the whole moving membrane by a
+     `dirichlet` zero condition on that membrane itself, imposed strongly (`force_balance.velocity_dirichlet`,
+     `locate_dofs_topological` on the membrane's facets, `force_balance.py` 225–233; `cell_force_balance.py` 248):
+     E4-ZV. The classifier checks the condition's value is zero and that it names the moving membrane; E4-ZV and
+     E4-ZS are both `motion.kind: prescribed` (`tests/test_moving_cell.py` 80), so the kind does not separate them.
+     Each evaluation of the front's velocity asserts `max |trace(v)| ≤ 1e-12 · max(1, max |s|)` on the membrane, so a
+     classification the solve contradicts stops the run with a message.
+   - The classification is made once, from the velocity expression and the membrane's conditions, when the partition
+     is built, and reported in the run's log.
    - **Not**: a material membrane (`trace(v)`), a free growing front (`trace(v) + s n` with `v` free, E4-ZS), and any
      other vector velocity (a translation, a rotation): these keep the vertex-normal update. Whether they take the
      non-overshooting slide is decision 1 (c)'s question, recommended **no** here (one change at a time; the slide's
@@ -173,8 +187,12 @@ area error, so no order is read from it. moving_bleb's fold (ADR 025) is the sam
      earlier; both are reported, not prevented.
    - **The interpolant:** a periodic Akima (SciPy's `Akima1DInterpolator`, periodicity by wrapping four nodes each side)
      or PCHIP (shape-preserving, which Akima is not), per coordinate against arc length. Akima is lower order than the
-     cubic spline on smooth data; RacRho's area test (decision 4) decides between them. *Recommendation:* Akima, as
-     prototyped, unless RacRho's area is worse than today's, then PCHIP.
+     cubic spline on smooth data. RacRho cannot arbitrate: PR #221's area loss was on the single-domain path, which
+     decision 2 leaves out. The arbiters are on the partition: the toothed front's area against the exact entropy
+     solution (decision 5's 0.3 %) and ZV's sawtooth bound (amplitude < 0.001). **Akima is kept** unless it fails
+     either; **PCHIP replaces it** if PCHIP meets both where Akima does not, or meets both with the toothed front's
+     largest area error at least halved. **If both fail**, the ADR returns to Jim with the measurements before the code
+     merges (the spline is kept meanwhile, the rule alone giving a fourfold reduction).
    - **The length a shock consumes** (a shock shortens the front): the slide redistributes the remaining length to the
      nodes' fractions as now.
    - *Recommendation: as above.*
@@ -185,14 +203,16 @@ area error, so no order is read from it. moving_bleb's fold (ADR 025) is the sam
      partition's exact-solution convergence (`tests/test_moving_partition_exact.py`), the `mms/` moving cases.
    - Cross-validation: the mbsolver comparisons of prescribed fronts (`cross_validation/mb_expansion.py`,
      `mb_swept.py`, PR #221's RacRho swept errors) no worse than today's.
-   - RacRho's area at t = 2.5 (PR #221's measure) no worse than today's.
+   - RacRho's area (PR #221's measure) is not a check here: RacRho runs on the single-domain path, which this ADR does
+     not change.
    - E4-ZS0 against vcell-core's criteria (a free front, so unchanged by decision 2; run as a regression).
    - *Recommendation: yes.*
 
 5. **The tests that show the mode damped.**
    - **ZV without γ**, h = 0.1, 0.075, 0.05 (no remesh, to t = 2.5): the sawtooth amplitude stays below 0.001 and no
-     13-node window has four or more sign flips; at t = 1.6 the area and x-centroid differ from main's by less than
-     main's own spread across these `h` (1.2e-3 and 5e-4).
+     13-node window has four or more sign flips; at t = 1.6 the area differs from main's by less than 1.5e-3 and the
+     x-centroid by less than 1e-3 (main's own spread across these `h`, 1.2e-3 and 5e-4, with a margin; the prototype
+     measured 6e-4 for both at most).
    - **ZV through the CLI** with remeshing, h = 0.1: past t = 4.42 (main's contact) to t = 6.
    - **The mode on a polygon:** a sawtooth of amplitude `A` on a flat front retracting at speed `F`: neutral without
      the rule; with it, the peaks' extra speed `O(A²)` (doubling `A` quadruples it) and the amplitude decreasing over
@@ -200,19 +220,36 @@ area error, so no order is read from it. moving_bleb's fold (ADR 025) is the sam
    - **The rule's consistency:** a shrinking circle's radius error per step `O(1/N²)`; a growing circle unchanged to
      round-off; a translated polygon unchanged (the rule not applied, decision 2's classification).
    - **The slide:** a translated and a dilated polygon's nodes left in place to round-off.
-   - **The toothed prescribed front** (h = 0.05, Δt = 0.005, to t = 1.2): its area within 0.5 % of the exact entropy
-     solution's at t = 0.1, 0.3, 0.5, 1.0 and 1.2 (measured: within 0.0039 of 3.9), where main stops at t = 0.295.
+   - **The toothed prescribed front** (h = 0.05, Δt = 0.005, to t = 1.2): its area within **0.3 %** of the exact
+     entropy solution's at t = 0.1, 0.3, 0.5, 1.0 and 1.2 (measured: at most 0.10 %, 0.0039 of 3.9048 at t = 0.5),
+     where main stops at t = 0.295.
    - **moving_bleb**, measured (ADR 025 decision 5): its stop time with and without the rule.
    - *Recommendation: yes.*
 
 6. **MPI: gather the front's loop on rank 0.** Under MPI the moving partition has no loop (`moving_partition.py` 274),
    so it has no slide and could not apply the rule: serial and parallel runs would differ in kind (ZV sawtooths and
-   moving_bleb folds only under MPI).
-   - **(a) Gather the membrane's nodes and velocities on rank 0, order the loop there, apply the rule and the slide, and
-     scatter the displacements** — the membrane is 1D and small, and ADR 025 decision 2 gathers the same loop for its
-     shape check. *Recommended:* one front update for serial and parallel runs, and it brings the slide to MPI too.
+   moving_bleb folds only under MPI). **This amends ADR 025 decision 1 (a)**, which allows "MPI without remeshing (and,
+   as for analytic geometries, without the slide and the contact check)".
+   - **(a) Gather the front on rank 0, at every evaluation.** *Recommended.*
+     - **What is gathered:** every rank sends its owned membrane nodes' global indices, coordinates and front
+       velocities (each evaluation of `F(x)`, before any combination) to rank 0. It is a collective every rank calls at
+       every evaluation (twice per stride, and the predictor's), including ranks that hold no piece of the membrane.
+     - **On rank 0:** the loop is ordered once by global index and its arc fractions (`_fractions`) held there by global
+       index; each evaluation recomputes the vertex and edge normals from the gathered loop, applies the corner rule
+       (normal-law fronts only) and keeps the corrected velocities, so the midpoint combination `2F(x^{n+½}) − F(xⁿ)`
+       (ADR 023 decision 3) is formed on rank 0 from two corrected evaluations; then the slide.
+     - **Back to the ranks:** the displacement is scattered by global index to every rank's owned **and ghost**
+       membrane nodes, before the parent's owned-only matching and `scatter_forward` that prescribed fronts already
+       use under MPI (commit `c6cf361`); `membrane_mesh_velocity` (the slide-relative transport of ADR 014 decision 4)
+       gets the ghost values too.
+     - **The slide reaches MPI for every partition front,** since it keeps rigid and dilating motion exact; the rule
+       only for normal-law fronts (decision 2), as in serial.
+     - **`FrontContact`** is evaluated on rank 0 from the same gathered loop and broadcast, so the contact check
+       reaches MPI too.
+     - Precedent: ADR 025 decision 2 gathers the same loop once, for a shape check; this gathers it at every
+       evaluation, a stronger requirement (a 1D gather of a few hundred nodes, *inferred* small against the solve).
    - (b) Refuse a normal-law front under MPI.
-   - (c) Warn and run without the rule.
+   - (c) Warn and run without the rule (and without the slide, as today).
    - *Recommendation: (a).*
 
 ## Not decided here
@@ -247,6 +284,21 @@ was checked here first.
 | 12 | minor | Decide where the rule sits, the wrap, the cap's meaning, capped nodes and the step limit, the length a shock consumes. | Decision 3. |
 | 13 | minor | Akima is not shape-preserving (PCHIP is), per coordinate, lower order than the spline; #221 is a PR; the vertex normal bisects only for equal edges. | Decision 3 names PCHIP as the alternative and keeps RacRho's area as the arbiter; wording fixed. |
 | 14 | minor | State conservation; list the mbsolver cross-validations. | Context and decision 4. |
+
+### Second round (2026-12-10)
+
+A second independent review read the revised draft (`e708b66`). It confirmed the first round's findings 1, 5, 8, 9
+and 12 resolved, reproduced `checks.py` and the toothed front's areas, and agreed with the normal-law scope. Each
+finding was checked here first.
+
+| # | Severity | Finding | Done |
+|---|---|---|---|
+| 1 | major | The x-centroid at t = 1.6 moves by 3e-4, 6e-4, 3e-4 against main's 5e-4 spread: "less than the discretization error" fails at h = 0.075, and decision 5's tolerance would fail on the prototype. | Confirmed. Context says "of the size of the discretization error"; decision 5's tolerance is 1e-3 for the centroid and 1.5e-3 for the area, with the reason. |
+| 2 | major | RacRho cannot arbitrate Akima against PCHIP: it runs on the single-domain path, which decision 2 excludes. | Agreed. Decision 3's arbiters are the toothed front's exact area and ZV's sawtooth bound, with the rule for choosing and for both failing; RacRho dropped from decision 4. |
+| 3 | major | The classifier admits `dot(trace(v), n) n` and an `F(n)`; ZV's `trace(v) = 0` must be checked on the membrane itself; ZV and ZS share `motion.kind: prescribed`. | Confirmed (`force_balance.py` 225–233; `tests/test_moving_cell.py` 80). Decision 2: `s` reads neither `geom.normal` nor `v`; the zero condition checked on the whole moving membrane; a runtime assertion on `max |trace(v)|`. |
+| 4 | major | Decision 6 amends ADR 025 decision 1 (a) and leaves gaps: the slide's reach, `FrontContact`, the midpoint combination, ghost nodes, `membrane_mesh_velocity`, `_fractions`, the collective. | Agreed; decision 6 now states each, and that ADR 025's gather is a one-time check. |
+| 5 | minor | The amplitude reaches 0.0008 (t = 1.9, h = 0.075); the y-centroids' order by h. | Corrected. |
+| 6 | minor | Tighten the toothed-front tolerance; mark the entropy solution as the project's semantics; a comparison with mbsolver? | Tolerance 0.3 % (measured 0.10 %); the semantics marked *inferred*; an mbsolver comparison recommended as a cross-validation case, not as acceptance. |
 
 ## References
 
