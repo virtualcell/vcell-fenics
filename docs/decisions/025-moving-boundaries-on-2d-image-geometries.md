@@ -2,7 +2,7 @@
 
 **Date:** 2026-11-29, revised 2026-11-29 after an independent review (11 findings, addressed below)
 **Status:** Proposed. Asked for by Jim on 2026-11-28 (issue #182: "are we ready to solve this?"; a spike, then
-this note). Depends on PR #274, which moves the image refusal into the shared `check_moving_boundary`, so that a
+this note). Builds on PR #274 (merged 2026-12-09, `e333f3d`), which moves the image refusal into the shared `check_moving_boundary`, so that a
 `.vcml` and a SimulationTask are refused, or let through, alike.
 
 **Builds on:**
@@ -23,7 +23,7 @@ this note). Depends on PR #274, which moves the image refusal into the shared `c
 - ADR 016 (*checked*): the whole-partition remesh from its own boundary skeleton (decision 1), contact a stop
   (decision 5), a front that cannot advance a stop (decision 6), no traced segment far below `h` (decision 7,
   analytic contours only, below), and 2D serial only (decision 8).
-- PR #274 (*checked*, branch `fix/vcml-moving-boundary` at `ae8b0c5`): `check_moving_boundary` in
+- PR #274 (*checked*, merged as `e333f3d`; the code is unchanged from `ae8b0c5`): `check_moving_boundary` in
   `pyvcell_bridge/simtask.py` (365–418), called by `cli.load_vcml` (213) and the SimulationTask check (331).
 
 ## Context
