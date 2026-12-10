@@ -307,10 +307,6 @@ def test_every_owned_node_has_its_true_spacing_on_two_ranks() -> None:
     assert parallel["ratio"] == pytest.approx(serial["ratio"], rel=1e-12)
 
 
-@pytest.mark.skip(
-    reason="needs the ghost-cell fix to `_cell_volumes` (feat/025-image-moving-2d, c6cf361): on 2 ranks "
-    "`_MeshMotion` refuses its own mesh before it moves; unskip once that lands"
-)
 def test_a_moving_run_reports_the_same_ratio_on_two_ranks(tmp_path: Path) -> None:
     import subprocess
     import sys
