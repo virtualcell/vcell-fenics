@@ -78,6 +78,13 @@ than it has in the image loses its smallest excess pieces, each under 2% of the 
 152–174). An island present in the raw image (segmentation noise) is kept (*checked*), so the moving cell's label
 in several pieces makes its membrane several loops.
 
+*Amended 2026-12-10 (implementation):* that holds only for islands about `h` across or larger. The label field is
+resampled and smoothed at ≈ `h` (`labels.py` 330–358, `smoothed_label_grid`), so a raw island well under `h`
+vanishes from the realized geometry, with a warning ("subvolume … has 1 connected piece(s) at h = … (2 in the
+image)"), and the run goes on with one closed cell; a larger island is kept and refused (decision 2). The tests
+check both (`tests/test_image_moving_boundary.py`: a one-voxel island at `h = 0.5` runs with the warning; an
+island about 1 across is refused as a second piece).
+
 ### Membrane species on a moving front (*checked*)
 
 The moving partition carries diffusing membrane species that dilute with the membrane (ADR 014).
@@ -292,7 +299,9 @@ the membrane `Cyt_EC_membrane` (A + X → B, so X + B is conserved on the membra
      interior untouched; non-negative under the lumped variant; the transfer's time and peak memory at the
      largest test mesh recorded.
    - **The refusals** of decisions 2 and 3, through the runner and all three loaders: a pocket of the outside
-     label inside the cell; two cells on one label, and a one-voxel island; a cell cut by the image edge; in 3D,
+     label inside the cell; two cells on one label, and an island about `h` across (*amended 2026-12-10
+     (implementation)*: a one-voxel island under `h` is dropped by the realization with a warning, and that run
+     goes on; see Context, Islands); a cell cut by the image edge; in 3D,
      the same three as surfaces, and a 3D image on the moving partition. Decision 2's check is also run under `mpiexec -n 2` (as `tests/test_realize_mpi.py` runs realization),
      refusing the same shapes and letting a closed one through to its first output.
    - **moving_bleb, measured, not asserted** (an integration test with its own document, `Dilution` set): it runs

@@ -93,7 +93,7 @@ driver** solves it, and the **CLI** routes to that driver. The matrix names the 
 | A **cell force balance** (T9: the cytoplasm's velocity from its stresses) | `multi_compartment.integrate_multi_compartment`, its strides through `moving_cell.py` when the cell moves | On a fixed skeleton with species on the member (ADRs 020–021, stage 5a); one cell moving in 2D on one process, its membrane material or a growing front, with no species (ADR 023, stage 4a). With species on the member too (ADR 024, stage 5b: a midpoint predictor-corrector). Other T9 models are refused by name. |
 
 Refused with a message, never mis-solved: FastSystem, field data, steady tasks, `StartTime ≠ 0`
-(`pyvcell_bridge/simtask.py`); non-diffusing species where a front moves, membrane species without VCell's `Dilution` flag, more than one front, image geometries on a moving front (SimulationTask and `.vcml`; ADR 025, accepted, lifts it); region variables outside the
+(`pyvcell_bridge/simtask.py`); non-diffusing species where a front moves, membrane species without VCell's `Dilution` flag, more than one front, a prescribed motion on a 3D image geometry (ADR 025 part 2 lifts it; a 2D image runs), a moving membrane that is not one closed curve or surface (ADR 025 decision 2, by name, for every loader); region variables outside the
 multi-compartment solver; boundary conditions across a remesh; `region_size` on ADR 013's single moving mesh (a moving partition
 re-measures it after every move).
 
@@ -120,7 +120,7 @@ The goal is a symmetric, modular system: the same model solved in 2D and 3D, wit
 the expected convergence, a manufactured solution where one can be built, and a comparison with the VCell
 oracle that fits. This matrix records how far each problem class is from that, **from the tests, not the
 design notes**: a mark means a test, the `mms/` gate or a `cross_validation/` script shows it. It was built on
-2026-12-09 at `22321a0` and updated 2026-12-10 for ADR 025. Update it when a PR changes a cell.
+2026-12-09 at `22321a0` and updated 2026-12-10 for ADR 025 (accepted, then part 1 built). Update it when a PR changes a cell.
 
 Codes: ✓ tested · ~ partial · ✗ none found · R refused by name. Conservation: **L** local (nodal moments or
 per-cell volume, kept through moves), **G** only the total is tested. MMS: **S** in the `mms/` suite and gate,
@@ -136,8 +136,8 @@ analytic solution.
 | 4 | Membrane species coupled to both sides | ✓ | ~ | ✓ 2D | ✓ | G | E | fv 2D/3D |
 | 5 | Region variables (T5) | ✓ | ✗ | ✓ 2D | ~ | G | ✗ | exact |
 | 6 | Image geometry, fixed | ~ | ✓ | ~ | ✓ | G | ✗ | fv 3D |
-| 7 | Prescribed front, species in its volume (one domain) | ✓ | ✓ | ✗ | ✓ | L (BE); G 1e-4 (MOL) | S | mb 2D, E1, exact |
-| 8 | Moving partition, membrane species with dilution | ✓ | ✗ | ✗ | ✓ | L | E | none (mb has no membrane state) |
+| 7 | Prescribed front, species in its volume (one domain) | ✓ | ✓ | ✓ 2D | ✓ | L (BE); G 1e-4 (MOL) | S | mb 2D, E1, exact |
+| 8 | Moving partition, membrane species with dilution | ✓ | ✗ | ✓ 2D | ✓ | L | E | none (mb has no membrane state) |
 | 9 | Remeshing and transfer | ✓ | ~ | ✗ | ✓ | L 2D; G 3D | ✗ | mb 2D (weak), exact waist 3D |
 | 10 | T9 on a fixed skeleton, with species | ✓ | ✗ | ~ | ~ | G | S | E2, E4a |
 | 11 | T9 moving, no species | ✓ | R | R | ~ | n/a | ✗ | E3 |
@@ -145,9 +145,10 @@ analytic solution.
 | 13 | Unknown motion, curvature forces | ✓ | R | ✗ | driver only | G | S | exact |
 | 14 | Stokes / FSI / multiphase | ✓ | ✗ | ✗ | driver only | G | E | exact |
 | 15 | Cahn–Hilliard | ✓ | ✗ | ✗ | driver only | G | ✗ | exact |
-| 16 | Moving boundary on an image geometry | R† | R† | R | R | — | ✗ | none (mb refuses images) |
+| 16 | Moving boundary on an image geometry | ✓ | R† | ✓ 2D | ~ | L | ✗ | rasterized twins (mb refuses images) |
 
-Of 16 rows: 2D ✓ 14, 3D ✓ 3, MPI ✓ 4 (all fixed geometry, all 2D), local conservation 4 (all moving), the MMS
+Of 16 rows: 2D ✓ 15, 3D ✓ 3, MPI ✓ 7 (all 2D; three of them moving, without the partition's slide and
+remesh), local conservation 5 (all moving), the MMS
 gate 5 (all 2D), a VCell solver (fv or mb) 5.
 
 **Evidence, by row** (test file::test, unless named otherwise):
@@ -170,10 +171,13 @@ gate 5 (all 2D), a VCell solver (fv or mb) 5.
    one. `cross_validation/image_nuclear.py` against fv (0.79%).
 7. The MMS moving cases are carried volumes, not ADR 013's swept front. `test_backend_ale_3d.py`,
    `test_moving_boundary_run.py` (the 3D furrow; the translation's exact displacement). MOL keeps the mass to
-   1e-4 only (`test_backend_mol_moving.py`). mb: `mb_translation`, `mb_expansion`, `mb_swept`.
+   1e-4 only (`test_backend_mol_moving.py`). mb: `mb_translation`, `mb_expansion`, `mb_swept`. MPI:
+   `test_moving_mpi.py` (two ranks against one, analytic and image; it stopped at the first move before the ghost
+   cell volumes were sent forward, 2026-12-10).
 8. `test_moving_partition_exact.py` (convergence to an exact solution; the membrane species second order in the
    stride); `test_moving_partition.py` (ligand kept to 1e-12). The CLI-level test asserts conservation to only
-   1e-4.
+   1e-4. MPI: `test_moving_mpi.py` (two ranks, every total to 1e-12, the area as on one rank; it hung before the
+   ghost front nodes were filled from their owners, 2026-12-10); no slide, contact check or remesh in parallel.
 9. 2D: Netgen + a supermesh projection (single domain); the partition's projection or lumped transfer
    (`test_moving_partition_remesh.py`, totals to 1e-12). 3D: `remesh_3d` interpolates and rescales the total
    (#181). The partition remeshes only in 2D on one process (`runner.py:991`).
@@ -190,9 +194,17 @@ gate 5 (all 2D), a VCell solver (fv or mb) 5.
     manufactured solutions; all 2D.
 15. `test_backend_cahn_hilliard.py` (∫φ conserved, the tanh interface, the dispersion relation, Gibbs–Thomson);
     2D.
-16. Refused (`test_simtask.py`). † ADR 025 (accepted 2026-12-10) lifts it: in 2D wherever an analytic geometry of
-    the same shape runs, and in 3D on the single-domain path, with a rank-0 remesh under MPI and the libsupermesh
-    transfer made locally conservative in 3D (its decision 3.2, for analytic geometries too); not yet built.
+16. ADR 025 part 1 (2D): `test_image_moving_boundary.py`.
+    - **Rasterized twins against the analytic runs.** Off-lattice disks at voxel sizes 2h, h and h/2, with a
+      half-voxel-shift control. At h/2 the area is within 0.42 % (furrow) and 1.4 % (partition), the centroid
+      within 0.06 voxel, and the fields' L2 within 1.5 % and 0.8 %. That is above the analytic runs' own h → h/2
+      change of 0.10 % and 0.02 %: the realization's smoothing biases the shape, which the test records, not asserts.
+    - **Totals** are kept to 1e-12 through moves and remeshes, a static nucleus included.
+    - **Shapes no path carries** are refused by name through all three loaders.
+    - **MPI:** `test_moving_mpi.py`, and the shape check on two ranks.
+    - **"From VCell" (~):** VCell still refuses image moving-boundary applications (tracker I9).
+    - **3D (R):** † ADR 025 part 2, on the single-domain path, with a rank-0 remesh under MPI and the libsupermesh
+      transfer made locally conservative in 3D (its decision 3.2, for analytic geometries too); not yet built.
 
 **The largest gaps against the goal:**
 
@@ -202,7 +214,8 @@ gate 5 (all 2D), a VCell solver (fv or mb) 5.
   comparisons use the older two-compartment integrators, which the runner no longer routes to.
 - **Local conservation is shown only where things move.** Fixed domains are continuous P1, tested on totals;
   the 3D remesh corrects the total only.
-- **Nothing that moves is tested under MPI,** and MPI is tested in 2D only.
+- **MPI is tested in 2D only,** and a moving partition in parallel neither slides, checks contact nor remeshes
+  (ADR 016 decision 8), so a parallel run stops at its first tangle.
 - **Moving rows 8–12 are 2D-only** (untested or refused in 3D).
 - **No VCell oracle** for membrane species on a moving front, a moving cell with species, image moving
   boundaries, or any 3D moving case: mbsolver has no membrane state, no 3D and no images. Exact solutions and
