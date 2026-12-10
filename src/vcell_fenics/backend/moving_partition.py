@@ -32,9 +32,10 @@ from collections.abc import Callable, Mapping
 
 import numpy as np
 import ufl
-from dolfinx import fem
+from dolfinx import fem, la
 from dolfinx import mesh as dmesh
 from dolfinx.fem.petsc import LinearProblem
+from mpi4py import MPI
 from petsc4py import PETSc
 from scipy.spatial import cKDTree
 
@@ -182,6 +183,61 @@ def _matching(points: np.ndarray, onto: np.ndarray, what: str) -> np.ndarray:
     return np.asarray(index)
 
 
+class _NodeCopy:
+    """Copy node values onto `target` (a P1 function) from the coincident nodes of another mesh's field, under MPI.
+
+    `nodes` are the target's nodes to fill (all its local ones by default). A rank copies those that have a twin
+    among its own `source_xyz`. A node can lack one there, under MPI: a ghost membrane facet held through a cell on
+    the other side, or an owned parent front node whose front facets live on another rank (`locate_dofs_topological`
+    reports remote dofs). So every rank's copies are summed onto the owners with a count, averaged there, and
+    sent forward to the ghosts. An owned node that no rank could fill is an error raised on every rank alike, so
+    no rank is left waiting in a collective. On one process this is the plain copy."""
+
+    def __init__(
+        self,
+        target: fem.Function,
+        source_xyz: np.ndarray,
+        what: str,
+        *,
+        nodes: np.ndarray | None = None,
+    ) -> None:
+        space = target.function_space
+        self._bs = space.dofmap.index_map_bs
+        gdim = space.mesh.geometry.dim
+        all_xyz = space.tabulate_dof_coordinates()[:, :gdim]
+        self._nodes = np.arange(all_xyz.shape[0], dtype=np.int64) if nodes is None else np.asarray(nodes, np.int64)
+        distance, index = cKDTree(source_xyz).query(all_xyz[self._nodes]) if self._nodes.size else ([], [])
+        have = np.asarray(distance) <= _COINCIDENT
+        self._have = self._nodes[have]
+        self._from = np.asarray(index, dtype=np.int64)[have]
+        self._owned = space.dofmap.index_map.size_local
+        self._count = fem.Function(space)
+        counts = self._count.x.array.reshape((-1, self._bs))
+        counts[self._have] = 1.0
+        self._count.x.scatter_reverse(la.InsertMode.add)
+        owned_counts = self._count.x.array.reshape((-1, self._bs))[: self._owned, 0]
+        wanted = self._nodes[self._nodes < self._owned]
+        missing = int(np.count_nonzero(owned_counts[wanted] == 0.0))
+        missing = space.mesh.comm.allreduce(missing, op=MPI.SUM)
+        if missing:
+            raise RuntimeError(f"{what}: {missing} nodes have no coincident twin on any process")
+        self._divisor = np.maximum(owned_counts, 1.0)
+        self._filled = np.zeros(self._owned, dtype=bool)
+        self._filled[wanted] = True
+
+    def copy(self, target: fem.Function, source_values: np.ndarray) -> None:
+        """Fill `target` at the nodes from `source_values`, node-major (one row of `bs` values per source node)."""
+
+        values = target.x.array.reshape((-1, self._bs))
+        values[self._nodes] = 0.0
+        values[self._owned :] = 0.0  # a ghost sends only what this rank copied (the summing below adds every ghost)
+        values[self._have] = np.asarray(source_values).reshape((-1, self._bs))[self._from]
+        target.x.scatter_reverse(la.InsertMode.add)
+        owned = target.x.array.reshape((-1, self._bs))[: self._owned]
+        owned[self._filled] /= self._divisor[self._filled, None]
+        target.x.scatter_forward()
+
+
 class MovingPartition:
     """Moves a `MultiCompartmentGeometry` under the prescribed velocity of its membrane `membrane` (the module
     docstring). `traces` maps each bulk species the velocity may read to its P1 field on its compartment's
@@ -227,32 +283,30 @@ class MovingPartition:
         V_m = fem.functionspace(mem_mesh, ("Lagrange", 1, (gdim,)))
         S_m = fem.functionspace(mem_mesh, ("Lagrange", 1))
         mem_xyz = V_m.tabulate_dof_coordinates()[:, :gdim]
-        self._traces: list[tuple[fem.Function, fem.Function, np.ndarray]] = []
+        # each trace a node copy, MPI-safe (`_NodeCopy`): a solved velocity's components ride along, node-major
+        self._traces: list[tuple[fem.Function, fem.Function, _NodeCopy]] = []
         trace_symbols: dict[str, fem.Function] = {}
-        for name, source in traces.items():
-            on_membrane = fem.Function(S_m, name=name)
+        for name, source in [*traces.items(), *(vector_traces or {}).items()]:
+            on_membrane = fem.Function(V_m if name in (vector_traces or {}) else S_m, name=name)
             source_xyz = source.function_space.tabulate_dof_coordinates()[:, :gdim]
-            self._traces.append((source, on_membrane, _matching(mem_xyz, source_xyz, f"trace of {name!r}")))
-            trace_symbols[name] = on_membrane
-        for name, source in (vector_traces or {}).items():  # a solved velocity, node by node, all components
-            on_membrane = fem.Function(V_m, name=name)
-            source_nodes = source.function_space.tabulate_dof_coordinates()[:, :gdim]
-            nodes = _matching(mem_xyz, source_nodes, f"trace of {name!r}")
-            index = (gdim * nodes[:, None] + np.arange(gdim)[None, :]).ravel()  # blocked: node-major components
-            self._traces.append((source, on_membrane, index))
+            self._traces.append((source, on_membrane, _NodeCopy(on_membrane, source_xyz, f"trace of {name!r}")))
             trace_symbols[name] = on_membrane
         inside = geometry.compartments[part.inside].mesh
         inside.topology.create_connectivity(tdim - 1, tdim)
         exterior = dmesh.exterior_facet_indices(inside.topology)
         midpoints = dmesh.compute_midpoints(inside, tdim - 1, exterior)[:, :gdim]
+        # every local membrane facet, ghosts included: a front facet owned on another rank can still bound a cell of
+        # the inside compartment owned here, whose share of the area-weighted normal this rank assembles (each cell
+        # on its owner, so nothing is counted twice)
+        facet_map = mem_mesh.topology.index_map(tdim - 1)
         membrane_midpoints = dmesh.compute_midpoints(
-            mem_mesh, tdim - 1, np.arange(mem_mesh.topology.index_map(tdim - 1).size_local, dtype=np.int32)
+            mem_mesh, tdim - 1, np.arange(facet_map.size_local + facet_map.num_ghosts, dtype=np.int32)
         )[:, :gdim]
         on_front = exterior[cKDTree(membrane_midpoints).query(midpoints)[0] < _COINCIDENT]
         self._inside_normal = BoundaryNormal(inside, on_front)
         self.normal = fem.Function(V_m, name="normal")
         inside_xyz = self._inside_normal.function.function_space.tabulate_dof_coordinates()[:, :gdim]
-        self._normal_from_inside = _matching(mem_xyz, inside_xyz, "the membrane's normal")
+        self._normal_copy = _NodeCopy(self.normal, inside_xyz, "the membrane's normal")
         # the parameters, `region_size(...)` among them: its Constants (`size_constants`) are the solver's to
         # re-measure after each move, so the front reads the sizes of the mesh it moves from
         params = _param_symbols(md, mem_mesh, geometry.sizes, self.time)
@@ -297,9 +351,10 @@ class MovingPartition:
         ).astype(np.int32)
         front_dofs = fem.locate_dofs_topological(V_p, tdim - 1, front_facets)
         fixed_dofs = np.setdiff1d(fem.locate_dofs_topological(V_p, tdim - 1, fixed_facets), front_dofs)
-        self._front_dofs = front_dofs
-        self._front_from_membrane = _matching(parent_xyz[front_dofs], mem_xyz, "the front's parent nodes")
+        # Under MPI a front node may have no membrane twin on this rank (a ghost, or an owned node whose front facets
+        # are another rank's): `_NodeCopy` fills each from whichever rank holds its twin
         self._front_value = fem.Function(V_p)
+        self._front_copy = _NodeCopy(self._front_value, mem_xyz, "the front's parent nodes", nodes=front_dofs)
         self._displacement = fem.Function(V_p)
         u, q = ufl.TrialFunction(V_p), ufl.TestFunction(V_p)
         zero = fem.Constant(parent, np.zeros(gdim, dtype=PETSc.ScalarType))
@@ -386,11 +441,10 @@ class MovingPartition:
         parent's displacement, node-major; `apply` makes this move."""
         gdim = self._gdim
         self.time.value = t_end if t_front is None else t_front
-        for source, on_membrane, index in self._traces:
-            on_membrane.x.array[:] = source.x.array[index]
+        for source, on_membrane, copier in self._traces:
+            copier.copy(on_membrane, source.x.array)
         self._inside_normal.refresh()
-        normal = self._inside_normal.function.x.array.reshape((-1, gdim))
-        self.normal.x.array[:] = normal[self._normal_from_inside].ravel()
+        self._normal_copy.copy(self.normal, self._inside_normal.function.x.array)
         self.membrane_velocity.interpolate(self._velocity)
         if midpoint_of is not None:
             self.membrane_velocity.x.array[:] = 2.0 * self.membrane_velocity.x.array - midpoint_of
@@ -406,9 +460,7 @@ class MovingPartition:
         ratio, node = step_ratio(here, displacement, self._front_edges, self._front_owned, index_map=nodes)
         front_step.record(self._geometry.parent_mesh.comm, t_end, ratio, here[node] if node >= 0 else None)
 
-        front = self._front_value.x.array.reshape((-1, gdim))
-        front[:] = 0.0
-        front[self._front_dofs] = displacement[self._front_from_membrane]
+        self._front_copy.copy(self._front_value, displacement)
         self._extension.solve()
         parent_displacement = self._displacement.x.array.reshape((-1, gdim))
         self.parent_velocity.x.array[:] = parent_displacement.ravel() / h

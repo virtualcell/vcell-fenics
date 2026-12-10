@@ -179,6 +179,28 @@ def test_a_moving_cell_with_a_species_in_the_medium_is_refused_before_a_bundle_s
     assert not (tmp_path / "results.fenics").exists()
 
 
+def test_a_moving_cell_on_an_image_geometry_is_refused_before_a_bundle_starts(tmp_path: Path) -> None:
+    """ADR 025 lifts the image refusal for prescribed fronts only: one cell moving (ADRs 023, 024) runs on an analytic
+    geometry, and realize_multi_compartment would otherwise take the image."""
+    from tests.image_moving_helpers import disk, image_description, labelled
+
+    raw = _raw()
+    raw["math_description"]["boundary_conditions"] = []  # a free membrane: the cell moves
+    image = image_description(
+        "disk_in_medium",
+        (5.0, 4.0),
+        (-2.0, -2.0),
+        labelled(disk(0.0, 0.0, 1.0), 1, 2),
+        41,
+        ("cell", "ec"),
+        (SurfaceClass(name="pm", inside="cell", outside="ec"),),
+    )
+    model = ModelInput(geometry=image, math=load_dict(raw), source="native")
+    with pytest.raises(RunError, match=r"moving cell on an image-based geometry \(subvolumes cell, ec\) is not in"):
+        run_model(model, _options(), tmp_path)
+    assert not (tmp_path / "results.fenics").exists()
+
+
 def test_a_prescribed_motion_elsewhere_is_refused(tmp_path: Path) -> None:
     """The review's finding: a motion on the medium would otherwise be dropped without a word."""
 
