@@ -292,8 +292,11 @@ class MovingPartition:
         ).astype(np.int32)
         front_dofs = fem.locate_dofs_topological(V_p, tdim - 1, front_facets)
         fixed_dofs = np.setdiff1d(fem.locate_dofs_topological(V_p, tdim - 1, fixed_facets), front_dofs)
-        self._front_dofs = front_dofs
-        self._front_from_membrane = _matching(parent_xyz[front_dofs], mem_xyz, "the front's parent nodes")
+        # Under MPI the parent's front dofs include ghosts whose membrane node this rank's membrane submesh may not
+        # hold: only the owned ones are matched (and must be), the ghosts are filled from their owners (`prepare`).
+        owned_front = front_dofs[front_dofs < V_p.dofmap.index_map.size_local]
+        self._front_dofs = owned_front
+        self._front_from_membrane = _matching(parent_xyz[owned_front], mem_xyz, "the front's parent nodes")
         self._front_value = fem.Function(V_p)
         self._displacement = fem.Function(V_p)
         u, q = ufl.TrialFunction(V_p), ufl.TestFunction(V_p)
@@ -401,6 +404,7 @@ class MovingPartition:
         front = self._front_value.x.array.reshape((-1, gdim))
         front[:] = 0.0
         front[self._front_dofs] = displacement[self._front_from_membrane]
+        self._front_value.x.scatter_forward()  # the ghosts' values from their owners (a no-op on one process)
         self._extension.solve()
         parent_displacement = self._displacement.x.array.reshape((-1, gdim))
         self.parent_velocity.x.array[:] = parent_displacement.ravel() / h

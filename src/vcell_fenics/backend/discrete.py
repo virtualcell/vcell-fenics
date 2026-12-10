@@ -30,7 +30,7 @@ from typing import Any
 
 import numpy as np
 import ufl
-from dolfinx import fem
+from dolfinx import fem, la
 from dolfinx.fem.petsc import LinearProblem
 from dolfinx.mesh import Mesh, entities_to_geometry, exterior_facet_indices
 from mpi4py import MPI
@@ -507,7 +507,7 @@ class _MeshMotion:
                 self._mesh.geometry.x[:, : self._gdim] -= increment  # undo: the mesh stays valid for a remesh
                 raise MeshTangled(str(error)) from error
         volumes_after = self._cell_volumes()
-        v_min, v_max = float(volumes_after.min()), float(volumes_after.max())
+        v_min, v_max = self._volume_extremes(volumes_after)
         if not (math.isfinite(v_min) and math.isfinite(v_max)) or v_min <= 0.0:
             raise MeshQualityError(
                 f"prescribed motion produced a non-positive or non-finite cell volume (min={v_min:.3g}); "
@@ -557,12 +557,28 @@ class _MeshMotion:
         return self._effective_dilution
 
     def _cell_volumes(self) -> Any:
-        """Per-cell volumes (DG0) on the current configuration — |K| for each cell."""
-        return fem.assemble_vector(self._cell_volume_form).array
+        """Per-cell volumes (DG0) on the current configuration — |K| for each cell, ghosts included. A cell is
+        integrated on the rank that owns it, so the assembled entries of a ghost cell are 0 until the owners'
+        values are sent forward: without that, under MPI every rank with ghosts saw a "volume" of 0, and the
+        ratios below divided by it."""
+        volumes = fem.assemble_vector(self._cell_volume_form)
+        volumes.scatter_reverse(la.InsertMode.add)
+        volumes.scatter_forward()
+        return volumes.array
+
+    def _volume_extremes(self, volumes: np.ndarray) -> tuple[float, float]:
+        """The smallest and largest owned cell volume over every rank, so all ranks raise alike (a NaN counts as
+        the smallest)."""
+        owned = volumes[: self._mesh.topology.index_map(self._mesh.topology.dim).size_local]
+        local_min = float(owned.min()) if owned.size else math.inf
+        local_max = float(owned.max()) if owned.size else -math.inf
+        if owned.size and not np.all(np.isfinite(owned)):
+            local_min = -math.inf
+        comm = self._mesh.comm
+        return comm.allreduce(local_min, op=MPI.MIN), comm.allreduce(local_max, op=MPI.MAX)
 
     def _cell_volume_ratio(self) -> float:
-        volumes = self._cell_volumes()
-        v_min, v_max = float(volumes.min()), float(volumes.max())
+        v_min, v_max = self._volume_extremes(self._cell_volumes())
         if not (math.isfinite(v_min) and math.isfinite(v_max)) or v_min <= 0.0:
             raise MeshQualityError(
                 f"prescribed motion produced a non-positive or non-finite cell volume (min={v_min:.3g}); "
