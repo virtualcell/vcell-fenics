@@ -78,7 +78,12 @@ def main() -> None:
     ks = sorted(set([1, 2, 3, 4, 6, 8, 12, 16, nb // 4, nb // 3, nb // 2]))
     out = []
     for k in ks:
-        mode = np.cos(k * theta) if k < nb // 2 else np.cos(np.pi * np.arange(nb))  # k = N/2: the node-to-node zigzag
+        # k = N/2: the node-to-node zigzag (for odd N the alternating sequence wraps with two equal neighbours, so
+        # the angular mode is used instead)
+        if k < nb // 2 or nb % 2:
+            mode = np.cos(k * theta)
+        else:
+            mode = np.cos(np.pi * np.arange(nb))
         msh.geometry.x[:] = x0
         msh.geometry.x[node, :2] += eps * mode[:, None] * normal
         dv = vn() - base

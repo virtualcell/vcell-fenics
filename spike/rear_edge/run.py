@@ -71,10 +71,19 @@ def shape(points: np.ndarray) -> dict[str, float]:
     }
 
 
-def install_tension(gamma: float) -> None:
-    """SPIKE: a physical line tension in the front law, v += -gamma * kappa * n (kappa > 0 convex, n outward), with
-    gamma fixed (not scaled with h). Done by replacing `MovingPartition.prepare` with a copy that adds the term to the
-    membrane's velocity before the slide and the extension. Its explicit step limit is about ds^2 / (4 gamma)."""
+CFL: list[float] = []  # each prepared move's largest |front displacement| / its node's shorter adjacent segment
+
+
+def install_tension(gamma: float, *, wide_normal: bool = False, slide: bool = True) -> None:
+    """SPIKE: replace `MovingPartition.prepare` with a copy (identical to main's when gamma = 0, wide_normal False,
+    slide True) that can
+    - add a curvature-flow term to the front's velocity, v += -gamma * kappa * n (kappa > 0 convex, n outward), with
+      gamma fixed (not scaled with h). gamma is a kinematic coefficient (length^2/time), i.e. a tension divided by a
+      friction, not a line tension in the force balance. Explicit step limit about ds^2 / (2 gamma);
+    - replace the front's `geom.normal` (the area-weighted facet normal, which on a polygon is the perpendicular of
+      p[i+1] - p[i-1]) by a wider-stencil one, the perpendicular of p[i+2] - p[i-2] (a diagnostic);
+    - skip the slide (the tangential redistribution of the front's nodes to their arc-length fractions).
+    It also records, for each prepared move, max |displacement| / (the node's shorter adjacent segment) in CFL."""
     from vcell_fenics.backend import moving_partition as mp
 
     def prepare(self, t_end, h, *, midpoint_of=None, t_front=None):  # type: ignore[no-untyped-def]
@@ -85,10 +94,17 @@ def install_tension(gamma: float) -> None:
         self._inside_normal.refresh()
         normal = self._inside_normal.function.x.array.reshape((-1, gdim))
         self.normal.x.array[:] = normal[self._normal_from_inside].ravel()
-        self.membrane_velocity.interpolate(self._velocity)
         here = self.membrane_velocity.function_space.tabulate_dof_coordinates()[:, :gdim]
         loop = self._loop
         p = here[loop]
+        if wide_normal:
+            nrm = self.normal.x.array.reshape((-1, gdim))
+            chord = np.roll(p, -2, axis=0) - np.roll(p, 2, axis=0)
+            wide = np.column_stack([chord[:, 1], -chord[:, 0]])
+            wide /= np.linalg.norm(wide, axis=1)[:, None]
+            wide *= np.sign((wide * nrm[loop]).sum(axis=1))[:, None]
+            nrm[loop] = wide
+        self.membrane_velocity.interpolate(self._velocity)
         e1 = p - np.roll(p, 1, axis=0)
         e2 = np.roll(p, -1, axis=0) - p
         turn = np.arctan2(e1[:, 0] * e2[:, 1] - e1[:, 1] * e2[:, 0], (e1 * e2).sum(axis=1))
@@ -101,9 +117,11 @@ def install_tension(gamma: float) -> None:
         if midpoint_of is not None:
             self.membrane_velocity.x.array[:] = 2.0 * self.membrane_velocity.x.array - midpoint_of
         displacement = h * self.membrane_velocity.x.array.reshape((-1, gdim))
-        if self._loop is not None:
+        if self._loop is not None and slide:
             moved = here[self._loop] + displacement[self._loop]
             displacement[self._loop] = mp._slid_to_fractions(moved, self._fractions) - here[self._loop]
+        seg = np.minimum(np.linalg.norm(e1, axis=1), np.linalg.norm(e2, axis=1))
+        CFL.append(float((np.linalg.norm(displacement[loop], axis=1) / seg).max()))
         self._membrane_displacement.x.array[:] = displacement.ravel()
         self.membrane_mesh_velocity.x.array[:] = displacement.ravel() / h
         front = self._front_value.x.array.reshape((-1, gdim))
@@ -135,13 +153,23 @@ def main() -> None:
             i += 2
         elif args[i] == "--tension":
             overrides["__tension__"] = float(args[i + 1])
-            install_tension(float(args[i + 1]))
             i += 2
+        elif args[i] == "--wide-normal":
+            overrides["__wide_normal__"] = 1.0
+            i += 1
+        elif args[i] == "--no-slide":
+            overrides["__no_slide__"] = 1.0
+            i += 1
         elif args[i] == "--front-extra":
             extra_front = args[i + 1]
             i += 2
         else:
             raise SystemExit(f"unknown {args[i]}")
+    install_tension(
+        overrides.get("__tension__", 0.0),
+        wide_normal="__wide_normal__" in overrides,
+        slide="__no_slide__" not in overrides,
+    )
     records = [json.loads(line) for line in E4.read_text().splitlines() if line.strip()]
     record = next(r for r in records if r["case"] == case)
     raw = record["fenics"]
@@ -175,6 +203,7 @@ def main() -> None:
             row["m_max"] = float(m.x.array.max())
             row["m_min"] = float(m.x.array.min())
         row["wall"] = time.time() - t0
+        row["cfl"] = max(CFL[-2:]) if CFL else 0.0  # this stride's two half-moves (and a predictor's prepare)
         rows.append(row)
         if count[0] % every == 0:
             entry: dict[str, object] = {"t": t, "xy": pts.tolist()}
