@@ -23,21 +23,24 @@ forms a corner or cusp in finite time) or the **scheme** (the time stepping, or 
 
 ## Verdict
 
-**Not the time step. The two cases differ:**
-- **ZV's zigzag is the front's spatial discretization** (the wavelength *measured*, the reading *inferred*), set off by
-  a rear event whose timing converges.
-  Its onset does not move earlier as the front refines (t = 1.64–1.80 over front node spacings 0.092 to 0.038), but
-  its wavelength does: it alternates node to node at every resolution, including a front 2.2 times finer than at
-  h = 0.1, over an arc of 0.8–0.95. A continuum corner would appear as one kink, not as an alternation over an arc.
-  The front law offers nothing to damp it: with `m` frozen and `v = 0` at the edge, every shape mode is neutral
-  (item 5, *inferred*). So the zigzag is a neutral odd–even mode of the node-wise front update that grows once the
-  rear flattens and retracts (*inferred*). The model is implicated only in that it has no term to damp it.
+**Not the time step. Otherwise open, with what each case shows:**
+- **ZV's rear zigzag is an odd–even (sawtooth) mode that the front's centred normal cannot see; what drives it is not
+  known.** The membrane's normal is the area-weighted facet normal, which on a polygon is the perpendicular of
+  `p[i+1] − p[i−1]`: a centred stencil. A sawtooth `δ_i = A (−1)^i` moves `p[i+1]` and `p[i−1]` alike, so their chord,
+  and the normal, are unchanged: the front update is **blind** to the mode, and with `m` frozen and `v = 0` at the edge
+  it is neutral (item 5; the parity argument, *inferred*). A neutral mode does not grow by itself; the driver — the
+  myosin feedback through `trace(m)`, the slide, or the nonlinearity — is untested. The sawtooth appears at t ≈ 1.8–2.2
+  at every resolution, not earlier as the front refines, and its amplitude does not grow with refinement from h = 0.075
+  to 0.035 (0.011, 0.011, 0.005 at t = 2.5 for front spacings 0.092, 0.062, 0.038; 0.0036 at h = 0.1, spacing 0.083),
+  which argues against a short-wave instability of the continuum growing faster at shorter wavelengths (*inferred*);
+  but such an instability would also show a two-node wavelength at every `h`, so it is not excluded. The centred
+  normal is the prime suspect in the discretization, and a normal that sees the mode (one-sided or upwind) is the
+  test (remedy 3).
 - **ZS's notch is undetermined between the model and the discretization.** It is a localized feature, one or two
   nodes at its tip, whose onset (t = 0.44–0.45) does not depend on Δt or `h` and whose angle converges in Δt at fixed
-  `h` to a non-zero value. That is consistent with a continuum corner. The paper reports concavities that grow by
-  positive feedback (ADR 019 decision 4, [Nickaeen 2017] pp. 9 ff., per ADR 019's review). The tip's behaviour
-  under `h` is not monotone, so a continuum cusp is not shown. ZS's runs end on a geometric step limit at the tip
-  (item 2), not on the notch itself.
+  `h` to a non-zero value. That is consistent with a continuum corner; the paper reports concavities that grow by
+  positive feedback ([Nickaeen 2017] pp. 9 ff., *second hand*, per ADR 019's review). The tip's behaviour under `h`
+  is not monotone, so a continuum cusp is not shown.
 
 What would settle ZS is in "Open".
 
@@ -45,35 +48,43 @@ What would settle ZS is in "Open".
    value** (*measured*). The rear's largest turning angle first passes 0.25 rad at t = 0.440–0.450 in every run: Δt = 0.02,
    0.01, 0.005 and 0.0025 at h = 0.1; h = 0.15, 0.1 and 0.075 at Δt = 0.005; and h = 0.15 at Δt = 0.05. At t = 0.5 it is 1.58 (Δt 0.01), 1.46 (0.005) and 1.39
    (0.0025); at t = 0.7, 1.72 and 1.66 for the last two: **two digits**, falling with Δt toward a non-zero limit
-   (area, centroid and `max m` agree to three digits). Across h at Δt = 0.005 the angle at t ≈ 0.52 is 2.1, 1.6 and
+   (the area agrees to three digits; the centroid and `max m` to two: x-centroid of the boundary nodes 0.5970
+   against 0.6000 at t = 0.5 and 1.108 against 1.116 at t = 0.7, `max m` 8.13 against 8.22 at t = 0.7). ZS's
+   large-scale motion is not shown to converge in `h`: the boundary nodes' x-centroid at t = 0.5 is 0.574, 0.597 and
+   0.610 for h = 0.15, 0.1 and 0.075. Across h at Δt = 0.005 the angle at t ≈ 0.52 is 2.1, 1.6 and
    2.85 rad for h = 0.15, 0.1 and 0.075: **not monotone**, so the tip's sharpening with `h` is not shown; the tip is
    one to two nodes wide at each `h`.
-2. **ZS's Δt-dependent failures are a geometric step limit on the mesh's motion near the notch** (*measured*). The run
+2. **ZS's Δt-dependent failures may be a geometric step limit near the tip** (*inferred* from one pair). The run
    fails at Δt = 0.02 (t = 0.50) and 0.01 (t = 0.52) and completes at 0.005 and 0.0025, though both failing steps are
    inside the free edge's linear step limit (item 6). The largest front displacement per half-move, over the node's
-   shorter adjacent segment, is 0.39–0.44 at Δt = 0.01 as the notch sharpens (t = 0.46–0.52), and 0.20–0.21 at
-   Δt = 0.005; the failure is cells next to the tip inverting ("cells inverted or collapsed"). So there **is** a
-   CFL-type condition, `Δt |v| / ds ≲ 0.4` near a sharp tip, with ds the front's local node spacing; it ends the run
-   before the notch is resolved, and the runner's remeshing would not lift it (the tip stays one node wide).
+   shorter adjacent segment, is 0.39–0.44 at Δt = 0.01 as the notch sharpens and 0.20–0.21 at Δt = 0.005: a limit
+   between 0.21 (passed) and 0.40–0.44 (failed), from one pair, and confounded (the ratio is proportional to Δt, and the
+   Δt = 0.01 tip was already sharper, turn 2.23 against 1.57 at t = 0.52). At Δt = 0.005 (ratio ≈ 0.2) the run still
+   fails at h = 0.075 (front contact, t = 0.52) and h = 0.15 (distortion, t = 0.545).
 3. **ZV's rear zigzag begins at about the same time at every h and over a region of similar size, but is node-to-node
    inside it at every resolution** (*measured*). Its onset (the largest turning angle passing 0.3 rad) is at
    t = 1.65, 1.64, 1.74 and 1.80 for h = 0.1, 0.075, 0.05 and 0.035, and four or more sign flips in 13
-   nodes at t = 1.84, 1.91, 1.92 and 1.87: converging, not moving earlier as `h` shrinks (the review read
-   an earlier onset from the turning angle at t = 2.0, 0.59, 1.06, 1.14, which measures growth after onset). At
+   nodes at t = 1.84, 1.91, 1.92 and 1.87: not moving earlier as `h` shrinks. A fixed turning angle is not an
+   h-invariant onset (a smooth feature's turn ≈ κ ds crosses later at finer `h`, a sawtooth's ≈ 4A/ds earlier), so
+   the amplitude-based onset is the better measure: the sawtooth amplitude (`sawtooth.py`, the alternating part of
+   the rear nodes' normal offsets) first exceeds 0.002 at t = 2.4, 2.0, 2.1 and 2.2 for h = 0.1, 0.075, 0.05 and 0.035
+   (the review's turn-based recount gives 1.68 at h = 0.1 and 1.76 at h = 0.05). At
    t = 2.4 the rear's nodes with |turn| > 0.15 span an arc of 0.954, 0.941 and 0.937 (h = 0.1, 0.075, 0.05), and the
    turning angle alternates in sign at 13 of 15, 11 of 14 and 18 of 22 rear nodes; at h = 0.035 (front node spacing
    0.038 at the rear, 2.2 times finer than h = 0.1's 0.083) it alternates at 26 of 34 rear nodes over an arc of 0.80.
    The extent holds as the front refines while the wavelength stays at two node spacings. ZV's large-scale motion converges
-   in `h` and Δt (centroid at t = 1.6: 1.025, 1.046, 1.026 for h = 0.1, 0.075, 0.05; three digits across
-   Δt = 0.02, 0.01, 0.005 at h = 0.1). **Caveat:** the front's node spacing at the rear barely follows `h` (mean
+   in Δt at h = 0.1 (three digits across Δt = 0.02, 0.01, 0.005); in `h` the boundary nodes' x-centroid at t = 1.6 is
+   1.025, 1.046, 1.026 and 0.989 for h = 0.1, 0.075, 0.05 and 0.035 (a node-weighted mean, so it moves with the
+   nodes' distribution; the area agrees to four digits at the first three). **Caveat:** the front's node spacing at the rear barely follows `h` (mean
    0.083, 0.092 and 0.062 at h = 0.1, 0.075 and 0.05; the slide keeps the initial loop's arc fractions while the
    perimeter grows), so the front's refinement is weaker than the `h` values suggest between h = 0.1 and 0.075. The
    h = 0.035 run (spacing 0.038) is the one that refines the front by more than a factor of two.
-4. **The front's normal is not the source** (*measured*): replacing the area-weighted facet normal with the
-   perpendicular of `p[i+2] − p[i−2]` (h = 0.075, Δt = 0.01) leaves the onset at t = 1.65 and the zigzag in place
-   (turn 1.52 at t = 2.4 against 1.22; 8 sign flips against 11). Whether the slide feeds it is **not determined**: a run
-   without the slide tangles at t = 1.64, before the onset, as the unredistributed nodes bunch. The harmonic extension
-   only carries the front's displacement into the bulk and cannot feed the front's shape.
+4. **The normal, the slide and the extension.** The wider stencil `p[i+2] − p[i−2]` is as blind to the sawtooth as
+   the centred one (both chords join nodes of one parity), so its run (onset 1.65, zigzag in place) cannot exclude
+   the normal; the first version's "the normal is not the source" is withdrawn. The run without the slide reached a
+   turning angle of 0.30 at t = 1.64 and failed there: at the onset, not before it, so the slide's role is untested.
+   The harmonic extension carries the front's displacement into the bulk and so moves `m` with the mesh, which ZV's
+   front reads through `trace(m)`: it is not excluded as part of a driver.
 5. **With `m` frozen, the free edge's v-driven shape response is restoring on the initial disk** (*measured*,
    `modes.py`), and ZV's front law is neutral (*inferred*, below). For ZS's free edge, a normal perturbation of the
    boundary nodes changes the solved `v·n` by `λ_k` times the perturbation, with `λ_k` negative at every wavelength and
@@ -117,10 +128,13 @@ distortion limit at t ≈ 2.76, where the front also reaches the 5 × 4 box's en
 
 ## Open: what would settle ZS's notch (and confirm ZV's reading)
 
-- **ZV, a damping that is not smoothing:** a front update that damps the odd–even mode without changing the
-  continuum front law. Candidates are an upwind or entropy-satisfying normal (the retracting rear's characteristics
-  converge) and a staggered or edge-based front velocity. If ZV then runs through t = 4.4 without a γ term, the
-  reading above is confirmed. Grid-scale smoothing of the velocity is excluded (Jim, 2026-11-19).
+- **ZV, the driver:** run with the front's `trace(m)` frozen at its value at t ≈ 1.5 against live, and with the slide
+  off past the onset. If the sawtooth needs the live myosin and grows faster at shorter wavelengths, it is a continuum
+  short-wave instability and the remedy is the model's edge term (remedy 1), not the front update.
+- **ZV, a normal that sees the mode:** a one-sided or upwind normal, an entropy-satisfying corner rule, or an
+  edge-based front velocity, measured with the amplitude-based onset. If one removes the sawtooth with the
+  large-scale motion unchanged, the centred normal's blindness is the discretization's part. Grid-scale smoothing of
+  the velocity is excluded (Jim, 2026-11-19).
 - **ZS, a front refined independently of `h`:** refine the front's node spacing at the tip twice at fixed bulk `h`
   (with remeshing that keeps the tip's cells shaped) and see whether the tip's angle converges (a continuum corner) or
   keeps sharpening (a cusp). The geometric step limit (item 2) has to be respected, so Δt falls with the spacing.
@@ -201,14 +215,16 @@ stand.
    - (c) Grid-scale smoothing of the front velocity: refused by Jim (2026-11-19), not tested.
 2. **The scheme's step limits.**
    - (a) **Report the two limits per stride in the run's log and summary**: the free edge's `2η/(β m_edge)` (item 6)
-     and the geometric `Δt |v| / ds` near the sharpest node (item 2), leaving Δt the user's. *Recommended:* item 2's
-     failure would have been explained by it.
+     and the geometric `Δt |v| / ds` near the sharpest node (item 2), leaving Δt the user's. *Recommended:* cheap; item 2's
+     failures fit the geometric ratio, though from one confounded pair.
    - (b) Cut a stride automatically when the geometric ratio passes ~0.4: it would carry ZS past t = 0.52 at large Δt,
      but not past a tip that keeps sharpening.
    - (c) The fixed-point coupling (ADR 024 decision 2 (c)): not indicated; the failures are not the stagger's.
-3. **ZV's zigzag is ours to fix, in the front's discretization.** It is the node-wise front update's odd–even mode.
-   - (a) **A front update that damps the odd–even mode without changing the continuum law**, as in "Open": an
-     upwind or entropy-satisfying normal for a retracting front, or an edge-based front velocity. Test it on ZV
+3. **ZV's zigzag: test the front's discretization first.** The centred normal cannot see the odd–even mode; whether
+   that is why it grows is untested (item 3, "Open").
+   - (a) **A front update that sees and damps the odd–even mode without changing the continuum law**, as in "Open":
+     a one-sided or upwind normal, an entropy-satisfying corner rule, or an edge-based front velocity, once the driver
+     tests show the mode is the discretization's. Test it on ZV
      (h = 0.1 and 0.05) and E3/E4-ZS0's regression. *Recommended,* as its own short ADR. It is the one remedy here
      that is neither a model change nor smoothing.
    - (b) **Accept the curvature-flow term as a model term,** only if vcell-core's answer to 1 (a) gives one.
@@ -217,20 +233,31 @@ stand.
 
 ## What to tell vcell-core (draft only — nothing posted)
 
-> vcell-fenics ran E4-ZS and E4-ZV on its current solver (ADR 024's midpoint predictor-corrector, second order in Δt;
-> the recorded approximation "vcell-fenics' staggering lags v by one step" is out of date). Both cases' large-scale
-> motion converges in Δt and h. ZS's rear inverts into a notch at t ≈ 0.44–0.45 at every Δt and h we tried, with a
-> tip one or two mesh nodes wide whose angle converges in Δt; our runs end at that tip (t ≈ 0.52–0.7). ZV's flattened
-> rear develops a node-to-node zigzag from t ≈ 1.65–1.8; we have traced that to our front discretization (its
-> wavelength follows the node spacing) and will fix it on our side. The front law has no curvature term, and ZS's
-> edge assumes the membrane tension is small (paper p. 5). Questions: (1) do the paper's figures show ZS's early rear
-> notch (the concavities it reports from p. 9), and does the paper's front resolve a corner there? (2) Were E4-ZS's
-> criteria met by a solver that carried the rear through it, and should E4's documents carry a tension or other edge
-> term? Separately, with a
-> small curvature-flow term ZV runs to t = 6 in a steady translation at speed 0.945, five times E4's 0.18 — we have not
-> looked into why.
+> vcell-fenics has run E4-ZS and E4-ZV on its current solver. Since vcell-fenics ADR 024 the motion and the species
+> are stepped by a midpoint predictor-corrector, measured second order in Δt for the cell's area; the recorded
+> approximation "vcell-fenics' staggering lags v by one step" is out of date.
+>
+> **E4-ZS:** at h = 0.1 the cell's area agrees to three digits between Δt = 0.005 and 0.0025. Its rear inverts into a
+> notch at t ≈ 0.44–0.45 at every Δt (0.0025–0.05) and h (0.075–0.15) we tried, with a tip one or two mesh nodes wide
+> whose angle converges in Δt at fixed h. Runs at the larger steps, and at h = 0.075 and 0.15, stop at that tip by
+> t ≈ 0.52–0.55.
+>
+> **E4-ZV:** at h = 0.1 its motion agrees to three digits across Δt = 0.02, 0.01 and 0.005. From t ≈ 1.8–2.2 its
+> flattened rear develops a node-to-node zigzag. It appears to be a mode our front discretization does not see; we are
+> investigating it.
+>
+> The front law has no curvature term, and ZS's edge "assumes that the membrane tension is small relative to the
+> contractile and viscous stresses" (paper p. 5).
+>
+> Questions:
+> 1. Do the paper's figures show ZS's early rear notch? We know of the concavities it reports from p. 9 only second
+>    hand.
+> 2. How does the paper's computation carry the rear through such a notch: at what level of discretization, and with
+>    what treatment of the front at a corner?
+> 3. Were E4-ZS's criteria met by a solver that carried the rear through the notch?
+> 4. Should E4's documents carry a membrane tension or another edge term?
 
-## Review (2026-12-10)
+## Review, first round (2026-12-10)
 
 An independent reviewer read the first version against its data and ADR 019. Each finding was checked here first.
 
@@ -248,6 +275,20 @@ An independent reviewer read the first version against its data and ADR 019. Eac
 | 10 | minor | Curvature flow's explicit limit is ds²/(2γ). | Corrected. |
 | 11 | minor | Copy the CLI results into the spike folder; "rear peak" is the cell-wide max. | Done (`results/cli/`; "peak m" defined). |
 | 12 | minor | `modes.py`'s shortest mode wraps for odd N. | Fixed; the effect on the values is noted with the table. |
+
+## Review, second round (2026-12-10)
+
+A second independent reviewer read the revised note (`aec60d9`). Each finding was checked here first.
+
+| # | Severity | Finding | Done |
+|---|---|---|---|
+| 1 | blocking | The draft to vcell-core carried ZV's speed, which Jim holds back; it overstated convergence, sourcing, the order and the fix. | Agreed. Speed removed; claims narrowed to what was measured; p. 9 marked second hand; "appears to be … investigating"; second order for the area only (ADR 024); 0.7 was a completed run's end; questions split, the "level of discretization" one added. |
+| 2 | major | The wide-normal test cannot exclude the normal: the centred normal is blind to a sawtooth (same-parity chord), and so is the wider stencil. | Agreed (verified: both chords join nodes of one parity). The parity argument stated; "the normal is not the source" withdrawn; the centred normal named the prime suspect (verdict, item 4). |
+| 3 | major | A neutral mode does not grow by itself; the driver is untested, and a continuum short-wave instability would also show a two-node wavelength. | Agreed. Verdict now: blind under the centred normal, driver unknown; the amplitude not growing with refinement argues against such an instability, *inferred*, not excluded. Driver tests added to "Open". |
+| 4 | minor | The no-slide run failed at the onset, not before; the extension carries `m`, which ZV's front reads. | Agreed; item 4 rewritten. |
+| 5 | major | A fixed turning-angle onset is not h-invariant; use an amplitude-based onset. | Agreed. `sawtooth.py` (the alternating part of the rear nodes' normal offsets): first above 0.002 at t = 2.4, 2.0, 2.1, 2.2 for h = 0.1, 0.075, 0.05, 0.035 (item 3). |
+| 6 | major | ZS: only the area agrees to three digits; ZS in `h` not shown; ZV's h = 0.035 centroid missing. | Agreed; item 1 and item 3 give the numbers. |
+| 7 | major | The step-limit verdict rests on one confounded pair. | Agreed; item 2 now "between 0.21 (passed) and 0.40–0.44 (failed), one pair, *inferred*"; "not the notch itself" dropped. |
 
 ## References
 

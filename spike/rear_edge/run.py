@@ -59,7 +59,13 @@ def shape(points: np.ndarray) -> dict[str, float]:
     zig = float(np.abs(tw[:-2] - 2 * tw[1:-1] + tw[2:]).max())
     signs = np.sign(np.where(np.abs(tw) < 1e-6, 0.0, tw))
     flips = int(np.sum(signs[1:] * signs[:-1] < 0))
+    cross2 = p[:, 0] * np.roll(p[:, 1], -1) - np.roll(p[:, 0], -1) * p[:, 1]
+    a6 = 3.0 * cross2.sum()
+    gx = float(((p[:, 0] + np.roll(p[:, 0], -1)) * cross2).sum() / a6)
+    gy = float(((p[:, 1] + np.roll(p[:, 1], -1)) * cross2).sum() / a6)
     return {
+        "gx": gx,
+        "gy": gy,
         "max_turn": float(np.abs(turn).max()),
         "worst_turn": float(turn[k]),
         "worst_x": float(p[k, 0]),
@@ -74,7 +80,9 @@ def shape(points: np.ndarray) -> dict[str, float]:
 CFL: list[float] = []  # each prepared move's largest |front displacement| / its node's shorter adjacent segment
 
 
-def install_tension(gamma: float, *, wide_normal: bool = False, slide: bool = True) -> None:
+def install_tension(
+    gamma: float, *, wide_normal: bool = False, slide: bool = True, entropy: bool = False, cap: float = 4.0
+) -> None:
     """SPIKE: replace `MovingPartition.prepare` with a copy (identical to main's when gamma = 0, wide_normal False,
     slide True) that can
     - add a curvature-flow term to the front's velocity, v += -gamma * kappa * n (kappa > 0 convex, n outward), with
@@ -82,7 +90,12 @@ def install_tension(gamma: float, *, wide_normal: bool = False, slide: bool = Tr
       friction, not a line tension in the force balance. Explicit step limit about ds^2 / (2 gamma);
     - replace the front's `geom.normal` (the area-weighted facet normal, which on a polygon is the perpendicular of
       p[i+1] - p[i-1]) by a wider-stencil one, the perpendicular of p[i+2] - p[i-2] (a diagnostic);
-    - skip the slide (the tangential redistribution of the front's nodes to their arc-length fractions).
+    - skip the slide (the tangential redistribution of the front's nodes to their arc-length fractions);
+    - `entropy`: the entropy-satisfying corner rule. At a node where the front's normal motion compresses the corner
+      (a concave corner moving outward, or a convex one moving inward: turn * F < 0), the node keeps both adjacent
+      edges at their normal speed F: its normal part becomes F (n1 + n2) / (1 + n1.n2) (along the bisector, speed
+      F / cos(theta/2), capped at `cap` F), the shock condition of Huygens' principle; elsewhere (expanding corners,
+      the rarefaction side) the vertex-normal motion is kept. For a smooth front n1 = n2 and it is the identity.
     It also records, for each prepared move, max |displacement| / (the node's shorter adjacent segment) in CFL."""
     from vcell_fenics.backend import moving_partition as mp
 
@@ -114,6 +127,25 @@ def install_tension(gamma: float, *, wide_normal: bool = False, slide: bool = Tr
         n_out = self.normal.x.array.reshape((-1, gdim))[loop]
         vel = self.membrane_velocity.x.array.reshape((-1, gdim))
         vel[loop] += -gamma * kappa[:, None] * n_out
+        if entropy:
+            ccw = 1.0 if np.sum(p[:, 0] * np.roll(p[:, 1], -1) - np.roll(p[:, 0], -1) * p[:, 1]) > 0 else -1.0
+            n_after = ccw * np.column_stack([e2[:, 1], -e2[:, 0]]) / np.linalg.norm(e2, axis=1)[:, None]
+            n_before = np.roll(n_after, 1, axis=0)
+            u = vel[loop]
+            f = (u * n_out).sum(axis=1)
+            tangential = u - f[:, None] * n_out
+            shock = turn * f < 0.0
+            bis = n_before + n_after
+            scale = 1.0 + (n_before * n_after).sum(axis=1)
+            factor = np.linalg.norm(bis, axis=1) / np.maximum(scale, 1e-12)
+            ok = shock & (factor <= cap)
+            capped = shock & (factor > cap)
+            new = u.copy()
+            new[ok] = tangential[ok] + f[ok, None] * bis[ok] / scale[ok, None]
+            if capped.any():
+                unit = bis[capped] / np.linalg.norm(bis[capped], axis=1)[:, None]
+                new[capped] = tangential[capped] + (cap * f[capped])[:, None] * unit
+            vel[loop] = new
         if midpoint_of is not None:
             self.membrane_velocity.x.array[:] = 2.0 * self.membrane_velocity.x.array - midpoint_of
         displacement = h * self.membrane_velocity.x.array.reshape((-1, gdim))
@@ -157,6 +189,9 @@ def main() -> None:
         elif args[i] == "--wide-normal":
             overrides["__wide_normal__"] = 1.0
             i += 1
+        elif args[i] == "--entropy":
+            overrides["__entropy__"] = 1.0
+            i += 1
         elif args[i] == "--no-slide":
             overrides["__no_slide__"] = 1.0
             i += 1
@@ -169,6 +204,7 @@ def main() -> None:
         overrides.get("__tension__", 0.0),
         wide_normal="__wide_normal__" in overrides,
         slide="__no_slide__" not in overrides,
+        entropy="__entropy__" in overrides,
     )
     records = [json.loads(line) for line in E4.read_text().splitlines() if line.strip()]
     record = next(r for r in records if r["case"] == case)
