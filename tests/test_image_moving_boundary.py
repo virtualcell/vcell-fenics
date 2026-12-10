@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -53,7 +54,10 @@ _SHAPES: dict[str, tuple[Region, str]] = {
         "encloses 1 hole (pocket of 'ec' inside 'cell')",
     ),
     "pieces": (lambda x, y: disk(3.0, 5.0, 1.5)(x, y) | disk(7.0, 5.0, 1.5)(x, y), "'cell' is in 2 pieces"),
+    # an island about 1 across (2 mesh sizes): kept by the realization, so the membrane is in two pieces
     "speck": (lambda x, y: disk(5.0, 5.0, 3.0)(x, y) | _in_box(x, y, 8.5, 9.5, 8.5, 9.5), "'cell' is in 2 pieces"),
+    # one voxel (0.26) across, under h = 0.5: the realization's resampling at ≈ h drops it, with a warning
+    "voxel": (lambda x, y: disk(5.0, 5.0, 3.0)(x, y) | _in_box(x, y, 8.95, 9.2, 8.95, 9.2), ""),
     "edge": (disk(5.0, 0.5, 3.0), "ends on the box (the image edge"),
 }
 
@@ -77,6 +81,15 @@ def test_a_misshapen_image_cell_is_refused_by_name(
     assert main(["--simtask", str(_image_task(tmp_path, shape)), "--out", str(tmp_path), *_SHORT]) == 2
     err = capsys.readouterr().err
     assert _SHAPES[shape][1] in err and "ADR 025 decision 2" in err
+
+
+def test_an_island_smaller_than_the_mesh_is_dropped_with_a_warning(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # ADR 025 (amended in implementation): the realization resamples the label field at ≈ h (backend/labels.py),
+    # so a raw island well under h vanishes, with a topology warning, and the run goes on with one closed cell
+    assert main(["--simtask", str(_image_task(tmp_path, "voxel")), "--out", str(tmp_path), *_SHORT]) == 0
+    assert "subvolume 'cell' has 1 connected piece(s) at h = 0.5 (2 in the image)" in capsys.readouterr().err
 
 
 def test_a_pocket_is_refused_on_the_moving_partition_too(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -196,12 +209,43 @@ def test_a_3d_image_front_is_refused_until_part_2(tmp_path: Path, capsys: pytest
 
 
 # -- the rasterized twin (decision 5) ------------------------------------------------------------------------------
+#
+# The disk is put off the image lattice (an irrational-ish centre and radius) in the analytic document and in its
+# image alike, so the raster's own pixel count is close to the disk's area (+0.3 % on the furrow, +0.02 % on the
+# partition at h/2): a disk centred on a lattice node with an integer-voxel radius is off by a lattice-count error
+# of several per cent, which the first version of this test measured instead of the realization.
 
 
-def _twin_errors(
+def _off_lattice(text: str, old: str, cx: float, cy: float, r2: float) -> str:
+    assert text.count(old) == 1, old
+    new = f"<AnalyticExpression>((((x - {cx}) ^ 2.0) + ((y - {cy}) ^ 2.0)) &lt; {r2})</AnalyticExpression>"
+    return text.replace(old, new)
+
+
+def _field_l2(reference: Bundle, other: Bundle, domain: str, species: str, *, membrane: bool) -> float:
+    """The relative L2 difference at the last output of ``other``'s field from ``reference``'s, at the reference's
+    nodes (linear interpolation in a volume, the nearest node on a membrane; nodes outside the other mesh skipped)."""
+
+    from scipy.interpolate import LinearNDInterpolator
+    from scipy.spatial import cKDTree
+
+    row = len(reference.times) - 1
+    xa, fa = reference.coords(domain, row)[:, :2], reference.field(domain, species, row)
+    xb, fb = other.coords(domain, row)[:, :2], other.field(domain, species, row)
+    if membrane:
+        diff = fb[cKDTree(xb).query(xa)[1]] - fa
+    else:
+        values = LinearNDInterpolator(xb, fb)(xa)
+        inside = np.isfinite(values)
+        diff, fa = values[inside] - fa[inside], fa[inside]
+    return float(np.sqrt(np.mean(diff**2)) / np.sqrt(np.mean(fa**2)))
+
+
+def _twin(
     tmp_path: Path,
     text: str,
-    labels: Labeller,
+    region: Callable[[float], Region],
+    values: tuple[int, int],
     classes: dict[str, int],
     *,
     h: float,
@@ -211,9 +255,11 @@ def _twin_errors(
     domain: str,
     totals: dict[str, str],
 ) -> dict[str, list[float]]:
-    """The image runs' differences from the analytic run at ``h``, at voxel sizes 2h, h and h/2 (in that order),
-    and, last, the analytic run's own change from h to h/2: the largest relative difference over the outputs of
-    the domain's area and of each species' total (``totals`` maps a species to its domain)."""
+    """Each image run's differences from the analytic run at ``h``, for voxel sizes 2h, h and h/2, then the
+    analytic run's own change from h to h/2, then an image at h shifted by half a voxel in x (the negative
+    control): the largest relative difference over the outputs in the area and in each species' total, the
+    largest centroid distance in voxels, and each species' relative L2 difference at the last output.
+    ``region(shift)`` is the cell's region with its centre moved by ``shift`` in x."""
 
     def run(tag: str, document: str, mesh_h: float) -> Bundle:
         where = tmp_path / tag
@@ -223,45 +269,75 @@ def _twin_errors(
         assert main(argv_run) == 0
         return Bundle.open(where / bundle)
 
+    def image(voxel: float, shift: float = 0.0) -> str:
+        return rasterize(text, labelled(region(shift), *values), round(box / voxel) + 1, classes)
+
     def measures(b: Bundle) -> dict[str, NDArray[np.float64]]:
         stats = b.stats(domain, next(s for s, d in totals.items() if d == domain))
-        out = {"area": stats[:, 1] / stats[:, 0]}
-        out |= {s: b.stats(d, s)[:, 1] for s, d in totals.items()}
-        return out
+        centroid = b.centroid(domain)
+        assert centroid is not None
+        out = {"area": stats[:, 1] / stats[:, 0], "centroid": np.asarray(centroid, dtype=np.float64)}
+        return out | {s: b.stats(d, s)[:, 1] for s, d in totals.items()}
 
-    reference = measures(run("analytic", text, h))
-    runs = [
-        run(f"image_{k}", rasterize(text, labels, round(box / voxel) + 1, classes), h)
-        for k, voxel in enumerate((2 * h, h, h / 2))
-    ]
-    runs.append(run("analytic_fine", text, h / 2))
-    errors: dict[str, list[float]] = {key: [] for key in reference}
-    for b in runs:
+    reference = run("analytic", text, h)
+    ref = measures(reference)
+    cases = [(run(f"image_{k}", image(v), h), v) for k, v in enumerate((2 * h, h, h / 2))]
+    cases.append((run("analytic_fine", text, h / 2), h / 2))
+    cases.append((run("shifted", image(h, 0.5 * h), h), h))
+    errors: dict[str, list[float]] = {}
+    for b, voxel in cases:
         m = measures(b)
-        for key, ref in reference.items():
-            errors[key].append(float(np.max(np.abs(m[key] - ref)) / np.max(np.abs(ref))))
+        distance = float(np.max(np.linalg.norm(m["centroid"] - ref["centroid"], axis=1)))
+        errors.setdefault("centroid/voxel", []).append(distance / voxel)
+        for key in ("area", *totals):
+            errors.setdefault(key, []).append(float(np.max(np.abs(m[key] - ref[key])) / np.max(np.abs(ref[key]))))
+        for s, d in totals.items():
+            errors.setdefault(f"L2 {s}", []).append(_field_l2(reference, b, d, s, membrane=d != domain))
     return errors
 
 
 def _assert_the_image_converges(errors: dict[str, list[float]]) -> None:
-    # ADR 025 decision 5: the differences do not grow as the voxels shrink. Measured (2026-12-10): the first halving
-    # (2h → h) cuts every difference by 2.9–4.5×; below h the realization's label field, resampled and smoothed at
-    # ≈ h (ADR 012), limits the shape, so the second halving gains 1.2–1.8× and the differences level off, as the
-    # ADR expected. The ADR's bound does not hold, and is recorded, not asserted: at h/2 the area still differs by
-    # 0.9 % (furrow, radius/h ≈ 9) to 5.4 % (the partition's disk, radius/h = 6), against the analytic run's own
-    # h → h/2 change of 0.06 % and 0.03 % — the smoothing's bias on the realized shape, not the moving path's.
+    """ADR 025 decision 5, as measured (2026-12-10). Asserted:
+    - the cell is where the analytic one is: the centroid within a fifth of a voxel at every voxel size, which the
+      half-voxel-shifted image (0.4–0.6 voxel) fails, so the check discriminates;
+    - the area and the totals fall by at least 1.4× from 2h to h and do not grow from h to h/2;
+    - the fields' L2 differences do not grow as the voxels shrink.
+    Recorded, not asserted: the ADR's bound (within the analytic run's own h → h/2 change at h/2) is not met. At h/2
+    the area differs by 0.42 % (furrow) and 1.4 % (partition), against the analytic run's own 0.10 % and 0.02 %, while
+    the raster's own pixel area is within 0.3 % and 0.02 %: the label field's smoothing at ≈ h (ADR 012) biases the
+    realized shape."""
+
     print({key: [f"{e:.3g}" for e in values] for key, values in errors.items()})
-    for key, (e2h, eh, eh2, _own) in errors.items():
-        assert eh < e2h / 1.4 and eh2 <= 1.05 * eh, (key, e2h, eh, eh2)
+    centroid = errors.pop("centroid/voxel")
+    assert max(centroid[:3]) < 0.2, centroid
+    assert centroid[4] > 0.2, centroid  # the negative control: a half-voxel shift is caught
+    for key, (e2h, eh, eh2, _own, _shifted) in errors.items():
+        if key.startswith("L2"):
+            assert eh <= 1.1 * e2h and eh2 <= 1.1 * eh, (key, e2h, eh, eh2)
+        else:
+            assert eh < e2h / 1.4 and eh2 <= 1.05 * eh, (key, e2h, eh, eh2)
 
 
 @pytest.mark.integration
 def test_the_rasterized_furrow_converges_to_its_analytic_twin(tmp_path: Path) -> None:
-    # the single-domain path: the FRAP furrow's disk (x² + y² < 30, a 20 × 20 box) and its image
-    errors = _twin_errors(
-        tmp_path,
+    # the single-domain path: the FRAP furrow's disk moved off the lattice, (x − 0.173)² + (y + 0.091)² < 30 in a
+    # 20 × 20 box, and its image
+    text = _off_lattice(
         (_FIXTURES / "furrow_SimID_1486629996_0__0.simtask.xml").read_text(),
-        lambda x, y: np.where(x * x + y * y < 30.0, 1, 2),
+        "<AnalyticExpression>(((x * x) + (y * y)) &lt; 30.0)</AnalyticExpression>",
+        0.173,
+        -0.091,
+        30.0,
+    )
+
+    def region(shift: float) -> Region:
+        return lambda x, y: (x - 0.173 - shift) ** 2 + (y + 0.091) ** 2 < 30.0
+
+    errors = _twin(
+        tmp_path,
+        text,
+        region,
+        (1, 2),
         {"Cyt": 1, "EC": 2},
         h=0.6,
         box=20.0,
@@ -275,11 +351,25 @@ def test_the_rasterized_furrow_converges_to_its_analytic_twin(tmp_path: Path) ->
 
 @pytest.mark.integration
 def test_the_rasterized_partition_converges_to_its_analytic_twin(tmp_path: Path) -> None:
-    # the moving partition, species inside and on the membrane: the translating disk with its membrane species
-    errors = _twin_errors(
-        tmp_path,
+    # the moving partition, species inside and on the membrane: the translating disk with its membrane species,
+    # moved off the lattice to (5.137, 4.913), radius 2.9617
+    r2 = 2.9617**2
+    text = _off_lattice(
         _membrane_species(tmp_path).read_text(),
-        _labels("closed"),
+        "<AnalyticExpression>((((x - 5.0) ^ 2.0) + ((y - 5.0) ^ 2.0)) &lt; (3.0 ^ 2.0))</AnalyticExpression>",
+        5.137,
+        4.913,
+        r2,
+    )
+
+    def region(shift: float) -> Region:
+        return lambda x, y: (x - 5.137 - shift) ** 2 + (y - 4.913) ** 2 < r2
+
+    errors = _twin(
+        tmp_path,
+        text,
+        region,
+        (2, 1),
         {"ec": 1, "cell": 2},
         h=0.5,
         box=10.0,

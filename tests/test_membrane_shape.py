@@ -136,3 +136,30 @@ def test_the_check_reads_a_realized_membrane_mesh() -> None:
     open_curve, *_ = dmesh.create_submesh(square, 1, three_sides)
     with pytest.raises(MembraneShapeError, match="ends on the box"):
         check_moving_membrane(open_curve, "pm", "cell", "ec")
+    # with the box given, an end on it is still named so; inside the box it is a junction with a third subvolume
+    with pytest.raises(MembraneShapeError, match="ends on the box"):
+        check_moving_membrane(open_curve, "pm", "cell", "ec", box=((0.0, 0.0), (1.0, 1.0)))
+    with pytest.raises(MembraneShapeError, match="where 'cell' meets another subvolume"):
+        check_moving_membrane(open_curve, "pm", "cell", "ec", box=((-1.0, -1.0), (2.0, 2.0)))
+
+
+def test_a_surface_pinched_at_one_vertex_touches_itself() -> None:
+    # A sphere with two of its distant vertices made one: every edge is still on two triangles and the surface one
+    # edge-connected piece, but the merged vertex's triangles form two fans: two parts meet at a single point.
+    points, cells = _sphere((0.0, 0.0, 0.0), 1.0)
+    a, b = int(np.argmax(points[:, 2])), int(np.argmin(points[:, 2]))  # the north and south poles' nearest
+    pinched = cells.copy()
+    pinched[pinched == b] = a
+    shape = classify(points, pinched)
+    assert (shape.open_ridges, shape.branching_ridges, shape.components) == (0, 0, 1)
+    assert shape.pinched_vertices == 1 and not shape.closed
+    from vcell_fenics.backend.membrane_shape import _reason
+
+    message = _reason(shape, "pm", "cell", "ec")
+    assert message is not None and "touches itself" in message
+    # two closed surfaces sharing one vertex only: the same, rather than two pieces
+    tet = np.array([(0, 1, 2), (0, 1, 3), (0, 2, 3), (1, 2, 3)], dtype=np.int64)
+    corners = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [-1, 0, 0], [0, -1, 0], [0, 0, -1]], dtype=float)
+    other = np.where(tet == 0, 0, tet + 3)
+    assert classify(corners, np.vstack([tet, other])).pinched_vertices == 1
+    assert classify(*_sphere((0.0, 0.0, 0.0), 1.0)).pinched_vertices == 0

@@ -404,6 +404,15 @@ def _prepare_cell_force_balance(model: ModelInput, options: RunOptions, status: 
 
     moving_membrane = moving_membrane_of(model.math)
     if moving_membrane is not None:  # one cell moving, with or without species (ADR 023; ADR 024)
+        # ADR 025 lifts the image refusal for prescribed fronts only; a moving cell's scope (ADRs 023, 024) is
+        # analytic geometries, and its own refusals (`moving_cell_scope`) stand
+        images = [sv.name for sv in model.geometry.subvolumes if sv.type == "image"]
+        if images:
+            raise RunError(
+                f"a cell force balance's moving cell on an image-based geometry (subvolumes {', '.join(images)}) is "
+                "not in scope: one cell moving (vcell-fenics ADRs 023, 024) runs on an analytic geometry; ADR 025's "
+                "image moving boundaries are prescribed fronts"
+            )
         return _prepare_moving_cell(model, options, status, eq.variable, moving_membrane, moving_cell_scope)
     if options.time_integration != "method_of_lines":
         log(
@@ -764,28 +773,34 @@ def _run_moving(
 
 
 def _refuse_a_3d_image_front(model: ModelInput) -> None:
-    """A prescribed front on a 3D image geometry waits for ADR 025's part 2 (the 3D single-domain path with a
-    rank-0 remesh and a locally conservative transfer, decisions 3, 3.1 and 3.2): refused here, before anything
-    is realized or written, whichever loader the model came through."""
+    """A prescribed motion (a moving membrane, or a moving volume) on a 3D image geometry waits for ADR 025's part
+    2 (the 3D single-domain path with a rank-0 remesh and a locally conservative transfer, decisions 3, 3.1 and
+    3.2): refused here, before anything is realized or written, whichever loader the model came through."""
 
     images = [sv.name for sv in model.geometry.subvolumes if sv.type == "image"]
     if model.geometry.dim == 3 and images:
         raise RunError(
-            f"a moving boundary on a 3D image-based geometry (subvolumes {', '.join(images)}) is not run yet: "
-            "vcell-fenics ADR 025 lifts it on the single-domain path in its part 2 (a 2D image runs)"
+            f"a prescribed motion (a moving membrane or a moving volume) on a 3D image-based geometry (subvolumes "
+            f"{', '.join(images)}) is not run yet: vcell-fenics ADR 025 lifts it on the single-domain path in its "
+            "part 2 (a 2D image runs)"
         )
 
 
 def _check_moving_membrane_shape(model: ModelInput, mesh: Any, membrane: str) -> None:
     """Refuse, by name, a moving membrane that is not one closed curve (2D) or surface (3D), on the realized mesh
-    and for every geometry kind and loader (ADR 025 decision 2; `backend.membrane_shape`)."""
+    and for every geometry kind and loader (ADR 025 decision 2; `backend.membrane_shape`). The prescribed-front
+    paths only: a cell force balance's moving cell (ADRs 023, 024) keeps `moving_cell_scope`'s refusals and is
+    outside ADR 025."""
 
     from vcell_fenics.backend.membrane_shape import MembraneShapeError, check_moving_membrane
 
     surface = next((s for s in model.geometry.surfaces if s.name == membrane), None)
     inside, outside = (surface.inside, surface.outside) if surface is not None else ("the cell", "the outside")
+    geometry = model.geometry
+    lower = tuple(float(o) for o in geometry.origin)
+    upper = tuple(float(o) + float(e) for o, e in zip(geometry.origin, geometry.extent, strict=False))
     try:
-        check_moving_membrane(mesh, membrane, inside, outside)
+        check_moving_membrane(mesh, membrane, inside, outside, box=(lower, upper))
     except MembraneShapeError as error:
         raise RunError(str(error)) from error
 

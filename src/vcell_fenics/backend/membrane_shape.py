@@ -48,8 +48,10 @@ class MembraneShapeError(ValueError):
 class MembraneShape:
     """What a membrane mesh is, topologically.
 
-    ``open_ridges`` are ridges on one simplex (the membrane ends there, on the box); ``branching_ridges`` on more
-    than two (it touches itself). ``components`` counts the connected pieces. When the membrane is a union of
+    ``open_ridges`` are ridges on one simplex (the membrane ends there: on the box, or where the region meets a
+    third subvolume); ``branching_ridges`` on more than two, and ``pinched_vertices`` (3D) vertices whose triangles
+    do not form one fan, where two parts of the surface meet at a single point (it touches itself either way).
+    ``components`` counts the connected pieces. When the membrane is a union of
     closed manifolds, ``enclosed`` is each component's enclosed area (2D) or volume (3D), and ``inside[i]`` the
     component that ``i`` lies inside, if any (the innermost such)."""
 
@@ -59,11 +61,15 @@ class MembraneShape:
     branching_ridges: int
     enclosed: tuple[float, ...] = ()
     inside: tuple[int | None, ...] = ()
-    ridge_points: FloatArray = field(default_factory=lambda: np.zeros((0, 0)))  # an open or branching ridge's point
+    pinched_vertices: int = 0
+    # a point of each open ridge (or, if none, of each branching ridge or pinched vertex): where to look
+    ridge_points: FloatArray = field(default_factory=lambda: np.zeros((0, 0)))
 
     @property
     def closed(self) -> bool:
-        return self.components == 1 and self.open_ridges == 0 and self.branching_ridges == 0
+        return (
+            self.components == 1 and self.open_ridges == 0 and self.branching_ridges == 0 and self.pinched_vertices == 0
+        )
 
     @property
     def holes(self) -> int:
@@ -157,6 +163,35 @@ def _winding(points: FloatArray, cells: IntArray, x: FloatArray) -> float:
     return float((2.0 * np.arctan2(numerator, denominator)).sum() / (4.0 * np.pi))
 
 
+def _pinched_vertices(
+    cells: IntArray, ridge: IntArray, owner: IntArray, count: IntArray, ridge_vertices: IntArray
+) -> list[int]:
+    """The vertices of a triangulated surface whose triangles do not form one fan (3D): around a manifold vertex
+    the triangles that share it are joined, edge by edge, into a single cycle; at a vertex where two parts of the
+    surface meet only there they form two or more. Each (triangle, its vertex) pair is a node, and two triangles
+    sharing an edge join their nodes at each of its two ends."""
+
+    n, k = cells.shape
+    shared = np.flatnonzero(count[ridge] == 2)
+    order = shared[np.argsort(ridge[shared], kind="stable")]
+    first, second = order[0::2], order[1::2]
+    c1, c2 = owner[first], owner[second]
+    ends = ridge_vertices[ridge[first]]  # (m, 2): the shared edge's two vertices
+    a: list[NDArray[np.int64]] = []
+    b: list[NDArray[np.int64]] = []
+    for e in range(ends.shape[1]):
+        v = ends[:, e]
+        a.append(c1 * k + np.argmax(cells[c1] == v[:, None], axis=1))
+        b.append(c2 * k + np.argmax(cells[c2] == v[:, None], axis=1))
+    rows, cols = np.concatenate(a), np.concatenate(b)
+    graph = coo_matrix((np.ones(rows.size), (rows, cols)), shape=(n * k, n * k)).tocsr()
+    _, fan = connected_components(graph, directed=False)
+    vertex = cells.reshape(-1)
+    fans_per_vertex = np.unique(np.column_stack([vertex, fan]), axis=0)[:, 0]
+    many = np.bincount(fans_per_vertex) > 1
+    return [int(v) for v in np.flatnonzero(many)]
+
+
 def classify(points: FloatArray, cells: IntArray) -> MembraneShape:
     """What the membrane with vertices ``points`` (``(m, d)``) and simplices ``cells`` (``(n, d)``) is."""
 
@@ -179,17 +214,23 @@ def classify(points: FloatArray, cells: IntArray) -> MembraneShape:
     _, component = np.unique(cell_labels, return_inverse=True)
     n_components = int(component.max()) + 1
 
-    def a_point(ridge_ids: IntArray) -> FloatArray:
-        return points[ridge_vertices[ridge_ids[:1], 0]] if ridge_ids.size else np.zeros((0, d))
+    def at(ridge_ids: IntArray) -> FloatArray:
+        return points[ridge_vertices[ridge_ids, 0]] if ridge_ids.size else np.zeros((0, d))
 
+    pinched = _pinched_vertices(cells, ridge, owner, count, ridge_vertices) if d == 3 and not branch_r.size else []
     shape = MembraneShape(
         dim=d,
         components=n_components,
         open_ridges=int(open_r.size),
         branching_ridges=int(branch_r.size),
-        ridge_points=a_point(open_r if open_r.size else branch_r),
+        pinched_vertices=len(pinched),
+        ridge_points=at(open_r)
+        if open_r.size
+        else at(branch_r)
+        if branch_r.size
+        else points[np.asarray(pinched, dtype=np.int64)].reshape(-1, d),
     )
-    if open_r.size or branch_r.size:
+    if open_r.size or branch_r.size or pinched:
         return shape
     oriented = _orient(cells, ridge, owner, sign, n_ridges)
     if oriented is None:
@@ -240,22 +281,45 @@ def gather_membrane(mesh: Any, comm: MPI.Comm) -> tuple[FloatArray, IntArray] | 
     return xs[first], compact.astype(np.int64)
 
 
-def check_moving_membrane(mesh: Any, name: str, inside: str, outside: str, comm: MPI.Comm | None = None) -> None:
+def check_moving_membrane(
+    mesh: Any,
+    name: str,
+    inside: str,
+    outside: str,
+    comm: MPI.Comm | None = None,
+    *,
+    box: tuple[tuple[float, ...], tuple[float, ...]] | None = None,
+) -> None:
     """Refuse, by name, a moving membrane that is not one closed curve (2D) or surface (3D) (the module
-    docstring). Collective: every rank calls it, rank 0 decides, every rank raises alike."""
+    docstring). ``box`` (its lower and upper corners) tells an end on the box from one at a third subvolume.
+    Collective: every rank calls it, rank 0 decides, every rank raises alike."""
 
     comm = mesh.comm if comm is None else comm
     data = gather_membrane(mesh, comm)
     reason: str | None = None
     if comm.rank == 0:
         assert data is not None
-        reason = _reason(classify(*data), name, inside, outside)
+        reason = _reason(classify(*data), name, inside, outside, box=box)
     reason = comm.bcast(reason, root=0)
     if reason is not None:
         raise MembraneShapeError(reason)
 
 
-def _reason(shape: MembraneShape, name: str, inside: str, outside: str) -> str | None:
+def _on_box(points: FloatArray, box: tuple[tuple[float, ...], tuple[float, ...]]) -> bool:
+    lower, upper = (np.asarray(corner[: points.shape[1]], dtype=np.float64) for corner in box)
+    tolerance = 1e-6 * float(np.max(upper - lower))
+    near = (np.abs(points - lower) < tolerance) | (np.abs(points - upper) < tolerance)
+    return bool(np.any(near))
+
+
+def _reason(
+    shape: MembraneShape,
+    name: str,
+    inside: str,
+    outside: str,
+    *,
+    box: tuple[tuple[float, ...], tuple[float, ...]] | None = None,
+) -> str | None:
     what = "curve" if shape.dim == 2 else "surface"
     measure = "area" if shape.dim == 2 else "volume"
     rule = f"a moving membrane must be one closed {what} bounding one region (vcell-fenics ADR 025 decision 2)"
@@ -263,11 +327,16 @@ def _reason(shape: MembraneShape, name: str, inside: str, outside: str) -> str |
         return f"the moving membrane {name!r} has no realized facets; {rule}"
     where = " near (" + ", ".join(f"{v:.4g}" for v in shape.ridge_points[0]) + ")" if shape.ridge_points.size else ""
     if shape.open_ridges:
+        if box is None or _on_box(shape.ridge_points, box):
+            return (
+                f"the moving membrane {name!r} ends on the box (the image edge, for an image geometry){where}: "
+                f"{inside!r} reaches the domain's boundary; {rule}"
+            )
         return (
-            f"the moving membrane {name!r} ends on the box (the image edge, for an image geometry){where}: "
-            f"{inside!r} reaches the domain's boundary; {rule}"
+            f"the moving membrane {name!r} ends{where} where {inside!r} meets another subvolume (a junction of "
+            f"three regions), not only {outside!r}; {rule}"
         )
-    if shape.branching_ridges:
+    if shape.branching_ridges or shape.pinched_vertices:
         return (
             f"the moving membrane {name!r} touches itself{where}: two parts of {inside!r} meet at a "
             f"{'point' if shape.dim == 2 else 'point or an edge'}; {rule}"
