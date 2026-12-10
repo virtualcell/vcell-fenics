@@ -412,7 +412,8 @@ def _slid_to_fractions(points: np.ndarray, fractions: np.ndarray) -> np.ndarray:
 
 def _front_edges(mesh: Mesh) -> tuple[np.ndarray, int]:
     """A moving mesh's front as edges on its geometry nodes, and its rank's own node count: a bulk's boundary
-    facets' edges, or a membrane's cells' edges."""
+    facets' edges, or a membrane's cells' edges. Under MPI a rank holds only its own boundary facets; the step
+    ratio sends each node's spacing to its owner (`front_step.step_ratio` with the geometry's index map)."""
 
     tdim = mesh.topology.dim
     if tdim == mesh.geometry.dim:
@@ -519,7 +520,9 @@ class _MeshMotion:
         volumes_before = self._cell_volumes()
         increment = self._displacement.x.array.reshape((-1, self._gdim))[self._geom_from_dof]
         before = self._mesh.geometry.x[:, : self._gdim]
-        ratio, node = front_step.step_ratio(before, increment, self._front_edges, self._front_owned)
+        ratio, node = front_step.step_ratio(
+            before, increment, self._front_edges, self._front_owned, index_map=self._mesh.geometry.index_map()
+        )
         front_step.record(self._mesh.comm, t, ratio, before[node].copy() if node >= 0 else None)
         self._mesh.geometry.x[:, : self._gdim] += increment
         if self._orientation is not None:

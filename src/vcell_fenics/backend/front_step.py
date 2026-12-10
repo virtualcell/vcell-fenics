@@ -6,19 +6,26 @@ move by a sizeable fraction of their spacing in one move can fold or tangle near
 spike measured E4-ZS's tangles at ``r ≈ 0.39–0.44`` and a completed run at ``r ≈ 0.20`` (vcell-fenics,
 ``spike/rear_edge`` NOTE item 2). The ratio is reported, not acted on: the step stays the user's.
 
-Every route that moves a front records each move here (`record`): the single-domain moving mesh
-(`discrete._MeshMotion`, per step or stride) and the moving partition (`moving_partition.MovingPartition`, per
-half-move, the prescribed front with species and the moving cell alike). The run's driver (`runner.run_model`)
+**A move** is what each route makes at once, so the ratio is per move: a **half-move** on the moving partition
+(`moving_partition.MovingPartition.prepare`: prescribed fronts with species, and the moving cell of a cell force
+balance), a **whole step** (backward Euler) or **stride** (method of lines) on the single-domain moving mesh
+(`discrete._MeshMotion.advance`). The spike's figures were per half-move, so the advisory threshold (0.3) is
+calibrated for the partition's routes; on the single-domain route the same front at the same Δt reports about
+twice the ratio, since its move is a whole step.
+
+Every route records each move here (`record`). The run's driver (`runner.run_model`)
 resets the record at the start of a run (`reset`), logs the largest ratio of each output interval
 (`take_interval`) and puts the run's largest in its summary (`run_maximum`). The record is process-wide: one
 run at a time, as the runner makes them.
 
-Each `record` is collective under MPI: the largest ratio is reduced over the ranks, with the time and position
-of the global maximum, so every rank holds the same record."""
+Under MPI a node's spacing is its shortest front edge over every rank (`step_ratio` with the nodes' index map:
+each rank's local minimum is sent to the node's owner), and each `record` is collective: the largest ratio is
+reduced over the ranks, with the time and position of the global maximum, so every rank holds the same record."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 from mpi4py import MPI
@@ -40,9 +47,13 @@ class FrontStep:
 
 
 def edges_of(simplices: NDArray[np.integer]) -> NDArray[np.int64]:
-    """The edges (node pairs) of a front given as simplices: segments (2D) or triangles (3D)."""
+    """The edges (node pairs) of a front given as simplices with P1 geometry: segments (2D) or triangles (3D)."""
 
     cells = np.asarray(simplices, dtype=np.int64)
+    if cells.ndim != 2 or cells.shape[1] not in (2, 3, 4):
+        raise ValueError(
+            f"front_step.edges_of: a front's simplices have 2, 3 or 4 nodes (P1 geometry), not {cells.shape[1:]}"
+        )
     if cells.shape[1] == 2:
         return cells
     pairs = [(0, 1), (1, 2), (2, 0)] if cells.shape[1] == 3 else [(a, b) for a in range(4) for b in range(a + 1, 4)]
@@ -54,26 +65,49 @@ def step_ratio(
     displacement: NDArray[np.floating],
     edges: NDArray[np.integer],
     owned: int | None = None,
+    index_map: Any = None,
 ) -> tuple[float, int]:
     """The largest ``|d_i| / ds_i`` over the front's nodes and the node it occurs at (-1 if the front is empty
-    here). ``points`` and ``displacement`` are per node (rows), ``edges`` the front's node pairs; only nodes below
-    ``owned`` count (a rank's own nodes under MPI), while every local edge contributes to the spacing."""
+    here). ``points`` and ``displacement`` are per node (rows), ``edges`` the front's node pairs; every local edge
+    contributes to the spacing, and only nodes below ``owned`` count (a rank's own nodes under MPI).
 
-    if len(edges) == 0:
-        return 0.0, -1
-    lengths = np.linalg.norm(points[edges[:, 0]] - points[edges[:, 1]], axis=1)
+    ``index_map`` (the nodes' DOLFINx index map, owned nodes first) makes the spacing global: an edge a rank does
+    not hold still sets its nodes' spacing on their owner. Collective when given."""
+
+    lengths = np.linalg.norm(points[edges[:, 0]] - points[edges[:, 1]], axis=1) if len(edges) else np.zeros(0)
     spacing = np.full(len(points), np.inf)
     np.minimum.at(spacing, edges[:, 0], lengths)
     np.minimum.at(spacing, edges[:, 1], lengths)
-    nodes = np.unique(edges)
-    if owned is not None:
-        nodes = nodes[nodes < owned]
-    nodes = nodes[np.isfinite(spacing[nodes]) & (spacing[nodes] > 0.0)]
+    if index_map is not None:
+        _reduce_to_owners(spacing, index_map)
+    count = len(points) if owned is None else min(owned, len(points))
+    nodes = np.flatnonzero(np.isfinite(spacing[:count]) & (spacing[:count] > 0.0))
     if nodes.size == 0:
         return 0.0, -1
     ratios = np.linalg.norm(displacement[nodes], axis=1) / spacing[nodes]
     k = int(np.argmax(ratios))
     return float(ratios[k]), int(nodes[k])
+
+
+def _reduce_to_owners(values: NDArray[np.floating], index_map: Any) -> None:
+    """Each ghost node's value sent to its owner, which keeps the minimum (in place on the owned entries)."""
+
+    comm = index_map.comm
+    if comm.size == 1:
+        return
+    size_local = int(index_map.size_local)
+    ghosts, owners = np.asarray(index_map.ghosts), np.asarray(index_map.owners)
+    ghost_values = values[size_local : size_local + len(ghosts)]
+    outgoing: list[list[tuple[int, float]]] = [[] for _ in range(comm.size)]
+    for g, owner, value in zip(ghosts.tolist(), owners.tolist(), ghost_values.tolist(), strict=True):
+        if np.isfinite(value):
+            outgoing[owner].append((g, value))
+    start = int(index_map.local_range[0])
+    for received in comm.alltoall(outgoing):
+        for g, value in received:
+            local = g - start
+            if value < values[local]:
+                values[local] = value
 
 
 _run: FrontStep | None = None

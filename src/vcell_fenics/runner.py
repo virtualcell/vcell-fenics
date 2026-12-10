@@ -294,12 +294,22 @@ def run_model(
             if options.time_integration == "method_of_lines":
                 run_info |= _tolerances(options, scales)
     except BaseException as error:
+        message = f"{type(error).__name__}: {error}"
         step = front_step.run_maximum()
-        if step is not None:
+        if step is not None:  # a run that moved its front: the ratio its failure came at, in the log and summary
             log(f"the run's largest {front_step.describe(step)}")
             if step.ratio > front_step.ADVISORY and not advised[0]:
                 log(f"warning: {front_step.ADVICE}")
-        writer.finalize("failed", f"{type(error).__name__}: {error}")
+            failed = {
+                "source": model.provenance,
+                "bundle": str(bundle),
+                "status": "failed",
+                "error": message,
+                "run": run_info | front_step.summary(step),
+                "outputs": recorder.records,
+            }
+            writer.write_provenance("summary.json", json.dumps(failed, indent=2) + "\n")
+        writer.finalize("failed", message)
         raise
     largest_front_step = front_step.run_maximum()
     if largest_front_step is not None:

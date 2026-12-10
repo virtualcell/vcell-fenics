@@ -523,6 +523,9 @@ def integrate_discrete_problem_moving(
     total_steps = 0
     scales = tolerance_scales if tolerance_scales is not None else SpeciesScales()  # kept across the strides
     for i in range(motion_steps):
+        # the move ends at the stride's end: a time-dependent velocity reads it there, as `ale`'s strides do, and
+        # the front's step ratio records it
+        problem.set_time((i + 1) * h)
         problem.advance_mesh()  # move the mesh by h·v, carrying the field (material frame)
         total_steps += integrate_discrete_problem_stride(
             problem,

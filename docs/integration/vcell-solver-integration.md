@@ -432,14 +432,16 @@ Newest first. One entry per landed step or notable finding.
 
 - **2026-12-10** — **A moving front's step ratio, logged and summarized (rear-edge remedy 2, accepted by Jim).**
   - **Built** (`backend/front_step.py`): each mesh move records `r = max |d_i| / ds_i` over the front's nodes, the
-    node's displacement over its shortest front edge, on the mesh before the move: per step or stride on the
-    single-domain route (`discrete._MeshMotion`), per half-move on the moving partition (prescribed fronts with
-    species and the moving cell, `MovingPartition.prepare`). Reduced over MPI ranks with the time and position of
-    the maximum. The runner logs the largest `r` of each output interval, puts the run's largest in the summary's
+    node's displacement over its shortest front edge, on the mesh before the move. **Per move:** a half-move on the
+    moving partition (prescribed fronts with species and the moving cell, `MovingPartition.prepare`), a whole step
+    (backward Euler) or stride (method of lines) on the single-domain route (`discrete._MeshMotion`), where the same
+    front at the same Δt therefore reports about twice the ratio. Under MPI a node's spacing is its shortest front
+    edge over every rank, and the maximum is reduced with its time and position. A failed run that moved its front
+    writes a `summary.json` (status, error, the ratio). The runner logs the largest `r` of each output interval, puts the run's largest in the summary's
     `run` (`front_step_ratio_max`, `_t`, `_position`), and above 0.3 adds `front_step_ratio_note` and warns once
     ("a smaller Δt is advised"); on a failed run it logs the largest before the error. Δt stays the user's.
   - **Why 0.3:** the rear-edge spike (`spike/rear-edge`, NOTE item 2) measured E4-ZS's tangles at `r ≈ 0.39–0.44`
-    and a completed run at `r ≈ 0.20`.
+    and a completed run at `r ≈ 0.20`, per half-move: the threshold is calibrated for the partition's routes.
   - **Found:** the moving-boundary SimulationTask `SimID_274641196` (a rigid translation at unit speed) runs at
     `r ≈ 1.04` at its own `dt = 0.1`: its front moves about one node spacing per step. Harmless for a rigid
     translation; the advice is for fronts that fold.

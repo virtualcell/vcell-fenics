@@ -402,7 +402,8 @@ class MovingPartition:
             displacement[self._loop] = _slid_to_fractions(moved, self._fractions) - here[self._loop]
         self._membrane_displacement.x.array[:] = displacement.ravel()
         self.membrane_mesh_velocity.x.array[:] = displacement.ravel() / h
-        ratio, node = step_ratio(here, displacement, self._front_edges, self._front_owned)
+        nodes = self.membrane_velocity.function_space.dofmap.index_map
+        ratio, node = step_ratio(here, displacement, self._front_edges, self._front_owned, index_map=nodes)
         front_step.record(self._geometry.parent_mesh.comm, t_end, ratio, here[node] if node >= 0 else None)
 
         front = self._front_value.x.array.reshape((-1, gdim))
