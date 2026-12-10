@@ -461,9 +461,16 @@ Newest first. One entry per landed step or notable finding.
       - The partition matched ghost front nodes to membrane nodes on the same rank, so one rank raised and the
         other hung in a collective. Now only owned nodes are matched, and the ghosts are filled from their
         owners.
+      - The partition's traces and normal had the same rank-local matching, and its normal left out the
+        membrane facets a rank holds as ghosts. A node copy (`moving_partition._NodeCopy`) now fills each
+        node from whichever rank holds its twin, sums onto the owners and sends forward. A node no rank can
+        fill is raised on every rank.
       - `tests/test_moving_mpi.py`: both paths, analytic and image, on two ranks against one, with every total
-        kept to 1e-12. In parallel the partition still neither slides, checks contact nor remeshes (ADR 016
-        decision 8).
+        kept to 1e-12 and the fields compared node by node. The partition case adds fronts driven by the
+        normal and by a species' trace, and checks that the membrane is split across both ranks. In parallel
+        the partition still neither slides, checks contact nor remeshes (ADR 016 decision 8).
+      - Not fixed (not routed): `coupled.py` 451–457 and `interface_coupled.py` 299–307 read an unscattered
+        `assemble_vector` with the same ghost entries; the runner no longer routes to either.
   - **Measured** (`tests/test_image_moving_boundary.py`; the image is VCell's vertex-centred lattice):
     - **Fast tests:** a translating image cell moves exactly as the analytic one (to 1e-12) and keeps every total.
       Membrane species ride an image partition, with C + B kept to 1e-12.

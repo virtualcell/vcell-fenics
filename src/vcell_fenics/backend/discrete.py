@@ -259,6 +259,18 @@ def signed_cell_volumes(mesh: Mesh) -> np.ndarray:
     return volumes
 
 
+def finite_extremes(values: np.ndarray, comm: MPI.Comm) -> tuple[float, float]:
+    """The smallest and largest of `values` over every rank, so all ranks raise alike (or none does) and no
+    collective call is left waiting. A non-finite value counts as the smallest (an invalid cell); a rank with no
+    values contributes nothing."""
+
+    local_min = float(values.min()) if values.size else math.inf
+    local_max = float(values.max()) if values.size else -math.inf
+    if values.size and not np.all(np.isfinite(values)):
+        local_min = -math.inf
+    return comm.allreduce(local_min, op=MPI.MIN), comm.allreduce(local_max, op=MPI.MAX)
+
+
 class CellOrientation:
     """A moving bulk mesh's validity, against the mesh as it was built: every cell keeps the orientation it had
     (a mesh generator need not orient all cells alike) and a non-zero volume. `check` raises `MeshQualityError`
@@ -273,15 +285,7 @@ class CellOrientation:
         self._reference_ratio = high / low if low > 0.0 else 1.0
 
     def _extremes(self, volumes: np.ndarray) -> tuple[float, float]:
-        # over every rank, so that all of them raise (or none does) and no collective call is left waiting
-        from mpi4py import MPI
-
-        comm = self._mesh.comm
-        local_min = float(volumes.min()) if volumes.size else math.inf
-        local_max = float(volumes.max()) if volumes.size else -math.inf
-        if not (math.isfinite(local_min) or volumes.size == 0):
-            local_min = -math.inf  # a NaN cell counts as invalid
-        return comm.allreduce(local_min, op=MPI.MIN), comm.allreduce(local_max, op=MPI.MAX)
+        return finite_extremes(volumes, self._mesh.comm)
 
     def check(self, what: str) -> float:
         volumes = signed_cell_volumes(self._mesh) * self._sign
@@ -569,13 +573,9 @@ class _MeshMotion:
     def _volume_extremes(self, volumes: np.ndarray) -> tuple[float, float]:
         """The smallest and largest owned cell volume over every rank, so all ranks raise alike (a NaN counts as
         the smallest)."""
-        owned = volumes[: self._mesh.topology.index_map(self._mesh.topology.dim).size_local]
-        local_min = float(owned.min()) if owned.size else math.inf
-        local_max = float(owned.max()) if owned.size else -math.inf
-        if owned.size and not np.all(np.isfinite(owned)):
-            local_min = -math.inf
-        comm = self._mesh.comm
-        return comm.allreduce(local_min, op=MPI.MIN), comm.allreduce(local_max, op=MPI.MAX)
+        return finite_extremes(
+            volumes[: self._mesh.topology.index_map(self._mesh.topology.dim).size_local], self._mesh.comm
+        )
 
     def _cell_volume_ratio(self) -> float:
         v_min, v_max = self._volume_extremes(self._cell_volumes())
