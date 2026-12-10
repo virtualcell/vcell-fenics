@@ -38,6 +38,7 @@ from petsc4py import PETSc
 from scipy.spatial import cKDTree
 from ufl.algorithms.check_arities import ArityMismatch, check_form_arity
 
+from vcell_fenics.backend import front_step
 from vcell_fenics.backend._typing import UflExpr
 from vcell_fenics.backend.diagnostics import NonlinearTermError, nonlinear_backward_euler_message
 
@@ -409,6 +410,20 @@ def _slid_to_fractions(points: np.ndarray, fractions: np.ndarray) -> np.ndarray:
     return np.asarray(curve(target))
 
 
+def _front_edges(mesh: Mesh) -> tuple[np.ndarray, int]:
+    """A moving mesh's front as edges on its geometry nodes, and its rank's own node count: a bulk's boundary
+    facets' edges, or a membrane's cells' edges."""
+
+    tdim = mesh.topology.dim
+    if tdim == mesh.geometry.dim:
+        mesh.topology.create_connectivity(tdim - 1, tdim)
+        front = entities_to_geometry(mesh, tdim - 1, exterior_facet_indices(mesh.topology))
+    else:
+        cells = mesh.topology.index_map(tdim)
+        front = entities_to_geometry(mesh, tdim, np.arange(cells.size_local + cells.num_ghosts, dtype=np.int32))
+    return front_step.edges_of(front), int(mesh.geometry.index_map().size_local)
+
+
 class _MeshMotion:
     """Advances mesh nodes by dt·velocity each step (prescribed motion, §1.10).
 
@@ -485,8 +500,12 @@ class _MeshMotion:
         self._reference_ratio = self._cell_volume_ratio()
         # The assembled volumes above are |det J|, blind to an inverted cell; a bulk's orientation is checked too.
         self._orientation = CellOrientation(mesh) if mesh.topology.dim == self._gdim else None
+        # The front's edges on geometry nodes, for the step ratio each move records (`front_step`): a bulk's
+        # boundary facets, or every cell of a membrane.
+        self._front_edges, self._front_owned = _front_edges(mesh)
 
-    def advance(self) -> None:
+    def advance(self, t: float | None = None) -> None:
+        """Move the mesh by dt·velocity; ``t`` is the time the move ends, for the step ratio's record."""
         if self._before_advance is not None:
             self._before_advance()
         self._displacement.interpolate(self._expression)
@@ -499,6 +518,9 @@ class _MeshMotion:
             self._extension.fill(self._displacement)
         volumes_before = self._cell_volumes()
         increment = self._displacement.x.array.reshape((-1, self._gdim))[self._geom_from_dof]
+        before = self._mesh.geometry.x[:, : self._gdim]
+        ratio, node = front_step.step_ratio(before, increment, self._front_edges, self._front_owned)
+        front_step.record(self._mesh.comm, t, ratio, before[node].copy() if node >= 0 else None)
         self._mesh.geometry.x[:, : self._gdim] += increment
         if self._orientation is not None:
             try:
@@ -733,7 +755,7 @@ class DiscreteProblem:
         # When `owns_mesh_motion` is False an external driver already advanced this motion (and refreshed
         # its swept measures) — we only read them, so skip the move to avoid double-advancing.
         if self._motion is not None and self.owns_mesh_motion:
-            self._motion.advance()
+            self._motion.advance(None if self.time is None else float(self.time.value))
         self._backward_euler_problem().solve()
         self.previous.x.array[:] = self.unknown.x.array
 
@@ -746,7 +768,7 @@ class DiscreteProblem:
 
         if self._motion is None:
             raise RuntimeError("advance_mesh requires a prescribed motion velocity; this subdomain is static")
-        self._motion.advance()
+        self._motion.advance(None if self.time is None else float(self.time.value))
 
     def set_time(self, t: float) -> None:
         """Advance the bound time `t` and refresh any time-dependent boundary values.

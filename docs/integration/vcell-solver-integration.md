@@ -430,6 +430,22 @@ subvolumes meet. Design: [ADR 012](../decisions/012-image-geometry-realization.m
 
 Newest first. One entry per landed step or notable finding.
 
+- **2026-12-10** — **A moving front's step ratio, logged and summarized (rear-edge remedy 2, accepted by Jim).**
+  - **Built** (`backend/front_step.py`): each mesh move records `r = max |d_i| / ds_i` over the front's nodes, the
+    node's displacement over its shortest front edge, on the mesh before the move: per step or stride on the
+    single-domain route (`discrete._MeshMotion`), per half-move on the moving partition (prescribed fronts with
+    species and the moving cell, `MovingPartition.prepare`). Reduced over MPI ranks with the time and position of
+    the maximum. The runner logs the largest `r` of each output interval, puts the run's largest in the summary's
+    `run` (`front_step_ratio_max`, `_t`, `_position`), and above 0.3 adds `front_step_ratio_note` and warns once
+    ("a smaller Δt is advised"); on a failed run it logs the largest before the error. Δt stays the user's.
+  - **Why 0.3:** the rear-edge spike (`spike/rear-edge`, NOTE item 2) measured E4-ZS's tangles at `r ≈ 0.39–0.44`
+    and a completed run at `r ≈ 0.20`.
+  - **Found:** the moving-boundary SimulationTask `SimID_274641196` (a rigid translation at unit speed) runs at
+    `r ≈ 1.04` at its own `dt = 0.1`: its front moves about one node spacing per step. Harmless for a rigid
+    translation; the advice is for fronts that fold.
+  - **Not built:** the free edge's limit `2η/(β m_edge)` (E4-specific, a question for Jim); automatic sub-striding
+    (remedy 2 (b), not chosen).
+
 - **2026-12-10** — **ADR 025 accepted: moving boundaries on image geometries (#182).**
   - **Decided** (Jim, 2026-12-10): 1 (a), 2 (a), 4 and 5 as recommended; **3 (b)**, not the recommendation: a 3D
     image runs on the single-domain path (species inside the front), measured against a sphere twin, with decision
