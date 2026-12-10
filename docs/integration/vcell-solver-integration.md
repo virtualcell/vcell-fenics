@@ -437,9 +437,15 @@ Newest first. One entry per landed step or notable finding.
     (frozen, it grows faster). An entropy-satisfying corner rule with an Akima slide removes it at h = 0.1, 0.075 and
     0.05 (amplitude ≤ 0.0007 against ≈ 0.01) with the area within 2e-4 and the centroid within 1e-3; a seven-toothed
     prescribed outward front that main folds at t = 0.295 then runs to t = 1.2.
-  - **Proposed:** the corner rule and the Akima slide on every 2D front that slides (the moving partition and the
-    single-domain path), the continuum law and existing orders unchanged, the tests that show the mode damped.
-  - **Next:** an independent review, then Jim's decisions.
+  - **Proposed:** the corner rule and the Akima slide on 2D **normal-law** fronts of the moving partition (prescribed
+    `s * geom.normal`, and a growing front held at `v = 0`); material membranes, free fronts (E4-ZS, which the rule
+    makes worse) and vector velocities keep today's update, as does the single-domain path for now; the front's loop
+    gathered on rank 0 under MPI. The rule is `O(h²)`-consistent (not the identity), neutral at linear order on the
+    sawtooth and damping at second order; a seven-toothed prescribed front follows the exact entropy solution to
+    within 0.4 % to t = 1.2 where main tangles at t = 0.295.
+  - **Reviewed independently** (14 findings, 2 blocking: the rule is not the identity on a smooth front, and it breaks
+    rigid and material motion; both addressed by restricting it to normal-law fronts).
+  - **Next:** Jim's decisions.
 
 - **2026-12-10** — **ADR 025 accepted: moving boundaries on image geometries (#182).**
   - **Decided** (Jim, 2026-12-10): 1 (a), 2 (a), 4 and 5 as recommended; **3 (b)**, not the recommendation: a 3D
