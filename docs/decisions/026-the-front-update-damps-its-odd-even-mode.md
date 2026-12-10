@@ -2,7 +2,9 @@
 
 **Date:** 2026-12-10, revised the same day after two independent reviews (14 findings, 2 blocking; then 6; "Review" at
 the end)
-**Status:** Proposed. Asked for by Jim on 2026-12-10 (the rear-edge spike's remedy 3, "ZV's zigzag: test the front's
+**Status:** Accepted (Jim, 2026-12-10): decisions 1–6 as recommended — 1 (a), the corner rule and a
+non-overshooting slide; 2 (a), 2D normal-law fronts on the moving partition; 3, the implementation's choices as
+listed; 4; 5; 6 (a), the front's loop gathered on rank 0 under MPI (amending ADR 025 decision 1 (a)). Asked for by Jim on 2026-12-10 (the rear-edge spike's remedy 3, "ZV's zigzag: test the front's
 discretization first", accepted with remedies 1, 2 and 4).
 
 **Builds on:**
