@@ -443,13 +443,12 @@ Newest first. One entry per landed step or notable finding.
     gathered on rank 0 under MPI. The rule is `O(h²)`-consistent (not the identity), neutral at linear order on the
     sawtooth and damping at second order; a seven-toothed prescribed front follows the exact entropy solution to
     within 0.10 % to t = 1.2 where main tangles at t = 0.295.
-  - **Decided** (Jim, 2026-12-10): decisions 1–6 as recommended.
-  - **Next:** the implementation.
   - **Reviewed independently** (14 findings, 2 blocking: the rule is not the identity on a smooth front, and it breaks
     rigid and material motion; both addressed by restricting it to normal-law fronts).
     A second review (6 findings) tightened the normal-law classifier (the speed reads neither the normal nor `v`;
     ZV's `v = 0` checked on the membrane), the tolerances, the Akima/PCHIP arbiter, and the MPI gather.
-  - **Next:** Jim's decisions.
+  - **Decided** (Jim, 2026-12-10): decisions 1–6 as recommended.
+  - **Next:** the implementation.
 
 - **2026-12-10** — **ADR 025 accepted: moving boundaries on image geometries (#182).**
   - **Decided** (Jim, 2026-12-10): 1 (a), 2 (a), 4 and 5 as recommended; **3 (b)**, not the recommendation: a 3D
