@@ -214,7 +214,7 @@ def run_model(
     scales = SpeciesScales(floor=options.tolerance_floor)
     try:
         if force_balance is not None:
-            cells, steps, strides = _run_multi_compartment(
+            cells, steps, strides, counts = _run_multi_compartment(
                 model,
                 options,
                 recorder,
@@ -228,12 +228,17 @@ def run_model(
                 "dt_requested": options.dt,
                 "strides": strides,
             }
-            if force_balance.moving_membrane is not None:  # one cell moving, no species (ADR 023)
+            if force_balance.moving_membrane is not None:  # one cell moving (ADR 023; ADR 024 decision 5)
+                from vcell_fenics.backend.moving_cell import SCHEME, SCHEME_NO_SPECIES
+
                 run_info |= {
                     "moving_membrane": force_balance.moving_membrane,
-                    "motion": "explicit midpoint, two solves per stride",
-                    "solves": steps,
+                    "scheme": SCHEME if force_balance.species else SCHEME_NO_SPECIES,
+                    "solves": counts["solves"],
+                    "remeshes": counts["remeshes"],
                 }
+                if force_balance.species:
+                    run_info |= {"time_integration": "method_of_lines", "steps": steps, **_tolerances(options, scales)}
             else:
                 run_info |= {
                     "time_integration": "method_of_lines",
@@ -254,7 +259,7 @@ def run_model(
             if options.time_integration == "method_of_lines":  # dt is the stride; steps are the integrator's
                 run_info |= {"strides": strides, **_tolerances(options, scales)}
         elif multi:
-            cells, steps, _ = _run_multi_compartment(
+            cells, steps, _, _ = _run_multi_compartment(
                 model, options, recorder, reporter, scales, motion_membrane=moving_partition
             )
             run_info |= {"time_integration": "method_of_lines", "steps": steps, **_tolerances(options, scales)}
@@ -347,8 +352,9 @@ class _ForceBalanceRun:
     member: str
     velocity: str
     gdim: int
-    # the membrane a moving cell moves (stage 4a, ADR 023): material, or a growing front; None on a fixed skeleton
+    # the membrane a moving cell moves (ADR 023; ADR 024): material, or a growing front; None on a fixed skeleton
     moving_membrane: str | None = None
+    species: tuple[str, ...] = ()  # a moving cell's species, on its member (ADR 024 decision 6)
 
     def components(self) -> list[str]:
         """The velocity's component names in the bundle (ADR 010 §3, "Vector fields")."""
@@ -390,7 +396,7 @@ def _prepare_cell_force_balance(model: ModelInput, options: RunOptions, status: 
     from vcell_fenics.backend.moving_cell import moving_cell_scope, moving_membrane_of
 
     moving_membrane = moving_membrane_of(model.math)
-    if moving_membrane is not None:  # one cell moving, no species (stage 4a, ADR 023)
+    if moving_membrane is not None:  # one cell moving, with or without species (ADR 023; ADR 024)
         return _prepare_moving_cell(model, options, status, eq.variable, moving_membrane, moving_cell_scope)
     if options.time_integration != "method_of_lines":
         log(
@@ -425,7 +431,7 @@ def _prepare_cell_force_balance(model: ModelInput, options: RunOptions, status: 
         raise RunError(
             f"the {CELL_FORCE_BALANCE!r} template (T9) governing {eq.variable!r} runs here only in ADR 021 decision "
             f"3's scope (a fixed skeleton, one member carrying species, species elsewhere across a held membrane); "
-            f"moving cells are stage 5b: {error}"
+            f"a moving cell runs with one moving membrane (ADR 023, ADR 024): {error}"
         ) from error
     names = {v.name for v in model.math.variables}
     gdim = mesh.geometry.dim
@@ -448,8 +454,11 @@ def _prepare_moving_cell(
     membrane: str,
     scope: Callable[[Any, Any, str], Any],
 ) -> _ForceBalanceRun:
-    """Realize and check one cell moving with no species (stage 4a, ADR 023 decision 7): its scope, and the force
-    balance assembled once, so a refusal writes nothing. The member is realized with its membrane's inside."""
+    """Realize and check one moving cell (ADR 023 decision 7; ADR 024 decision 6): its scope, and the force balance
+    assembled once, reading placeholders for the member's species, so a refusal writes nothing. The member is
+    realized with its membrane's inside."""
+
+    from dolfinx import fem
 
     from vcell_fenics.backend.cell_force_balance import (
         ForceBalanceError,
@@ -471,7 +480,11 @@ def _prepare_moving_cell(
     status.phase(COMPILING)
     try:
         found = scope(model.math, geometry, membrane)
-        assemble_cell_force_balance(model.math, geometry, prebuilt=build_members_mesh(model.math, geometry))
+        mesh = geometry.compartments[found.member].mesh
+        placeholders = {name: fem.Function(fem.functionspace(mesh, ("Lagrange", 1))) for name in found.species}
+        assemble_cell_force_balance(
+            model.math, geometry, prebuilt=build_members_mesh(model.math, geometry), fields=placeholders
+        )
     except ForceBalanceError as error:
         raise RunError(f"the moving cell cannot run: {error}") from error
     names = {v.name for v in model.math.variables}
@@ -488,6 +501,7 @@ def _prepare_moving_cell(
         velocity=velocity,
         gdim=gdim,
         moving_membrane=membrane,
+        species=tuple(found.species),
     )
 
 
@@ -821,11 +835,12 @@ def _run_multi_compartment(
     *,
     motion_membrane: str | None = None,
     force_balance: _ForceBalanceRun | None = None,
-) -> tuple[int, int, int]:
+) -> tuple[int, int, int, dict[str, int]]:
     """Any number of compartments and membranes, any number of species and region variables on each,
     coupled by the membrane fluxes (``integrate_multi_compartment``); every output time recorded from the
     integrator's monitor. With a cell force balance (``force_balance``, realized and checked already) the run
-    strides, and its velocity is written by component on the member. Returns (cells, steps, strides)."""
+    strides, and its velocity is written by component on the member. Returns (cells, steps, strides) and the
+    force-balance solves and remeshes, by name."""
 
     from vcell_fenics.backend.multi_compartment import integrate_multi_compartment, realize_multi_compartment
 
@@ -905,6 +920,11 @@ def _run_multi_compartment(
             f"moving the cell {force_balance.member!r} to t = {options.t_final:g} ({cells} cells): "
             f"{force_balance.velocity!r} solved at each stride's start and midpoint, "
             f"{force_balance.moving_membrane!r} moved by the explicit midpoint rule (ADR 023)"
+            + (
+                f"; {', '.join(force_balance.species)} by a midpoint predictor-corrector (ADR 024)"
+                if force_balance.species
+                else ""
+            )
         )
     else:
         log(
@@ -948,12 +968,12 @@ def _run_multi_compartment(
             tolerance_scaling=options.tolerance_scaling,
             tolerance_scales=scales,
         )
-        return cells, int(result.steps), int(result.strides)
+        return cells, int(result.steps), int(result.strides), {"solves": int(result.solves), "remeshes": 0}
     extra = {force_balance.member: len(components)} if force_balance is not None else {}
-    steps, strides = _run_moving_partition(
+    steps, strides, counts = _run_moving_partition(
         model, options, recorder, status, geometry, wanted, motion_membrane, variables, on_output, comm, scales, extra
     )
-    return cells, steps, strides
+    return cells, steps, strides, counts
 
 
 def _run_moving_partition(
@@ -969,13 +989,14 @@ def _run_moving_partition(
     comm: MPI.Comm,
     scales: SpeciesScales,
     extra: Mapping[str, int] | None = None,
-) -> tuple[int, int]:
+) -> tuple[int, int, dict[str, int]]:
     """A moving partition in segments (vcell-fenics ADR 016 decision 4): integrate until the mesh needs a remesh
     (a cell shrunk below a quarter of its as-built area, or a move that would tangle it, undone), remesh the whole
     partition from its own skeleton, transfer every species with its total kept, start a new bundle segment and
     continue, carrying the step size and any half-move left undone. In 2D on one process; elsewhere (3D, MPI) a
     tangle stops the run as before. ``extra`` counts each domain's channels beyond its species (a moving cell's
-    velocity components), which every new segment carries too. Returns the integrator's steps and the strides."""
+    velocity components), which every new segment carries too. Returns the integrator's steps, the strides, and the
+    force-balance solves and remeshes by name."""
 
     from dolfinx import fem
 
@@ -991,7 +1012,7 @@ def _run_moving_partition(
     can_remesh = model.geometry.dim == 2 and comm.size == 1
     domains = list(recorder.domain_names())
     stride_ends = _stride_ends(options)
-    t, steps, strides, remeshes = 0.0, 0, 0, 0
+    t, steps, strides, solves, remeshes = 0.0, 0, 0, 0, 0
     initial: dict[str, Any] | None = None
     pending: tuple[float, float] | None = None
     dt: float | None = None
@@ -1008,7 +1029,8 @@ def _run_moving_partition(
                 on_output=on_output,
                 on_progress=status.step,
                 motion_membrane=motion_membrane,
-                stride_ends=[e for e in stride_ends if e > t + 1.0e-12 * max(1.0, abs(t))],
+                # a stride stopped at t_final with its second half pending still has that half to make
+                stride_ends=[e for e in stride_ends if e > t + 1.0e-12 * max(1.0, abs(t))] or [options.t_final],
                 t_start=t,
                 initial=initial,
                 pending_move=pending,
@@ -1020,8 +1042,9 @@ def _run_moving_partition(
             raise RunError(f"the moving partition failed: {error}") from error
         steps += int(result.steps)
         strides += int(result.strides)
+        solves += int(result.solves)
         if not result.needs_remesh:
-            return steps, strides
+            return steps, strides, {"solves": solves, "remeshes": remeshes}
         t, pending, dt = result.final_time, result.pending_move, result.last_dt
         try:
             new = remesh_partition(geometry, model.geometry, h=options.h, compartments=compartments, comm=comm)
