@@ -74,8 +74,11 @@ def main() -> None:
         return math.sqrt(area() / math.pi)
 
     fe_r, fe_u, fe_mass = [front_r()], [u_mean()], [float(fem.assemble_scalar(u_int).real)]
+    step = 0
     for _ in range(len(times) - 1):
         for _ in range(steps_per_out):
+            step += 1
+            dp.set_time(step * _DT)  # the step's end, before the step (DiscreteProblem.step, ADR 027)
             dp.step()
         fe_r.append(front_r())
         fe_u.append(u_mean())

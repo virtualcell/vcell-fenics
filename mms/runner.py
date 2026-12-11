@@ -180,12 +180,12 @@ def _run_fenics(case: dict[str, Any], solver: str, h: float) -> tuple[float, flo
         else:
             integrate_discrete_problem(dp, t_final=t_final, rtol=mol_rtol, dt_initial=mol_dt_initial)
         return _error(dp, case["exact"][var], t_final)
-    # fenics-be: step, refreshing time-/position-dependent Dirichlet BCs at the moved configuration each step
-    t = 0.0
-    for _ in range(round(t_final / dt)):
+    # fenics-be: the step's end time first, as every driver sets it (`DiscreteProblem.step`'s precondition): on a
+    # moving mesh the step reads the front at tⁿ and t^{n+½} from it, its forms at t^{n+½}, and refreshes the
+    # Dirichlet g(x, tⁿ⁺¹) on the moved boundary itself (ADR 027 decisions 1 and 3)
+    for n in range(round(t_final / dt)):
+        dp.set_time((n + 1) * dt)
         dp.step()
-        t += dt
-        dp.set_time(t)  # refreshes Dirichlet g(x,t) at the moved boundary (needed on a moving mesh)
     return _error(dp, case["exact"][var], t_final)
 
 

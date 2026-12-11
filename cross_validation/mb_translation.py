@@ -74,8 +74,11 @@ def main() -> None:
 
     com0 = com_x()
     fe_dx, fe_spread = [0.0], [c_spread()]
+    step = 0
     for _ in range(len(times) - 1):
         for _ in range(steps_per_out):
+            step += 1
+            dp.set_time(step * _DT)  # the step's end, before the step (DiscreteProblem.step, ADR 027)
             dp.step()
         fe_dx.append(com_x() - com0)
         fe_spread.append(c_spread())

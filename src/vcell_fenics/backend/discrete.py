@@ -809,7 +809,12 @@ class DiscreteProblem:
         self.previous.x.array[:] = self.unknown.x.array
 
     def step(self) -> None:
-        """One backward-Euler step to the time the driver has set (`set_time(tⁿ⁺¹)` first).
+        """One backward-Euler step to the time the driver has set.
+
+        **Precondition:** the driver calls `set_time(tⁿ⁺¹)` — the step's END time — before `step()`, as
+        `ale.step_with_remeshing`, `solver.run`, `runner._step_backward_euler` and the MMS harness do. On a moving
+        mesh the step derives tⁿ = tⁿ⁺¹ − dt and t^{n+½} from it; a driver that sets the time after the step reads
+        the front a whole step late (at t^{n−1} and t^{n−½}). A static problem reads it only for its forms.
 
         On a moving subdomain (ADR 027 decisions 1 and 3 (a)): the mesh is moved first by the explicit midpoint rule
         (`_move`, the front read at `tⁿ` and `t^{n+½}`), the field values carried and the conservative mass term

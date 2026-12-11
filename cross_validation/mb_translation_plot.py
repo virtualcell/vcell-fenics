@@ -63,8 +63,11 @@ def main() -> None:
         return coords[:, 0].copy(), coords[:, 1].copy(), dp.unknown.x.array.copy()
 
     fe = [snapshot()]
+    step = 0
     for _ in range(len(times) - 1):
         for _ in range(steps_per_out):
+            step += 1
+            dp.set_time(step * _DT)  # the step's end, before the step (DiscreteProblem.step, ADR 027)
             dp.step()
         fe.append(snapshot())
 
