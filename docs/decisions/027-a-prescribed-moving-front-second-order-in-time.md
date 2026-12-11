@@ -1,7 +1,7 @@
 # ADR 027 — A prescribed moving front, second order in time
 
 **Date:** 2026-12-10, revised 2026-12-11 after an independent review (11 findings, addressed below)
-**Status:** Proposed, reviewed once. Asked for on 2026-12-10, after the FRAP moving-boundary comparison (Context)
+**Status:** Accepted (Jim, 2026-12-11): decisions 1–6 as recommended — 1 (a), the explicit midpoint rule on every route; 2, the species' mesh velocity the stride's own displacement (membrane species included); 3 (a), backward Euler's forms at t^{n+½} with Dirichlet values at tⁿ⁺¹; 4; 5; 6. Reviewed once. Asked for on 2026-12-10, after the FRAP moving-boundary comparison (Context)
 showed the cell's path to be first order in `Δt`.
 
 **Builds on:**

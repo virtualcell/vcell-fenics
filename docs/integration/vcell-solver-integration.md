@@ -433,7 +433,7 @@ subvolumes meet. Design: [ADR 012](../decisions/012-image-geometry-realization.m
 
 Newest first. One entry per landed step or notable finding.
 
-- **2026-12-10** — **ADR 027 proposed: a prescribed moving front, second order in time.**
+- **2026-12-10** — **ADR 027 accepted: a prescribed moving front, second order in time.**
   - **Found** (the FRAP comparison, branch `xval/frap-moving`): a disk translating at `(4, 5 sin 10t)` follows its
     exact path to first order on the single-domain route (y-centroid error 0.27, 0.024, 0.012 at Δt = 0.1, 0.01,
     0.005). The front's velocity is read once per step at the step's end; that right-endpoint sum reproduces the
@@ -447,7 +447,8 @@ Newest first. One entry per landed step or notable finding.
   - **Reviewed independently** (11 findings, 4 major): the membrane species' `v` and `w_Γ` given dedicated
     functions; the `w` test rebuilt with a drift; two runner tests that pin today's right-endpoint sum, rewritten
     with `k − ½`; the RacRho comparison (`racrho_front.py`) added; backward Euler's split time spelled out.
-  - **Next:** Jim's decisions.
+  - **Decided** (Jim, 2026-12-11): decisions 1–6 as recommended.
+  - **Next:** the implementation.
 
 - **2026-12-10** — **Moving boundaries on 3D image geometries (ADR 025, part 2): the single-domain path, a locally
   conservative 3D remesh transfer, and the 3D remesh under MPI.**
