@@ -176,8 +176,9 @@ def _remeshed_ball() -> tuple[fem.FunctionSpace, fem.FunctionSpace]:
 
 def test_the_3d_transfer_corrects_only_the_boundary_layer() -> None:
     """A 3D remesh keeps the old volume, not the old boundary, so old and new regions differ by slivers: the
-    transfer's total is restored exactly, only the boundary layer is touched (the interior nodes take the raw
-    projection's values unchanged), and a non-negative field stays non-negative to ADR 016's ``1e-12``."""
+    transfer's total is restored exactly by the local correction (each sliver's mass put back at the nearest boundary
+    nodes), the interior nodes take the raw projection's values unchanged, and a non-negative field stays non-negative
+    to ADR 016's ``1e-12``."""
 
     from vcell_fenics.core.bulk_remap_mesh import remap_bulk_function_3d
     from vcell_fenics.core.supermesh_transfer_3d import take_reports
@@ -188,7 +189,7 @@ def test_the_3d_transfer_corrects_only_the_boundary_layer() -> None:
     raw = remap_bulk_function_3d(u, V_new, conserve=False)
     corrected = remap_bulk_function_3d(u, V_new)
     raw_report, report = take_reports()
-    assert raw_report.how == "none" and report.how == "layer scaled"
+    assert raw_report.how == "none" and report.how == "local"
     assert report.projection == raw_report.projection
     assert _mass(corrected) == pytest.approx(_mass(u), rel=1e-13)
     assert _mass(raw) == pytest.approx(_mass(u) * (1.0 + raw_report.uncorrected), rel=1e-12)
@@ -198,6 +199,71 @@ def test_the_3d_transfer_corrects_only_the_boundary_layer() -> None:
     assert interior.sum() > 100
     assert np.array_equal(corrected.x.array[interior], raw.x.array[interior])
     assert not np.array_equal(corrected.x.array, raw.x.array)
+
+
+def _capped_ball() -> tuple[fem.FunctionSpace, fem.FunctionSpace]:
+    """A ball and the same mesh with its boundary pushed in by 3 % on the cap y > 0.6 only: the two regions differ
+    by an old-only sliver there and coincide everywhere else."""
+
+    import basix.ufl
+    from dolfinx.mesh import Mesh, create_mesh, entities_to_geometry, exterior_facet_indices
+    from mpi4py import MPI
+
+    old = _ball_mesh(h=0.15)
+    assert isinstance(old, Mesh)
+    old.topology.create_connectivity(2, 3)
+    boundary = np.unique(entities_to_geometry(old, 2, exterior_facet_indices(old.topology)).ravel())
+    x = np.array(old.geometry.x, dtype=np.float64)
+    cap = boundary[x[boundary, 1] > 0.6]
+    x[cap] *= 0.97
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", "tetrahedron", 1, shape=(3,)))
+    new = create_mesh(MPI.COMM_SELF, np.asarray(old.geometry.dofmap, dtype=np.int64), domain, x)
+    return fem.functionspace(old, ("Lagrange", 1)), fem.functionspace(new, ("Lagrange", 1))
+
+
+def test_the_correction_is_local_where_the_layer_factor_is_not() -> None:
+    """Jim's decision (2026-12-10): the slivers' mass goes back where it was lost. With the boundary moved in on one
+    cap only, the local correction changes no node away from it (to round-off), while the layer factor it replaces
+    rescales every boundary node; both restore the total exactly. The largest node change is reported."""
+
+    from vcell_fenics.core.supermesh_transfer_3d import Transfer3D, take_reports
+
+    V_old, V_new = _capped_ball()
+    u = fem.Function(V_old)
+    u.interpolate(lambda x: 1.0 + 0.5 * x[0])
+    transfer = Transfer3D(V_old.mesh, V_new.mesh)
+    raw = transfer.apply(u, V_new, conserve=False)
+    local = transfer.apply(u, V_new)
+    factor = transfer.apply(u, V_new, local=False)
+    _, local_report, factor_report = take_reports()
+    assert local_report.how == "local" and factor_report.how == "layer scaled"
+    # away from the slivers: the old nodes losing mass reach y ≈ 0.35 (their cells touch the moved cap) and their
+    # nearest boundary nodes y ≈ 0.22
+    far = V_new.tabulate_dof_coordinates()[:, 1] < 0.1
+    for moved in (local, factor):
+        assert _mass(moved) == pytest.approx(_mass(u), rel=1e-13)
+    assert np.abs(local.x.array - raw.x.array)[far].max() < 1e-13  # nothing away from the slivers
+    assert np.abs(factor.x.array - raw.x.array)[far].max() > 1e-6  # the layer factor reaches every boundary node
+    assert local_report.largest_change > 0.0 and local_report.largest_at[1] > 0.4  # at the cap
+
+
+def test_a_step_field_takes_the_lumped_projection_and_stays_non_negative_under_the_local_correction() -> None:
+    """A bleach-like step (zero on one side) makes the consistent projection undershoot, so it takes the lumped
+    variant (ADR 016 decision 3's rule); the local correction then puts the slivers' mass back and takes the
+    normalization's extrapolation from each node's own neighbourhood, so the field stays non-negative, the total is
+    exact, and no fallback to the layer factor is needed."""
+
+    from vcell_fenics.core.bulk_remap_mesh import remap_bulk_function_3d
+    from vcell_fenics.core.supermesh_transfer_3d import take_reports
+
+    V_old, V_new = _remeshed_ball()
+    u = fem.Function(V_old)
+    u.interpolate(lambda x: np.where(x[0] > 0.2, 10.0, 0.0))
+    moved = remap_bulk_function_3d(u, V_new)
+    (report,) = take_reports()
+    assert report.projection == "lumped" and report.how == "local"
+    assert moved.x.array.min() >= 0.0
+    assert _mass(moved) == pytest.approx(_mass(u), rel=1e-13)
 
 
 def test_the_consistent_projection_is_more_accurate_than_the_lumped_one() -> None:

@@ -38,8 +38,8 @@ stays valid after the volume restore (no inverted tetrahedra). The last level, S
 cannot intersect itself. A fallback is reported as a :class:`RemeshWarning`.
 
 The field transfer (``core.bulk_remap_mesh.remap_bulk_function_3d``, ``core.supermesh_transfer_3d``) is the
-libsupermesh projection over the old and new regions' overlap, the slivers between them corrected on the boundary
-layer only (ADR 025 decision 3.2), so the remesh is locally conservative away from the boundary.
+libsupermesh projection over the old and new regions' overlap, the slivers' mass between them put back at the
+nearest boundary nodes where it was lost (ADR 025 decision 3.2), so the remesh is locally conservative.
 
 **Under MPI** (ADR 025 decision 3.1 (b)) the region is gathered to rank 0 and remeshed there.
 """

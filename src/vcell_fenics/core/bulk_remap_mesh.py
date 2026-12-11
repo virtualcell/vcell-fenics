@@ -96,9 +96,10 @@ def remap_bulk_function_3d(
 ) -> fem.Function:
     """Transfer a P1 field between two non-matching **tetrahedral** meshes of (nearly) the same region: the
     libsupermesh projection over their overlap, the consistent one unless it would make a non-negative field negative
-    (then lumped; ADR 016 decision 3's rule), the slivers' mass corrected on the boundary layer only (ADR 025 decision
-    3.2; `core.supermesh_transfer_3d`), in serial and under MPI. ``lumped`` forces a projection; ``conserve=False``
-    leaves the raw projection (no boundary-layer correction). A remesh builds one `Transfer3D` for all its fields."""
+    (then lumped; ADR 016 decision 3's rule), the slivers' mass put back at the nearest boundary nodes where it was
+    lost (ADR 025 decision 3.2; `core.supermesh_transfer_3d`), in serial and under MPI. ``lumped`` forces a
+    projection; ``conserve=False`` leaves the raw projection (no correction). A remesh builds one `Transfer3D` for all
+    its fields."""
 
     from vcell_fenics.core.supermesh_transfer_3d import transfer_p1_3d
 

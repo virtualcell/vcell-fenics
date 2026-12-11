@@ -14,7 +14,7 @@ and the per-step backward-Euler solve is unchanged.
 
 **Scope: a moving 2D region, either a codim-0 bulk or a codim-1 membrane, and a moving
 3D bulk region** (rebuilt by `remesh_region_3d`, on rank 0 under MPI, and transferred by
-libsupermesh's projection with the slivers' mass restored on the boundary layer, ADR 025
+libsupermesh's projection with the slivers' mass put back where it was lost, ADR 025
 decisions 3.1 and 3.2; a moving 3D *surface* mesh raises `NotImplementedError`). A moving
 *bulk* (its interior nodes carried by harmonic-extension mesh-motion) is remeshed
 directly — the deformed boundary loop becomes the boundary of a fresh `mesh_region_netgen`

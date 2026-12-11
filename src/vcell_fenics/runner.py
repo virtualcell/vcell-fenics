@@ -787,9 +787,13 @@ def _run_moving(
                         worst = max(abs(float(getattr(r, "uncorrected", 0.0))) for r in state.transfers)
                         share = max(float(getattr(r, "layer_share", 0.0)) for r in state.transfers)
                         ways = sorted({str(getattr(r, "how", "none")) for r in state.transfers})
+                        node = max(state.transfers, key=lambda r: float(getattr(r, "largest_change", 0.0)))
+                        at = ", ".join(f"{c:.3g}" for c in getattr(node, "largest_at", ()))
                         log(
-                            f"  transfer (libsupermesh, {len(state.transfers)} fields): uncorrected total change up to "
-                            f"{worst:.2e}, restored on the boundary layer ({share:.0%} of the nodes; {', '.join(ways)})"
+                            f"  transfer (libsupermesh, {len(state.transfers)} fields): the slivers held up to "
+                            f"{worst:.2e} of the total, put back {', '.join(ways)} (largest node change "
+                            f"{float(getattr(node, 'largest_change', 0.0)):.2e} of the field's maximum, at ({at}); "
+                            f"boundary layer {share:.0%} of the nodes)"
                         )
                     recorder.start_segment(
                         {domain: (state.problem.V.mesh, _channels(state.problem.unknown, len(names)))}

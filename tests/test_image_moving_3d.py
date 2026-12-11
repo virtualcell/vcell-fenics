@@ -181,11 +181,14 @@ def test_a_thin_analytic_region_is_refused_at_the_start(tmp_path: Path, capsys: 
 # -- the transfer through a run (decision 3.2) --------------------------------------------------------------------
 
 
-def _transfer_lines(err: str) -> list[tuple[float, float]]:
-    """Each remesh's logged transfer: (the largest uncorrected total change, the boundary layer's share)."""
+def _transfer_lines(err: str) -> list[tuple[float, str, float]]:
+    """Each remesh's logged transfer: (the slivers' share of the total, how it was put back, the largest node change
+    relative to the field's maximum)."""
 
-    found = re.findall(r"uncorrected total change up to ([0-9.e+-]+), restored on the boundary layer \((\d+)% ", err)
-    return [(float(a), float(b) / 100.0) for a, b in found]
+    found = re.findall(
+        r"the slivers held up to ([0-9.e+-]+) of the total, put back ([a-z ,]+) \(largest node change ([0-9.e+-]+)", err
+    )
+    return [(float(a), b, float(c)) for a, b, c in found]
 
 
 @pytest.mark.integration
@@ -193,11 +196,12 @@ def test_forced_remeshes_keep_every_total_and_correct_only_slivers(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Remeshes forced every third step (the driver's sliver check made to fire, since an image mesh's size-ratio
-    trigger is set by cells far from the furrow): each transfer's uncorrected change of the total is the old-only
-    slivers' mass (the consistent projection's raw total is the overlap's mass exactly), the boundary layer restores
-    it, and every total is kept to round-off through all of them, analytic and image. Measured (h = 1, to t = 1):
-    1.55e-3, 4.7e-4, 1.06e-3 (analytic) and 2.31e-3, 1.07e-3, 1.06e-3 (voxel-0.5 image); the bound, 1.5 times the
-    largest, fails if the slivers' mass doubles."""
+    trigger is set by cells far from the furrow): each transfer's slivers hold the old-only mass (the consistent
+    projection's raw total is the overlap's mass exactly), which the local correction puts back at the nearest
+    boundary nodes (no factor), and every total is kept to round-off through all of them, analytic and image.
+    Measured (h = 1, to t = 1): slivers 1.55e-3, 4.7e-4, 1.06e-3 (analytic) and 2.31e-3, 1.07e-3, 1.06e-3
+    (voxel-0.5 image); the bound, 1.5 times the largest, fails if the slivers' mass doubles. The largest node change
+    is recorded."""
 
     import vcell_fenics.backend.ale as ale
 
@@ -206,9 +210,11 @@ def test_forced_remeshes_keep_every_total_and_correct_only_slivers(
         monkeypatch.setattr(ale, "_slivered", lambda state, calls=calls: next(calls) % 3 == 2)
         assert _run(tmp_path / tag, text, "--h", "1.0", "--t-final", "1.0", "--output-dt", "0.5") == 0
         lines = _transfer_lines(capsys.readouterr().err)
-        print(tag, "remeshes", len(lines), "uncorrected", [f"{u:.2e}" for u, _ in lines])
+        with capsys.disabled():
+            print(tag, "remeshes", len(lines), [(f"{u:.2e}", how, f"{c:.2e}") for u, how, c in lines])
         assert len(lines) >= 3, lines
-        assert all(u <= 3.5e-3 for u, _ in lines), lines
+        assert all(u <= 3.5e-3 for u, _, _ in lines), lines
+        assert all(how == "local" for _, how, _ in lines), lines  # the layer factor is only a fallback
         _assert_kept(Bundle.open(tmp_path / tag / _BUNDLE))
 
 

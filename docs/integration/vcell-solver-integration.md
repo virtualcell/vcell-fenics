@@ -454,11 +454,13 @@ Newest first. One entry per landed step or notable finding.
       `Ω_old ∩ Ω_new`, per field by ADR 016 decision 3's rule: the **consistent** projection, or the lumped one
       (normalized by each node's covered mass: a convex combination of old values) for a non-negative field the
       consistent one would make negative below `-1e-12` of its maximum. A node outside the old region takes its nearest
-      covered neighbour's value. The slivers' mass is restored on the **boundary layer** only (the new nodes whose
-      support is not wholly covered or that lie on the new boundary) by one factor within [0.5, 2]; past it, a
-      positive deficit scales the layer by 2 and adds the rest uniformly by mass ("layer added"), a negative one scales
-      the whole field ("global scaled"), and a zero field takes a uniform addition ("global added"); the way taken is
-      reported. Each remesh logs the largest uncorrected change of the total and the layer's share. A failure on rank
+      covered neighbour's value. The slivers' mass is **put back where it was lost** (Jim, 2026-12-10: local
+      redistribution): each old node's mass outside the new region to its 8 nearest new boundary nodes, by their
+      lumped masses; the lumped variant's extrapolated mass taken from each node's own neighbourhood, by the mass held.
+      No factor; nodes away from the slivers untouched. The **layer factor** (one factor within [0.5, 2] on the new
+      nodes not wholly covered or on the boundary, with its "layer added", "global scaled" and "global added" ways)
+      is the fallback only, should the local correction leave a node negative or miss the total. Each remesh logs the
+      slivers' share of the total, the path taken and the largest node change and where. A failure on rank
       0 (the remesh, the transfer, the thickness check) is shared as a message and raised on every rank. The old
       interpolation is kept as `interpolate_bulk_function_3d`.
     - **MPI (decision 3.1 (b)):** `remesh_region_3d` gathers the region to rank 0 in a canonical order (the nodes by
@@ -477,7 +479,11 @@ Newest first. One entry per landed step or notable finding.
   - **Measured:**
     - **The slivers' mass** (the consistent projection's raw total is the overlap's mass exactly, so its uncorrected
       change is the old-only slivers' mass): forced every third step at h = 1, 1.55e-3, 4.7e-4, 1.06e-3 (analytic) and
-      2.31e-3, 1.07e-3, 1.06e-3 (voxel-0.5 image), every total kept to 1e-12. (The interpolation it replaces changed
+      2.31e-3, 1.07e-3, 1.06e-3 (voxel-0.5 image), every total kept to 1e-12, every remesh by the local path. The
+      largest node change: 2.8–5.2 % (analytic) and 3.5–7.3 % (image) of the field's maximum, at the slivers; the
+      layer factor changed every layer node by 0.1–0.2 %. On a ball with its boundary moved in on one cap only, the
+      local correction leaves every node away from the cap unchanged to round-off, the layer factor changes all of
+      them (`test_backend_ale_3d.py`). (The interpolation it replaces changed
       the total by 4e-4 – 1.4e-3 with no account of where, #181.) The lumped variant fills the slivers by its
       normalization, so its uncorrected change is smaller (5e-6 – 1.4e-4) but not a sliver mass.
     - **Accuracy:** the consistent projection's error on a smooth Gaussian across a remesh is 3.6e-2 against the
@@ -486,12 +492,10 @@ Newest first. One entry per landed step or notable finding.
     - **The layer:** 76–83 % of the nodes at h = 1, 60–66 % at h = 0.5–0.645. The 3D remesh multiplies the node count
       6.7–8.7× (1,347 → 9,907 at h = 0.645; 2,261 → 19,738 at h = 0.5), its surface coming from SurfaceNets at half
       the lattice spacing: boundary nodes are 58–74 % of the new nodes (the reviewer's measurement). That is why the
-      layer is most of the mesh, and a cost of its own (recorded, not changed here). Whether the correction should be
-      more local than one factor over the layer (each old node's uncovered mass to its nearest new boundary nodes) is
-      a question for Jim.
+      layer would be most of the mesh had the layer factor been kept, and a cost of its own (recorded, not changed).
     - **Cost**, with one supermesh per remesh: building it 0.62 s for 4,874 → 41,031 tetrahedra at h = 0.645 (the
-      remesh: 4.0 s) and 1.30 s for 8,732 → 89,213 at h = 0.5; then 0.02 s or less per field; peak memory up
-      223–243 MB.
+      remesh: 4.0 s) and 1.30 s for 8,732 → 89,213 at h = 0.5, of which the local correction's maps (the nearest
+      boundary nodes, the neighbourhoods) 0.11 s and 0.27 s; then 0.02 s or less per field; peak memory up 223–243 MB.
     - **The 3D twin** (the furrow's ball off the lattice, voxels 2h, h, h/2 at h = 1, to t = 2 past a remesh): volume
       within 47 %, 10 %, 3.9 % against the analytic run's own 1.3 % from h to h/2 (the bound not met, recorded as in
       2D: the realization's smoothing at ≈ h); centroid 0.07, 0.03, 0.008 voxel, a half-voxel shift 0.52; Dex's L2

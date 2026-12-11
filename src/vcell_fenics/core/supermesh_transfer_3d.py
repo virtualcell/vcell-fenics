@@ -15,16 +15,23 @@ corrected on the boundary layer only:
      (below ``-1e-12`` of its largest magnitude): ``c_j = (B c_old)_j / w_j``, the average of the old field over node
      ``j``'s covered support, a convex combination of old values, so non-negative; wherever the support lies wholly
      inside the overlap (every interior node) ``w_j`` is the lumped mass ``m_j``, the standard lumped projection.
-   A node whose support misses the old region entirely (``w_j = 0``, a new-only sliver) takes the value of the
-   nearest covered node.
-2. **The slivers' mass, on the boundary layer.** The projected total differs from ``∫ c_old`` by the old-only
-   slivers' mass, less what the new-only slivers took. That difference is put back on the **boundary layer** only:
-   the new nodes whose support is not wholly covered (the slivers are about a lattice cell thick, so these form a band
-   about a cell deep) or that lie on the new boundary. The layer is scaled by one factor between 0.5 and 2, which
-   keeps every sign; the interior is untouched. Where that cannot carry the difference (a field vanishing near the
-   boundary): a positive difference scales the layer by at most 2 and adds the rest uniformly over it, by mass
-   ("layer added"); a negative one scales the whole field ("global scaled"), or, the projected field being zero,
-   is added uniformly over it ("global added"). The way taken is reported, never silent.
+   The consistent projection is used as it comes (its total is exactly the overlap's mass, ``1ᵀMc = 1ᵀBc``); the
+   lumped variant is normalized by each node's covered mass, and a node whose support misses the old region entirely
+   (``w_j = 0``) takes the nearest covered node's value.
+2. **The slivers' mass, put back where it was lost** (decided by Jim, 2026-12-10: local redistribution):
+   - **old-only slivers:** old node ``i``'s mass outside the new region, ``(m_old_i − Σ_j B_ji)·c_i`` (exactly
+     ``∫ c_old`` over ``Ω_old`` outside ``Ω_new``, node by node), is added to the new boundary nodes nearest it
+     (its 8 nearest, in proportion to their lumped masses, so as a concentration it is spread evenly over a few
+     nodes rather than piled on one light boundary node);
+   - **new-only slivers** (the lumped variant only): node ``j``'s mass beyond what its covered support saw,
+     ``m_j c_j − (B c_old)_j`` (the normalization's extrapolation), is taken back from ``j``'s own neighbourhood (the
+     nodes sharing a cell with it), in proportion to the mass each holds, so no node changes sign.
+   Both are mass changes converted to concentration by each node's lumped mass; the total is restored exactly with
+   no factor, and nodes far from any sliver are untouched. Should a node still come out negative where the old field
+   was not (overlapping neighbourhoods), or the total miss by more than round-off, the field falls back to the
+   **layer factor** (the boundary layer, the nodes not wholly covered or on the new boundary, scaled by one factor
+   within [0.5, 2]; past it, a positive deficit is added by mass over the layer, a negative one scales the field, a
+   zero field takes a uniform addition), and the log names it.
 
 The supermesh, ``B`` and the masses are built once per pair of meshes (`Transfer3D`) and applied to every field: each
 species' component and the previous step's field, as ADR 016's transfer does per compartment.
@@ -53,13 +60,15 @@ Floats = NDArray[np.float64]
 Ints = NDArray[np.int64]
 Bools = NDArray[np.bool_]
 
-Correction = Literal["none", "layer scaled", "layer added", "global scaled", "global added"]
+Correction = Literal["none", "local", "layer scaled", "layer added", "global scaled", "global added"]
 Projection = Literal["consistent", "lumped"]
 
 # a projected field "goes negative" below this (relative to max |u|), as in `backend.partition_remesh`
 NEGATIVE = 1.0e-12
 # the boundary layer's factor stays within [1 / _CAP, _CAP]
 _CAP = 2.0
+# an old node's sliver mass is spread over this many nearest new boundary nodes
+_NEAREST = 8
 
 
 class TransferError(RuntimeError):
@@ -69,7 +78,8 @@ class TransferError(RuntimeError):
 @dataclass(frozen=True)
 class TransferReport:
     """One field's transfer: the old total, the uncorrected relative change of the projected total, the boundary
-    layer's share of the new nodes, the projection used, the relative correction made, and how (`Correction`)."""
+    layer's share of the new nodes, the projection used, the relative correction made, and how (`Correction`); the
+    largest change any node took from the correction, relative to the old field's largest magnitude, and where."""
 
     total: float
     uncorrected: float
@@ -78,6 +88,8 @@ class TransferReport:
     correction: float
     how: Correction
     seconds: float
+    largest_change: float = 0.0
+    largest_at: tuple[float, float, float] = (0.0, 0.0, 0.0)
 
 
 _REPORTS: list[TransferReport] = []
@@ -200,13 +212,77 @@ class Transfer3D:
             _, nearest = cKDTree(x_new[self.covered]).query(x_new[~self.covered])
             self.nearest = np.asarray(nearest, dtype=np.int64)
         self.seconds = time.perf_counter() - start
+        local_start = time.perf_counter()
+        self._build_local()
+        self.local_seconds = time.perf_counter() - local_start
+
+    def _build_local(self) -> None:
+        """The local correction's maps: ``uncovered`` (each old node's mass outside the new region), ``spread`` (an
+        old node's mass to its nearest new boundary nodes, by their lumped masses; columns sum to 1) and
+        ``neighbours`` (the nodes sharing a cell, each with itself)."""
+
+        from scipy.sparse import coo_matrix, csr_matrix
+
+        self.uncovered = np.clip(self.m_old - np.asarray(self.mixed.sum(axis=0)).ravel(), 0.0, None)
+        losing = np.flatnonzero(self.uncovered > 1.0e-14 * self.m_old.max())
+        faces = np.sort(
+            np.concatenate(
+                [
+                    self.cells_new[:, [1, 2, 3]],
+                    self.cells_new[:, [0, 2, 3]],
+                    self.cells_new[:, [0, 1, 3]],
+                    self.cells_new[:, [0, 1, 2]],
+                ]
+            ),
+            axis=1,
+        )
+        unique_faces, counts = np.unique(faces, axis=0, return_counts=True)
+        boundary = np.unique(unique_faces[counts == 1].ravel())
+        n_new, n_old = len(self.x_new), len(self.x_old)
+        k = min(_NEAREST, len(boundary))
+        if losing.size and k:
+            _, near = cKDTree(self.x_new[boundary]).query(self.x_old[losing], k=k)
+            near = boundary[np.asarray(near).reshape(len(losing), k)]
+            weights = self.m_new[near]
+            weights = weights / weights.sum(axis=1, keepdims=True)
+            self.spread: csr_matrix = coo_matrix(
+                (weights.ravel(), (near.ravel(), np.repeat(losing, k))), shape=(n_new, n_old)
+            ).tocsr()
+        else:
+            self.spread = csr_matrix((n_new, n_old))
+        rows = np.repeat(self.cells_new, 4, axis=1).ravel()
+        cols = np.tile(self.cells_new, (1, 4)).ravel()
+        adjacency = coo_matrix((np.ones(len(rows)), (rows, cols)), shape=(n_new, n_new)).tocsr()
+        adjacency.data[:] = 1.0
+        self.neighbours = adjacency
+
+    def _local(self, c_old: Floats, c_new: Floats, projection: Projection) -> Floats | None:
+        """The local correction (the module docstring's step 2), or None when it would leave a node negative where
+        the old field was not, or miss the total."""
+
+        total = float(self.m_old @ c_old)
+        added = self.spread @ (self.uncovered * c_old)  # old-only slivers' mass, at the nearest boundary nodes
+        delta = added
+        if projection == "lumped":  # the normalization's new-only mass, taken back from each node's neighbourhood
+            held = self.m_new * c_new
+            extra = held - self.mixed @ c_old
+            pool = self.neighbours @ held
+            ratio = np.divide(extra, pool, out=np.zeros_like(extra), where=pool != 0.0)
+            delta = delta - held * (self.neighbours @ ratio)
+        c: Floats = np.asarray(c_new + delta / self.m_new, dtype=np.float64)
+        largest = float(np.abs(c_old).max()) if c_old.size else 0.0
+        if c_old.size and c_old.min() >= 0.0 and c.min() < -NEGATIVE * largest:
+            return None
+        if abs(float(self.m_new @ c) - total) > 1.0e-12 * max(abs(total), 1e-300):
+            return None
+        return c
 
     def project_and_correct(
-        self, c_old: Floats, *, lumped: bool | None = None, conserve: bool = True
+        self, c_old: Floats, *, lumped: bool | None = None, conserve: bool = True, local: bool = True
     ) -> tuple[Floats, TransferReport]:
         """Rank 0's transfer of the whole-mesh nodal values ``c_old``: ``lumped=None`` takes ADR 016's per-field
         rule, ``True`` or ``False`` forces the lumped or the consistent projection; ``conserve=False`` leaves out the
-        boundary layer's correction (the raw projection)."""
+        correction (the raw projection); ``local=False`` takes the layer factor instead of the local correction."""
 
         from vcell_fenics.core.supermesh import project
 
@@ -222,12 +298,20 @@ class Transfer3D:
             largest = float(np.abs(c_old).max()) if c_old.size else 0.0
             if lumped is None and c_old.size and c_old.min() >= 0.0 and c_new.min() < -NEGATIVE * largest:
                 c_new, projection = self._lumped(c_old), "lumped"
-        if self.nearest is not None:  # a new-only sliver: the nearest covered node's value
+        if projection == "lumped" and self.nearest is not None:  # a new-only node: the nearest covered value
             c_new[~self.covered] = c_new[self.covered][self.nearest]
         raw = float(self.m_new @ c_new)
+        before = c_new
         how: Correction = "none"
         if conserve:
-            c_new, how = correct(c_new, self.m_new, self.layer, total)
+            corrected = self._local(c_old, c_new, projection) if local else None
+            if corrected is not None:
+                c_new, how = corrected, "local"
+            else:
+                c_new, how = correct(c_new, self.m_new, self.layer, total)
+        change = np.abs(c_new - before)
+        scale = float(np.abs(c_old).max()) if c_old.size else 1.0
+        where = int(np.argmax(change)) if change.size else 0
         report = TransferReport(
             total=total,
             uncorrected=(raw - total) / abs(total) if total != 0.0 else raw,
@@ -236,6 +320,8 @@ class Transfer3D:
             correction=(total - raw) / abs(total) if (how != "none" and total != 0.0) else 0.0,
             how=how,
             seconds=time.perf_counter() - start,
+            largest_change=float(change[where]) / scale if change.size and scale else 0.0,
+            largest_at=tuple(float(v) for v in self.x_new[where]) if change.size else (0.0, 0.0, 0.0),  # type: ignore[arg-type]
         )
         return c_new, report
 
@@ -245,16 +331,22 @@ class Transfer3D:
         return c_new
 
     def apply(
-        self, u_old: fem.Function, V_new: fem.FunctionSpace, *, lumped: bool | None = None, conserve: bool = True
+        self,
+        u_old: fem.Function,
+        V_new: fem.FunctionSpace,
+        *,
+        lumped: bool | None = None,
+        conserve: bool = True,
+        local: bool = True,
     ) -> fem.Function:
         """``u_old`` (a scalar P1 field on the old mesh) on ``V_new`` (a scalar P1 space on the new mesh)."""
 
         old_nodes = _dof_nodes(u_old.function_space)
         owned_dofs = u_old.function_space.dofmap.index_map.size_local
-        local = old_nodes[:owned_dofs]
-        keep = local < self._old_owned  # each owned geometry node once, from the rank that owns it
+        owned_nodes = old_nodes[:owned_dofs]
+        keep = owned_nodes < self._old_owned  # each owned geometry node once, from the rank that owns it
         values = np.asarray(u_old.x.array, dtype=np.float64)[:owned_dofs][keep]
-        pieces = self.comm.gather((self._old_l2g[local[keep]], values), root=0)
+        pieces = self.comm.gather((self._old_l2g[owned_nodes[keep]], values), root=0)
         result: tuple[str, Any] | None = None
         if self.comm.rank == 0:
             try:
@@ -262,7 +354,7 @@ class Transfer3D:
                 c_old = np.zeros(self.n_old)
                 for ids, vs in pieces:
                     c_old[ids] = vs
-                full, report = self.project_and_correct(c_old, lumped=lumped, conserve=conserve)
+                full, report = self.project_and_correct(c_old, lumped=lumped, conserve=conserve, local=local)
                 _REPORTS.append(report)
                 result = ("ok", full)
             except Exception as exc:  # shared as a message: every rank raises below
