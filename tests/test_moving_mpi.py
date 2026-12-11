@@ -134,8 +134,10 @@ def test_a_moving_partition_runs_on_two_ranks(tmp_path: Path, kind: str, front: 
     Before the fixes this exercises, the partition matched every parent front node, ghosts included, to a
     membrane node on the same rank, so one rank raised and the other waited in a collective (a hang); the
     traces and the normal had the same rank-local matching, and the normal left out the membrane facets a rank
-    holds as ghosts. On more than one process the partition neither slides its membrane nodes nor remeshes (ADR
-    016 decision 8), so the comparison with the serial run (which slides) is to the slide's effect."""
+    holds as ghosts. Since ADR 026 decision 6 the front's loop is gathered on rank 0 under MPI, so the parallel run
+    slides its membrane nodes (with the entropy corner rule and the Akima slide for the normal-law fronts, the
+    spline slide for the rotation) and checks contact as the serial run does; it still does not remesh (ADR 016
+    decision 8). The two runs then differ only by the parallel solves' round-off."""
 
     from tests.image_moving_helpers import image_description
     from tests.test_moving_partition_remesh import _GEOMETRY, _math
@@ -177,5 +179,5 @@ def test_a_moving_partition_runs_on_two_ranks(tmp_path: Path, kind: str, front: 
     report["area"] = float(np.max(np.abs(area_two - area_one) / area_one))
     print(f"{kind} {front}, two ranks against one:", {k: f"{v:.2e}" for k, v in report.items()})
     assert area_one[-1] != pytest.approx(area_one[0], rel=1e-3) or front == "rotation"  # the normal fronts grow
-    assert report["area"] < 1e-3  # the slide's effect, serial only
-    assert max(report["u"], report["w"], report["rho"]) < 1e-2
+    assert report["area"] < 1e-8  # the same front update on rank 0 (ADR 026 decision 6)
+    assert max(report["u"], report["w"], report["rho"]) < 1e-6

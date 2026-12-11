@@ -44,6 +44,7 @@ class FrontStep:
     ratio: float
     t: float | None
     position: tuple[float, ...]
+    capped: int = 0  # node moves the entropy corner rule capped over these moves (ADR 026 decision 3)
 
 
 def edges_of(simplices: NDArray[np.integer]) -> NDArray[np.int64]:
@@ -112,13 +113,44 @@ def _reduce_to_owners(values: NDArray[np.floating], index_map: Any) -> None:
 
 _run: FrontStep | None = None
 _interval: FrontStep | None = None
+_capped_run = 0  # nodes the entropy corner rule capped over the run (ADR 026 decision 3)
+_capped_interval = 0
+_notes: list[str] = []  # lines for the run's log, once each (e.g. a front's law, ADR 026 decision 2)
+_noted: set[str] = set()
 
 
 def reset() -> None:
     """Forget every recorded move: the start of a run."""
 
-    global _run, _interval
+    global _run, _interval, _capped_run, _capped_interval
     _run = _interval = None
+    _capped_run = _capped_interval = 0
+    _notes.clear()
+    _noted.clear()
+
+
+def record_capped(capped: int) -> None:
+    """Count the nodes one move's entropy corner rule capped (ADR 026 decision 3); the same on every rank."""
+
+    global _capped_run, _capped_interval
+    _capped_run += capped
+    _capped_interval += capped
+
+
+def note(line: str) -> None:
+    """A line for the run's log, taken once by the driver (`take_notes`)."""
+
+    if line not in _noted:  # once per run: a moving partition is built afresh after each remesh
+        _noted.add(line)
+        _notes.append(line)
+
+
+def take_notes() -> list[str]:
+    """The lines noted since the last call."""
+
+    lines = list(_notes)
+    _notes.clear()
+    return lines
 
 
 def record(comm: MPI.Comm, t: float | None, ratio: float, position: NDArray[np.floating] | None) -> FrontStep:
@@ -140,14 +172,19 @@ def record(comm: MPI.Comm, t: float | None, ratio: float, position: NDArray[np.f
 def take_interval() -> FrontStep | None:
     """The largest ratio since the last call (an output interval), and start a new interval."""
 
-    global _interval
+    global _interval, _capped_interval
     step, _interval = _interval, None
+    if step is not None and _capped_interval:
+        step = FrontStep(step.ratio, step.t, step.position, _capped_interval)
+    _capped_interval = 0
     return step
 
 
 def run_maximum() -> FrontStep | None:
     """The largest ratio since `reset`."""
 
+    if _run is not None and _capped_run:
+        return FrontStep(_run.ratio, _run.t, _run.position, _capped_run)
     return _run
 
 
@@ -156,7 +193,8 @@ def describe(step: FrontStep) -> str:
 
     at = "" if step.t is None else f" in the move to t = {step.t:g}"
     where = "" if not step.position else " at (" + ", ".join(f"{c:.4g}" for c in step.position) + ")"
-    return f"front step ratio {step.ratio:.3g} (node displacement / local node spacing){at}{where}"
+    capped = f"; {step.capped} corner node moves capped (ADR 026)" if step.capped else ""
+    return f"front step ratio {step.ratio:.3g} (node displacement / local node spacing){at}{where}{capped}"
 
 
 def summary(step: FrontStep) -> dict[str, object]:
@@ -169,6 +207,8 @@ def summary(step: FrontStep) -> dict[str, object]:
     }
     if step.ratio > ADVISORY:
         keys["front_step_ratio_note"] = ADVICE
+    if step.capped:
+        keys["front_corners_capped"] = step.capped
     return keys
 
 
@@ -178,10 +218,13 @@ __all__ = [
     "FrontStep",
     "describe",
     "edges_of",
+    "note",
     "record",
+    "record_capped",
     "reset",
     "run_maximum",
     "step_ratio",
     "summary",
     "take_interval",
+    "take_notes",
 ]

@@ -29,6 +29,7 @@ nodes' velocity).
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from typing import Any
 
 import numpy as np
 import ufl
@@ -36,11 +37,13 @@ from dolfinx import fem, la
 from dolfinx import mesh as dmesh
 from dolfinx.fem.petsc import LinearProblem
 from mpi4py import MPI
+from numpy.typing import NDArray
 from petsc4py import PETSc
 from scipy.spatial import cKDTree
 
 from vcell_fenics.backend import front_step
 from vcell_fenics.backend.boundary_normal import BoundaryNormal
+from vcell_fenics.backend.cell_force_balance import _is_zero
 from vcell_fenics.backend.compiler import CompileContext, compile_expression, region_size_symbol
 from vcell_fenics.backend.discrete import (
     _MAX_CELL_RATIO_GROWTH,
@@ -52,10 +55,11 @@ from vcell_fenics.backend.discrete import (
     signed_cell_volumes,
 )
 from vcell_fenics.backend.front_step import edges_of, step_ratio
+from vcell_fenics.backend.front_update import FrontLaw, entropy_corner, front_law, ordered_loop, slide_akima
 from vcell_fenics.backend.geometry import prescribed_velocity
 from vcell_fenics.backend.interface_coupled import _param_symbols
 from vcell_fenics.formalism.parser import parse
-from vcell_fenics.formalism.schema import MathDescription
+from vcell_fenics.formalism.schema import BCDirichlet, MathDescription
 
 # a node of one mesh and its twin on another coincide to round-off (the submeshes copy the parent's geometry)
 _COINCIDENT = 1.0e-9
@@ -238,6 +242,69 @@ class _NodeCopy:
         target.x.scatter_forward()
 
 
+class _FrontLoop:
+    """The moving membrane's nodes as one closed loop, in order, on rank 0 (2D; ADR 026 decision 6).
+
+    The loop is ordered once, by global node index, from every rank's owned edges. Each move then gathers the owned
+    nodes' values to rank 0 in loop order (`gather`, collective: every rank calls it, a rank holding no piece of the
+    membrane included) and sends rank 0's loop arrays back to every rank's owned and ghost nodes (`scatter`, `local`).
+    On one process both are copies."""
+
+    def __init__(self, space: fem.FunctionSpace, comm: MPI.Comm) -> None:
+        self._comm = comm
+        index_map = space.dofmap.index_map
+        self._owned = index_map.size_local
+        n_local = index_map.size_local + index_map.num_ghosts
+        local_globals = np.asarray(index_map.local_to_global(np.arange(n_local, dtype=np.int32)), dtype=np.int64)
+        tdim = space.mesh.topology.dim
+        n_cells = space.mesh.topology.index_map(tdim).size_local
+        edges = local_globals[np.asarray(space.dofmap.list)[:n_cells]]
+        gathered = comm.gather(edges, root=0)
+        reply: tuple[str, object]
+        if comm.rank == 0:
+            assert gathered is not None
+            try:
+                reply = ("ok", ordered_loop(np.concatenate(gathered, axis=0).astype(np.int64)))
+            except ValueError as error:
+                reply = ("error", str(error))
+        else:
+            reply = ("", None)
+        kind, value = comm.bcast(reply, root=0)
+        if kind == "error":
+            raise ValueError(f"the moving membrane: {value}")
+        order = np.asarray(value, dtype=np.int64)
+        self.size = len(order)
+        by_global = np.argsort(order)
+        self._local_index: NDArray[np.int64] = by_global[np.searchsorted(order[by_global], local_globals)]
+
+    def gather(self, *arrays: np.ndarray) -> list[np.ndarray] | None:
+        """Each node-major array's owned rows, gathered to rank 0 in loop order (None on the other ranks)."""
+
+        owned = self._local_index[: self._owned]
+        gathered = self._comm.gather((owned, [np.asarray(a)[: self._owned] for a in arrays]), root=0)
+        if self._comm.rank != 0:
+            return None
+        assert gathered is not None
+        index = np.concatenate([g[0] for g in gathered])
+        result = []
+        for k, array in enumerate(arrays):
+            loop = np.empty((self.size, *np.asarray(array).shape[1:]), dtype=np.float64)
+            loop[index] = np.concatenate([g[1][k] for g in gathered], axis=0)
+            result.append(loop)
+        return result
+
+    def scatter(self, payload: Any) -> Any:
+        """Rank 0's `payload` on every rank (collective)."""
+
+        return self._comm.bcast(payload, root=0)
+
+    def local(self, loop_array: np.ndarray) -> np.ndarray:
+        """A loop-ordered array's rows at this rank's local nodes, owned and ghost."""
+
+        result: np.ndarray = np.asarray(loop_array)[self._local_index]
+        return result
+
+
 class MovingPartition:
     """Moves a `MultiCompartmentGeometry` under the prescribed velocity of its membrane `membrane` (the module
     docstring). `traces` maps each bulk species the velocity may read to its P1 field on its compartment's
@@ -328,15 +395,45 @@ class MovingPartition:
         self._front_edges = edges_of(V_m.dofmap.list)
         self._front_owned = V_m.dofmap.index_map.size_local
 
-        # --- the slide: the membrane's nodes back to their fractions of its length (2D) --------------------
-        self._loop: np.ndarray | None = None
-        if gdim == 2 and parent.comm.size == 1:
-            from vcell_fenics.core.surface_remap_mesh import ordered_membrane_loop
-
-            _, order = ordered_membrane_loop(S_m)
-            scalar_xyz = S_m.tabulate_dof_coordinates()[:, :gdim]
-            self._loop = _matching(scalar_xyz[order], mem_xyz, "the membrane's loop")
-            self._fractions = _arc_fractions(mem_xyz[self._loop])
+        # --- the slide: the membrane's nodes back to their fractions of its length (2D), on rank 0, as one loop
+        # gathered from every rank (ADR 026 decision 6); and the front law's kind (decision 2) --------------
+        comm = parent.comm
+        self._comm = comm
+        self._loop: _FrontLoop | None = None
+        self._fractions: np.ndarray | None = None
+        self.law: FrontLaw | None = None
+        self._held_trace: fem.Function | None = None
+        front_as_built: np.ndarray | None = None
+        if gdim == 2:
+            self._loop = _FrontLoop(V_m, comm)
+            gathered = self._loop.gather(mem_xyz)
+            if gathered is not None:
+                front_as_built = gathered[0]
+                self._fractions = _arc_fractions(front_as_built)
+            solved = frozenset(vector_traces or {})
+            held = frozenset(
+                name
+                for name in solved
+                if any(
+                    isinstance(bc, BCDirichlet)
+                    and bc.variable == name
+                    and bc.boundary == membrane
+                    and _is_zero(parse(bc.expression))
+                    for bc in md.boundary_conditions
+                )
+            )
+            self.law = front_law(velocity, solved=solved, held=held)
+            if self.law is not None and self.law.held is not None:
+                self._held_trace = trace_symbols[self.law.held]
+            front_step.note(
+                f"the moving membrane {membrane!r}: "
+                + (
+                    f"a normal-law front ({self.law.kind}), moved with the entropy corner rule and an Akima slide "
+                    "(vcell-fenics ADR 026)"
+                    if self.law is not None
+                    else "not a normal-law front, moved with the cubic-spline slide (vcell-fenics ADR 026 decision 2)"
+                )
+            )
 
         # --- the parent: a harmonic extension, the moving membrane's displacement on its facets, 0 elsewhere -
         V_p = fem.functionspace(parent, ("Lagrange", 1, (gdim,)))
@@ -381,27 +478,46 @@ class MovingPartition:
             *(m.mesh for m in geometry.membranes.values()),
         ]
         self._moves = [(m, _matching(m.geometry.x[:, :gdim], parent_xyz, "a submesh")) for m in meshes]
-        # The contact stop (ADR 016 decision 5), in 2D on one process, where the front is an ordered loop.
+        # The contact stop (ADR 016 decision 5), in 2D, on rank 0 from the gathered loop (ADR 026 decision 6); the
+        # other membranes' segments and the box gathered once
         self._membrane = membrane
         self._contact: _ContactCheck | None = None
         if self._loop is not None:
-            front = mem_xyz[self._loop]
-            h_mesh = geometry.h
-            if h_mesh is None:  # a geometry built by hand: the front's own spacing stands in for h
-                h_mesh = float(np.median(np.linalg.norm(np.roll(front, -1, axis=0) - front, axis=1)))
-            others = {}
+            local_others = {}
             for name, m in geometry.membranes.items():
                 if name == membrane:
                     continue
-                x, segments = m.mesh.geometry.x[:, :gdim], np.asarray(m.mesh.geometry.dofmap)
-                others[name] = (x[segments[:, 0]].copy(), x[segments[:, 1]].copy())
-            box = (parent_xyz.min(axis=0), parent_xyz.max(axis=0))
-            self._contact = _ContactCheck(front, others, box, h_mesh)
+                x = m.mesh.geometry.x[:, :gdim]
+                n_cells = m.mesh.topology.index_map(m.mesh.topology.dim).size_local
+                segments = np.asarray(m.mesh.geometry.dofmap)[:n_cells]
+                local_others[name] = (x[segments[:, 0]].copy(), x[segments[:, 1]].copy())
+            all_others = comm.gather(local_others, root=0)
+            # the box, reduced elementwise (a buffer reduction: the object `allreduce` cannot take MIN of arrays)
+            lo = np.empty(gdim)
+            hi = np.empty(gdim)
+            comm.Allreduce(parent_xyz.min(axis=0) if parent_xyz.size else np.full(gdim, np.inf), lo, op=MPI.MIN)
+            comm.Allreduce(parent_xyz.max(axis=0) if parent_xyz.size else np.full(gdim, -np.inf), hi, op=MPI.MAX)
+            if comm.rank == 0:
+                assert all_others is not None and front_as_built is not None
+                others = {
+                    name: (
+                        np.concatenate([o[name][0] for o in all_others], axis=0),
+                        np.concatenate([o[name][1] for o in all_others], axis=0),
+                    )
+                    for name in local_others
+                }
+                h_mesh = geometry.h
+                if h_mesh is None:  # a geometry built by hand: the front's own spacing stands in for h
+                    spacing = np.linalg.norm(np.roll(front_as_built, -1, axis=0) - front_as_built, axis=1)
+                    h_mesh = float(np.median(spacing))
+                self._contact = _ContactCheck(front_as_built, others, (np.asarray(lo), np.asarray(hi)), h_mesh)
         # The moved parent's validity after every move: a move that tangles it, or distorts it past the hard limit,
         # is undone (`advance`), for a driver to remesh (ADR 016 decision 2) or stop.
         self._orientation = CellOrientation(parent)
         self._growth = 1.0
-        self._prepared: tuple[float, np.ndarray] | None = None  # a move `prepare` computed, for `apply`
+        # a move `prepare` computed, for `apply`: its end time, the parent's displacement, and (rank 0, 2D) the
+        # moved front in loop order
+        self._prepared: tuple[float, np.ndarray, np.ndarray | None] | None = None
         self._built_volume = np.abs(signed_cell_volumes(parent))
 
     def degraded(self) -> bool:
@@ -446,14 +562,16 @@ class MovingPartition:
         self._inside_normal.refresh()
         self._normal_copy.copy(self.normal, self._inside_normal.function.x.array)
         self.membrane_velocity.interpolate(self._velocity)
-        if midpoint_of is not None:
-            self.membrane_velocity.x.array[:] = 2.0 * self.membrane_velocity.x.array - midpoint_of
+        self._check_held(gdim)
 
         here = self.membrane_velocity.function_space.tabulate_dof_coordinates()[:, :gdim]
-        displacement = h * self.membrane_velocity.x.array.reshape((-1, gdim))
+        moved_front: np.ndarray | None = None
         if self._loop is not None:
-            moved = here[self._loop] + displacement[self._loop]
-            displacement[self._loop] = _slid_to_fractions(moved, self._fractions) - here[self._loop]
+            displacement, moved_front = self._front_move(here, h, midpoint_of)
+        else:
+            if midpoint_of is not None:
+                self.membrane_velocity.x.array[:] = 2.0 * self.membrane_velocity.x.array - midpoint_of
+            displacement = h * self.membrane_velocity.x.array.reshape((-1, gdim))
         self._membrane_displacement.x.array[:] = displacement.ravel()
         self.membrane_mesh_velocity.x.array[:] = displacement.ravel() / h
         nodes = self.membrane_velocity.function_space.dofmap.index_map
@@ -464,19 +582,84 @@ class MovingPartition:
         self._extension.solve()
         parent_displacement = self._displacement.x.array.reshape((-1, gdim))
         self.parent_velocity.x.array[:] = parent_displacement.ravel() / h
-        self._prepared = (t_end, parent_displacement.copy())
+        self._prepared = (t_end, parent_displacement.copy(), moved_front)
         return self._prepared[1].ravel().copy()
+
+    def _check_held(self, gdim: int) -> None:
+        """A held front's `trace(v)` must be zero (ADR 026 decision 2): its classification assumed it from the
+        Dirichlet condition, and a solve that contradicts it stops the run (collective)."""
+
+        if self._held_trace is None:
+            return
+        owned = self.membrane_velocity.function_space.dofmap.index_map.size_local
+        trace = self._held_trace.x.array.reshape((-1, gdim))[:owned]
+        speed = self.membrane_velocity.x.array.reshape((-1, gdim))[:owned]
+        largest = float(np.linalg.norm(trace, axis=1).max()) if owned else 0.0
+        scale = float(np.linalg.norm(speed, axis=1).max()) if owned else 0.0
+        largest = self._comm.allreduce(largest, op=MPI.MAX)
+        scale = self._comm.allreduce(scale, op=MPI.MAX)
+        if largest > 1.0e-12 * max(1.0, scale):
+            assert self.law is not None
+            raise RuntimeError(
+                f"the moving membrane {self._membrane!r} was classified as a front held at {self.law.held} = 0 "
+                f"(vcell-fenics ADR 026 decision 2), but |trace({self.law.held})| reaches {largest:.3g} on it"
+            )
+
+    def _front_move(
+        self, here: np.ndarray, h: float, midpoint_of: np.ndarray | None
+    ) -> tuple[np.ndarray, np.ndarray | None]:
+        """The front's move, on rank 0 (ADR 026 decisions 1, 3 and 6): the entropy corner rule on a normal-law
+        front's velocities, the midpoint combination from the corrected velocities, then the slide. Sets
+        `membrane_velocity` to the velocity the move uses and returns the nodes' displacement over `h` (owned and
+        ghost) and, on rank 0, the moved front in loop order. Collective."""
+
+        assert self._loop is not None
+        gdim = self._gdim
+        velocity = self.membrane_velocity.x.array.reshape((-1, gdim))
+        arrays = [here, velocity]
+        if midpoint_of is not None:
+            arrays.append(np.asarray(midpoint_of).reshape((-1, gdim)))
+        gathered = self._loop.gather(*arrays)
+        reply: tuple[str, object]
+        moved_front: np.ndarray | None = None
+        if self._comm.rank == 0:
+            assert gathered is not None and self._fractions is not None
+            try:
+                points, u = gathered[0], gathered[1]
+                capped = 0
+                if self.law is not None:
+                    u, _, capped = entropy_corner(points, u)
+                combined = 2.0 * u - gathered[2] if midpoint_of is not None else u
+                moved = points + h * combined
+                slide = slide_akima if self.law is not None else _slid_to_fractions
+                moved_front = slide(moved, self._fractions)
+                reply = ("ok", (u, moved_front - points, capped))
+            except Exception as error:  # every rank raises it, so none is left waiting
+                reply = ("error", f"{type(error).__name__}: {error}")
+        else:
+            reply = ("", None)
+        kind, value = self._loop.scatter(reply)
+        if kind == "error":
+            raise RuntimeError(f"the moving membrane {self._membrane!r}: its front update failed: {value}")
+        u_loop, displacement_loop, capped = value
+        front_step.record_capped(int(capped))
+        corrected = self._loop.local(u_loop)
+        if midpoint_of is not None:
+            corrected = 2.0 * corrected - np.asarray(midpoint_of).reshape((-1, gdim))
+        self.membrane_velocity.x.array[:] = corrected.ravel()
+        displacement: np.ndarray = np.array(self._loop.local(displacement_loop), dtype=np.float64)
+        return displacement, moved_front
 
     def apply(self) -> None:
         """Make the move `prepare` computed, then check it (the module docstring, step 4). A move that tangles the
         mesh is undone and raises `MeshTangled`, as `advance`; contact (`FrontContact`) is a stop."""
         if self._prepared is None:
             raise RuntimeError("MovingPartition.apply: no move prepared")
-        t_end, parent_displacement = self._prepared
+        t_end, parent_displacement, moved_front = self._prepared
         self._prepared = None
         saved = [mesh.geometry.x.copy() for mesh, _ in self._moves]
         try:
-            self._apply(t_end, parent_displacement)
+            self._apply(t_end, parent_displacement, moved_front)
         except FrontContact:
             raise
         except MeshQualityError as error:
@@ -484,14 +667,21 @@ class MovingPartition:
                 mesh.geometry.x[:] = x
             raise MeshTangled(str(error)) from error
 
-    def _apply(self, t_end: float, parent_displacement: np.ndarray) -> None:
+    def _apply(self, t_end: float, parent_displacement: np.ndarray, moved_front: np.ndarray | None) -> None:
         gdim = self._gdim
         for mesh, index in self._moves:
             mesh.geometry.x[:, :gdim] += parent_displacement[index]
         where = f"the moving partition at t = {t_end:g}"
-        if self._contact is not None and self._loop is not None:  # before the orientation: contact is the cause
-            moved_front = self.membrane_velocity.function_space.tabulate_dof_coordinates()[:, :gdim][self._loop]
-            self._contact.check(moved_front, where, self._membrane)
+        if self._loop is not None:  # before the orientation, contact being the cause: on rank 0, broadcast
+            message: str | None = None
+            if self._contact is not None and moved_front is not None:
+                try:
+                    self._contact.check(moved_front, where, self._membrane)
+                except FrontContact as error:
+                    message = str(error)
+            message = self._comm.bcast(message, root=0)
+            if message is not None:
+                raise FrontContact(message)
         self._growth = self._orientation.check(where)
         if self._growth > _MAX_CELL_RATIO_GROWTH:
             raise MeshQualityError(
