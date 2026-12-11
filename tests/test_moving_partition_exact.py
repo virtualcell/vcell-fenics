@@ -43,22 +43,37 @@ _SOURCE = (
     f"exp(-sim.t) * (-(2 + cos({_PI} * {_S})) "
     f"+ {_D} * (4 * {_PI} * sin({_PI} * {_S}) + 4 * {_PI}**2 * {_S} * cos({_PI} * {_S})))"
 )
-_C = f"({_D} * (-2 * {_PI} * {_R} * sin({_PI} * {_R}**2)) / (2 + cos({_PI} * {_R}**2)) + {_A})"
-_U_ON_MEMBRANE = f"(exp(-sim.t) * (2 + cos({_PI} * {_R}**2)))"
-_RHO_SOURCE = f"2 * sim.t + (1 + sim.t**2) * {_A} / {_R} - {_C} * trace(u) + {_C} * {_U_ON_MEMBRANE}"
+# a time-dependent speed (ADR 027 decision 5): a(t) = 0.2 (1 + sin 4t), R(t) = 0.5 + 0.2 (t + (1 − cos 4t)/4)
+_A_OF_T = "(0.2 * (1 + sin(4 * sim.t)))"
+_R_OF_T = "(0.5 + 0.2 * (sim.t + (1 - cos(4 * sim.t)) / 4))"
+
+
+def _coupling(speed: str, radius: str) -> str:
+    """c(t) = D u_r / u + a at r = R(t)."""
+    return f"({_D} * (-2 * {_PI} * {radius} * sin({_PI} * {radius}**2)) / (2 + cos({_PI} * {radius}**2)) + {speed})"
+
+
+def _rho_source(speed: str, radius: str) -> str:
+    c = _coupling(speed, radius)
+    on_membrane = f"(exp(-sim.t) * (2 + cos({_PI} * {radius}**2)))"
+    return f"2 * sim.t + (1 + sim.t**2) * {speed} / {radius} - {c} * trace(u) + {c} * {on_membrane}"
+
+
+_C = _coupling(str(_A), _R)
 
 
 def _exact_u(x: np.ndarray, t: float) -> np.ndarray:
     return np.asarray(math.exp(-t) * (2.0 + np.cos(_PI * (x[0] ** 2 + x[1] ** 2))))
 
 
-def _model() -> MathDescription:
+def _model(speed: str = str(_A), radius: str = _R) -> MathDescription:
+    """The membrane moving at the normal speed ``speed`` (its radius ``radius``, `0.5 + ∫speed`)."""
     return MathDescription(
         geometry="cell",
         subdomains=[
             Subdomain(name="cyto", kind="volume"),
             Subdomain(name="ext", kind="volume"),
-            Subdomain(name="pm", kind="surface", motion=MotionPrescribedVelocity(velocity=f"{_A} * geom.normal")),
+            Subdomain(name="pm", kind="surface", motion=MotionPrescribedVelocity(velocity=f"{speed} * geom.normal")),
         ],
         variables=[Variable(name="u", subdomain="cyto"), Variable(name="rho", subdomain="pm")],
         equations=[
@@ -75,18 +90,22 @@ def _model() -> MathDescription:
                 variable="rho",
                 subdomain="pm",
                 temporality="time_dependent",
-                terms={"diffusion": str(_DG), "source": _RHO_SOURCE},
+                terms={"diffusion": str(_DG), "source": _rho_source(speed, radius)},
                 initial_condition="1.0",
             ),
         ],
-        boundary_conditions=[BCInterfaceFlux(variable="u", boundary="pm", expression=f"{_C} * trace(u)")],
+        boundary_conditions=[
+            BCInterfaceFlux(variable="u", boundary="pm", expression=f"{_coupling(speed, radius)} * trace(u)")
+        ],
     )
 
 
-def _solve(h: float, strides: int, t_final: float = 1.0) -> MultiCompartmentResult:
+def _solve(
+    h: float, strides: int, t_final: float = 1.0, model: MathDescription | None = None
+) -> MultiCompartmentResult:
     geometry = realize_multi_compartment(_cell(), h=h, compartments={"cyto"}, resolution=round(2.0 / h * 8) + 1)
     return integrate_multi_compartment(
-        _model(),
+        model if model is not None else _model(),
         geometry,
         t_final=t_final,
         motion_membrane="pm",
@@ -119,6 +138,24 @@ def test_the_membrane_species_is_second_order_in_the_stride() -> None:
     coarse = np.abs(_solve(0.2, 5).fields["rho"].x.array - reference).max()
     fine = np.abs(_solve(0.2, 10).fields["rho"].x.array - reference).max()
     assert math.log2(coarse / fine) > 1.7
+
+
+def test_a_time_dependent_speed_keeps_the_membrane_species_second_order_in_the_stride() -> None:
+    # The speed a(t) = 0.2 (1 + sin 4t) reads sim.t, so the two half-moves differ (the constant speed's are equal and
+    # cannot see the front's timing, ADR 027 Context): the explicit midpoint rule's front and the stride's whole
+    # displacement as the species' mesh velocity (decisions 1 and 2). ρ against a fine-stride reference, as above.
+    # Measured: ρ's order 2.27 (5.8e-3 → 1.2e-3), u's 1.87 (1.1e-2 → 3.0e-3; ADR 015 found 1.15–1.45 for u, open);
+    # against the exact solution at 40 strides u 7.3e-3 (relative L2), ρ 5.0e-3.
+    model = _model(_A_OF_T, _R_OF_T)
+    reference = _solve(0.2, 40, model=model)
+    coarse, fine = _solve(0.2, 5, model=model), _solve(0.2, 10, model=model)
+    rho = [np.abs(r.fields["rho"].x.array - reference.fields["rho"].x.array).max() for r in (coarse, fine)]
+    assert math.log2(rho[0] / rho[1]) > 1.7, rho
+    u = [np.abs(r.fields["u"].x.array - reference.fields["u"].x.array).max() for r in (coarse, fine)]
+    assert math.log2(u[0] / u[1]) > 1.0, u
+    # and the exact solution, as the constant speed's at h = 0.2 (u 1.14e-2, ρ 7.8e-3 there)
+    u_error, rho_error = _errors(reference)
+    assert u_error < 2e-2 and rho_error < 1e-2, (u_error, rho_error)
 
 
 @pytest.mark.parametrize("strides", [3, 7])

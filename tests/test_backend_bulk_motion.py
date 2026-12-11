@@ -75,8 +75,9 @@ def test_boundary_follows_prescribed_motion() -> None:
     for _ in range(5):
         dp.step()
 
-    # Uniform radial growth: after 5 steps of factor (1+dt), boundary radius = 1.1^5.
-    assert np.allclose(_radii(dp)[boundary], 1.1**5, rtol=1e-9)
+    # Uniform radial growth: each step is the explicit midpoint rule's for r' = r (ADR 027 decision 1), a factor
+    # 1 + dt + dt²/2, so after 5 steps the boundary radius is 1.105^5 (forward Euler's 1.1^5 before).
+    assert np.allclose(_radii(dp)[boundary], 1.105**5, rtol=1e-9)
 
 
 # ---------------------------------------------------------------------------
