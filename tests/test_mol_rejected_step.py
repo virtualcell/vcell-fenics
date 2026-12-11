@@ -21,6 +21,7 @@ import pytest
 from vcell_fenics.backend import assemble
 from vcell_fenics.backend.geometry import make_disk_geometry
 from vcell_fenics.backend.reaction_diffusion import integrate_discrete_problem
+from vcell_fenics.backend.tolerances import ToleranceScaling
 from vcell_fenics.formalism.schema import (
     MathDescription,
     ParameterConstant,
@@ -31,7 +32,7 @@ from vcell_fenics.formalism.schema import (
 
 
 @pytest.mark.parametrize("scaling", ["species", "scalar"])
-def test_a_rejected_first_step_restarts_from_the_steps_start(scaling: str) -> None:
+def test_a_rejected_first_step_restarts_from_the_steps_start(scaling: ToleranceScaling) -> None:
     omega = 10.0
     md = MathDescription(
         geometry="disk",
