@@ -9,6 +9,7 @@ the scope is refused by name before a bundle is started.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -285,7 +286,12 @@ def test_the_cli_keeps_one_integrator_when_asked(tmp_path: Path) -> None:
     assert summary["run"]["strides"] == 2
 
 
-_E2 = Path(__file__).resolve().parents[2] / "vcell-core" / "conformance" / "math" / "resolved-cell.jsonl"
+_E2 = (
+    Path(os.environ.get("VCELL_CORE_DIR", Path(__file__).resolve().parents[2] / "vcell-core"))
+    / "conformance"
+    / "math"
+    / "resolved-cell.jsonl"
+)
 
 
 @pytest.mark.skipif(not _E2.exists(), reason="vcell-core's E2 document needs the sibling checkout")

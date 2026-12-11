@@ -441,6 +441,46 @@ Newest first. One entry per landed step or notable finding.
   the test a check of space only: ZV is now compared at t = 2.5 against its equilibrium (the root of the law, from
   the document's `v₀`, `a₀`, `k`); ZS stays at t = 1. The test is renamed `test_vcell_cores_e3_reaches_its_exact_area`.
 
+- **2026-12-10** — **The front update damps its odd–even mode (ADR 026, built).**
+  - **Built** (`backend/front_update.py`, `backend/moving_partition.py`):
+    - **The front law's kind** (decision 2), classified once when the partition is built and logged: `s * geom.normal`,
+      or `trace(v) + s * geom.normal` with `v` held at zero on the moving membrane by a Dirichlet-zero condition on
+      it; `s` reads neither `geom.normal` nor a solved velocity. A held front asserts `|trace(v)| ≈ 0` at every move.
+    - **The entropy corner rule** on normal-law fronts (decision 1), at compressing corners only, before the midpoint
+      combination; the factor capped at 4, the capped node moves counted in the log and the summary
+      (`front_corners_capped`). **The Akima slide** for them; other fronts keep the cubic-spline slide and no rule.
+    - **The front's loop on rank 0** (decision 6): ordered once from every rank's owned edges, gathered at every move,
+      the rule, the midpoint combination and the slide made there, and the displacement sent back to every rank's owned
+      and ghost nodes; the contact check runs there too. The slide and the contact check now run under MPI for every
+      partition front (amending ADR 025 decision 1 (a)).
+  - **Measured:**
+    - **E4-ZV without a tension**, Δt = 0.01, no remesh, to t = 2.5: the rear's sawtooth amplitude at most 0.00057,
+      0.00079, 0.00058 at h = 0.1, 0.075, 0.05 (main: up to 0.011), at most 2 sign flips in a 13-node window; at
+      t = 1.6 the area within 6.2e-4, 3.9e-4, 2.6e-4 and the centroid within 3.5e-4, 6.3e-4, 3.0e-4 of main's.
+    - **E4-ZV through the CLI** with remeshing, h = 0.1, Δt = 0.005: completes to t = 6 (main: front contact at
+      t = 4.42), 4 remeshes, no corner capped; speed 0.947 over t ≥ 1, peak `m` 13.5 at t = 6 (not compared with
+      vcell-core's speed, a separate question).
+    - **A seven-toothed cell under an outward normal front** (h = 0.05, Δt = 0.005): its area within 0.10 % of the
+      exact entropy solution's to t = 1.2 (main tangles at t = 0.295).
+    - **An L-shaped segmented cell** (ADR 025's moving_bleb stand-in): runs to t = 2 with one remesh and X + B kept to
+      4.5e-14; without the rule and slide it stops by self-contact at t = 0.96.
+    - **Akima against PCHIP** (decision 3): PCHIP puts the toothed front 3.1e-3 off the exact area at t = 1.2, past
+      the 0.3 % bound, so Akima is kept.
+    - **Under MPI**, two ranks against one, the disk with a rotation, a normal front and a trace-driven normal front
+      (analytic and image): every field node by node to 3.7e-13–6.1e-12 and the area to ≤ 3.1e-12, asserted below
+      1e-10 (before: the area to 1e-3, the
+      parallel run not sliding).
+    - **Regressions:** E4-ZV's transient order (area 3.18, 2.07), E4-ZS0's criteria, E3's time order, the moving
+      partition's exact-solution and remesh tests unchanged.
+  - **Found:**
+    - The box's bounds were reduced with the object `allreduce` (`MPI.MIN` of numpy arrays), which hangs under MPI; a
+      buffer `Allreduce` now.
+    - **Pre-existing:** `test_moving_cell.py::test_vcell_cores_e3_reaches_its_exact_area_at_t1[zv]` fails on main
+      too (the area 4.346293283 against the exact 4.346293346, 1.4e-8 relative, against a 1e-9 tolerance), with
+      main's own `MovingPartition`; not caused by ADR 026.
+  - **Not done:** E4-ZV under MPI (the moving cell is serial, ADR 023 decision 7); the mbsolver comparisons, whose
+    fronts are vector velocities on the single-domain path, which ADR 026 does not change.
+
 - **2026-12-10** — **ADR 027 accepted: a prescribed moving front, second order in time.**
   - **Found** (the FRAP comparison, branch `xval/frap-moving`): a disk translating at `(4, 5 sin 10t)` follows its
     exact path to first order on the single-domain route (y-centroid error 0.27, 0.024, 0.012 at Δt = 0.1, 0.01,
@@ -551,7 +591,7 @@ Newest first. One entry per landed step or notable finding.
     A second review (6 findings) tightened the normal-law classifier (the speed reads neither the normal nor `v`;
     ZV's `v = 0` checked on the membrane), the tolerances, the Akima/PCHIP arbiter, and the MPI gather.
   - **Decided** (Jim, 2026-12-10): decisions 1–6 as recommended.
-  - **Next:** the implementation.
+  - **Next:** built (the entry above).
 
 - **2026-12-10** — **A moving front's step ratio, logged and summarized (rear-edge remedy 2, accepted by Jim).**
   - **Built** (`backend/front_step.py`): each mesh move records `r = max |d_i| / ds_i` over the front's nodes, the

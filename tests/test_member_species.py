@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -570,7 +571,12 @@ def test_one_integrator_across_a_moving_membranes_strides_is_refused() -> None:
 
 # -- vcell-core's E2, when the sibling checkout is present ----------------------------------------------------
 
-_E2 = Path(__file__).resolve().parents[2] / "vcell-core" / "conformance" / "math" / "resolved-cell.jsonl"
+_E2 = (
+    Path(os.environ.get("VCELL_CORE_DIR", Path(__file__).resolve().parents[2] / "vcell-core"))
+    / "conformance"
+    / "math"
+    / "resolved-cell.jsonl"
+)
 
 
 @pytest.mark.skipif(not _E2.exists(), reason="vcell-core's E2 document needs the sibling checkout")

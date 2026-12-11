@@ -216,6 +216,8 @@ def run_model(
     advised = [False]
 
     def front_step_line(t: float, row: int) -> None:
+        for line in front_step.take_notes():  # e.g. the moving front's law (ADR 026 decision 2)
+            log(line)
         step = front_step.take_interval()
         if step is None:
             return

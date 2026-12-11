@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -33,7 +34,12 @@ from vcell_fenics.backend.multi_compartment import (
 from vcell_fenics.formalism import load_dict
 from vcell_fenics.formalism.geometry_schema import GeometryDescription, SubVolume, SurfaceClass
 
-_E4 = Path(__file__).resolve().parents[2] / "vcell-core" / "conformance" / "math" / "myosin-on-moving-cell.jsonl"
+_E4 = (
+    Path(os.environ.get("VCELL_CORE_DIR", Path(__file__).resolve().parents[2] / "vcell-core"))
+    / "conformance"
+    / "math"
+    / "myosin-on-moving-cell.jsonl"
+)
 
 # E3's front law (vcell-core `moving-resolved-cell.jsonl`), in area units: v0 = 2.5, a0 = π, k = 1.5
 VP = f"(2.5 * {math.pi} / region_size(cell) - 1.5 * (region_size(cell) - {math.pi}**3 / region_size(cell)**2))"
