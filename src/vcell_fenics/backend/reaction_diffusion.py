@@ -303,14 +303,20 @@ def _run_time_stepper(
         )
         ts.setMonitor(monitor)
 
+    # TS steps its own copy: `_set_state` writes every stage iterate into `state`'s vector, so a TS holding that
+    # same vector as its solution would restart a rejected step from the rejected iterate, not the step's start
+    solution = state.x.petsc_vec.copy()
     try:
-        ts.solve(state.x.petsc_vec)
+        ts.solve(solution)
+        solution.copy(state.x.petsc_vec)
     except PETSc.Error as original:  # re-express the failure in model terms (see backend/diagnostics)
         if (stopped := raised_by(original)) is not None:
             raise stopped from original
         if (reason := sign_check.explain(ts)) is not None:  # Newton's iterate crossed zero before any step
             raise DiffusionSignError(reason) from original
         raise SolveError(ts_failure_message(ts)) from original
+    finally:
+        solution.destroy()
     state.x.scatter_forward()
     steps, final_time = ts.getStepNumber(), float(ts.getTime())
     if monitor is not None:
