@@ -433,7 +433,7 @@ subvolumes meet. Design: [ADR 012](../decisions/012-image-geometry-realization.m
 
 Newest first. One entry per landed step or notable finding.
 
-- **2026-12-11** — **ADR 028 proposed: the moving partition in 3D** (Jim's option (a); reviewed once).
+- **2026-12-11** — **ADR 028 proposed: the moving partition in 3D** (Jim's option (a); reviewed twice).
   - **Found:** an analytic 3D partition runs only to its first tangle (`can_remesh` is 2D and serial): a sphere
     rotating in a box, species on both sides and on the membrane, h = 0.15, stopped at t = 0.3 with "the moving
     partition failed … the motion has tangled the mesh". A 3D image partition is refused before realization here
@@ -457,6 +457,11 @@ Newest first. One entry per landed step or notable finding.
     moving membrane with a conservative surface transfer and the per-compartment sliver transfer. The 3D image
     refusal stays until increment 2 passes on an image skeleton. A manufactured outside solution replaces the
     "exact" uniform fields; the kink abort reproduced (its membrane folds back, cos −1, which the fold check catches).
+  - **Reviewed a second time** (4 major, 4 minor; none disputed): increment 1's membrane size stop fires early (the
+    furrow at t ≈ 2.4 of 12 at h = 1, an expanding sphere at 1.46 R₀), so it serves 3D analytic cells that move nearly
+    rigidly; the membrane thresholds made relative to the as-built membrane (image membranes); a space-varying Robin
+    coefficient for the manufactured outside solution; increment 2's surface transfer questions (measure, unprojected
+    triangles, area kept) left to S5 explicitly; the Netgen child under `$TMPDIR` with `SOLVER-RELEASE.md` amended.
 
 - **2026-12-11** — **E3's ZV area test compared where it has settled.** vcell-core D129 (#193, commit 61dc073)
   changed ZV's front law to `v₀a₀/a − k(a − a₀)` and its exact area at t = 1 to 4.3463. Its transient decays at

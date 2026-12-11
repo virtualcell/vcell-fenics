@@ -1,16 +1,21 @@
 # ADR 028 — The moving partition in 3D
 
-**Date:** 2026-12-11, revised 2026-12-11 after an independent review (7 major, 2 minor findings, addressed below)
-**Status:** Proposed, reviewed once. Asked for by Jim on 2026-12-11 (option (a): remesh the whole 3D partition, so
+**Date:** 2026-12-11, revised twice on 2026-12-11 after independent reviews (first round 7 major and 2 minor
+findings, second round 4 major and 4 minor; both addressed below)
+**Status:** Proposed, reviewed twice. Asked for by Jim on 2026-12-11 (option (a): remesh the whole 3D partition, so
 that 3D moving-boundary models with species on both sides of the moving membrane, or on it, run past the point
 where the mesh degrades, on analytic and image geometries).
 
 **What this note proposes, in two increments** (decision 1):
 - **Increment 1: the tetrahedra renewed, the membrane kept.** The partition is refilled from its own skeleton, so
   every compartment and membrane is kept exactly and every transfer is exact. It carries a 3D partition past
-  tangles of the *volume* mesh: rotations, translations and moderate deformations of the cell. It does **not**
-  renew the moving membrane's own triangles, and a front that degrades them (the 3D furrow, Context) stops by name
-  when they do, earlier at a finer `h`. The 3D image refusal stays.
+  tangles of the *volume* mesh when the moving membrane moves **nearly rigidly** (a translating or rotating cell,
+  a slight change of shape). It does **not** renew the moving membrane's own triangles, and a front that stretches
+  or crowds them stops by name early: the 3D furrow at about t = 2.4 of 12 at h = 1 and t = 1.3 at h = 0.5 with the
+  first draft's thresholds, an expanding sphere at about 1.5 times its radius (Context). Who gains: **3D analytic**
+  moving-boundary models with species outside the cell or on its membrane whose cell moves mostly rigidly; VCell
+  refuses only 3D images (`threeDImageRefusal`), so these already reach the solver and today stop at their first
+  tangle. The 3D image refusal stays.
 - **Increment 2: the moving membrane renewed.** The moving membrane's surface is remeshed when it degrades, every
   other face kept, with a conservative surface transfer for its species and the per-compartment sliver transfer for
   the bulk. This is what a VCell user's 3D image cell with species outside it or on its membrane needs over a
@@ -34,7 +39,8 @@ where the mesh degrades, on analytic and image geometries).
 - ADR 012 (image realization: label field, SurfaceNets, Netgen), ADR 010 (a remesh starts a bundle segment), ADR 008
   (Netgen and libsupermesh, LGPL, in process).
 
-**Would amend:** `backend/partition_remesh.py` (a 3D skeleton, the 3D membrane transfer, MPI), `backend/
+**Would amend:** `SOLVER-RELEASE.md` rows 5 and 6 (the entrypoint also writes under `$TMPDIR`; the Netgen child in
+the smoke tests, decision 1.1), `backend/partition_remesh.py` (a 3D skeleton, the 3D membrane transfer, MPI), `backend/
 moving_partition.py` (a 3D contact check, the 3D triggers), `backend/multi_compartment.py` (none expected:
 its segment entry points are dimension-free, Context), `runner._run_moving_partition` (`can_remesh`) and
 `runner._refuse_a_3d_image_partition` (removed in increment 2), and, in `../vcell`,
@@ -160,6 +166,12 @@ normals' tangent planes, factor 0.5, no reprojection):
   reason ADR 016 gave for the 2D notch's cells.
 - **Unprojected tangential moves cut chords:** the slid runs lost 20 and 7 more units of volume than the unslid ones
   by t = 12 (3 % and 1 %).
+- **When the size and shape criteria fire** (the second reviewer's probe, `scratchpad/rev2_crit.py`, re-run here;
+  as built the longest edge is 1.37 h and the edge ratio 1.69): at h = 1, an edge longer than `2h` at t = 2.4, the
+  edge ratio past four times its as-built value at t = 6.45, quality below 0.1 at t = 11.0; at h = 0.5, at t = 1.3,
+  3.75 and 7.65, and an edge shorter than `h/4` at t = 9.1. An expanding sphere's longest edge passes `2h` at
+  `R/R₀ ≈ 2/1.37 ≈ 1.46` (*derived*). So the size criterion, not the shape one, is what ends increment 1, four to six
+  times earlier than the quality floor.
 - A rigid rotation or translation does not degrade the membrane at all; the probe's bulged and twisted spheres
   (below) degrade it moderately.
 - ADR 016 decision 8 named this the 3D blocker (`016-*.md` 268–279): the labelled-surface mesher keeps the
@@ -234,7 +246,8 @@ beside each face, the normal oriented from `pairs[:, 0]` into `pairs[:, 1]` by t
    | Membrane transfer | identity (3 (a)) | surface supermesh for every membrane (3 (b)) | surface supermesh for the moving membrane (3 (b)); the others identity |
    | Nodes | as realized | 6.7–8.7× (ADR 025) | as realized, plus the membrane remesher's |
    | What exists | `_netgen_from_surfaces`; probe above | `extract_boundary`, `_realize_label_partition` | the refill; `remesh_3d`'s surface pipeline; no surface remesher for a partition, no 3D surface transfer |
-   | Runs the 3D furrow to its end | no: stops near t = 8–10 (Context) | yes (*inferred*) | yes (*inferred*) |
+   | Runs the 3D furrow to its end | no: stops by the size criterion at t ≈ 2.4 (h = 1), 1.3 (h = 0.5) (Context) | yes (*inferred*) | yes (*inferred*) |
+   | Moving membrane on the box or at a junction | yes | yes | (c1) no (a closed enclosed region is needed); refused anyway by `membrane_shape` (decision 7) |
 
    - **(a) Refill from its own skeleton.** Every parent face between two regions, and every box face, becomes a 3D
      `LabelBoundary` triangle built from the parent's own vertex array (junction curves and box edges shared), sides
@@ -255,8 +268,10 @@ beside each face, the normal oriented from `pairs[:, 0]` into `pairs[:, 1]` by t
        (nested compartments included, as one label), SurfaceNets at the lattice, projected and snapped onto the old
        surface, the enclosed volume restored (`remesh_3d.py` 1–46). It exists and is tested on the 3D furrow; but its
        new surface must not come within a lattice cell of a nested membrane or the box, which the contact stop
-       (decision 4) must then guarantee with a margin of a lattice cell, not `h/4`; and its lattice at `h/2` is what
-       multiplies nodes.
+       (decision 4) must then guarantee with a margin of a lattice cell, not `h/4` (still open); and its lattice at
+       `h/2` is what multiplies nodes. It is feasible only because the moving membrane must be one closed surface
+       (`membrane_shape`, decision 7), which excludes a moving membrane on the box or at a junction curve: the
+       single-domain lattice has no box faces and one label.
      - **(c2) local surface operations:** split long edges, collapse short ones, flip edges toward better triangles,
        and smooth tangentially, every vertex placed on a smooth local reconstruction of the old surface (a quadric or
        vertex-normal patch), the enclosed volume restored by a normal offset. Close to the old surface and to `h`;
@@ -265,14 +280,15 @@ beside each face, the normal oriented from `pairs[:, 0]` into `pairs[:, 1]` by t
    *Recommendation: staged, (a) then (c).*
    - **Increment 1, (a)**, with the guards of decisions 1.1 and 5. Everything in it is also needed by (c): the 3D
      skeleton, the refill, the rank-0 gather, the triggers, the segments, the contact stop, the out-of-process
-     Netgen. It is exact, so it is the reference against which (c)'s inexact transfers are measured; and it already
-     carries the motions that keep the membrane (a translating or rotating cell, moderate shape change). A front
-     that degrades the membrane stops by name (decision 5), not by a tangle.
+     Netgen. It already carries the motions that keep the membrane (a translating or rotating cell, a slight change
+     of shape). A front that degrades the membrane stops by name (decision 5), not by a tangle.
    - **Increment 2, (c)**, its surface remesher chosen by S5 and recorded as an amendment here; the conservative
      surface transfer (decision 3 (b)) and the per-compartment sliver transfer (decision 2 (b)) come with it. It is
      required before the 3D image refusal is lifted (decision 7).
    - **Not (c) directly:** it would put the two inexact transfers, the only new numerical pieces, in the same
-     increment as the infrastructure, with nothing exact to test them against.
+     increment as the infrastructure, so a failure could be either. Increment 1 is *not* the reference for those
+     transfers (it stops on exactly the fronts that need them); their references are the manufactured convergence
+     test, the single-domain furrow run (for the inside species) and the coinciding-surface tests (decision 8).
    - **Not (b):** it disturbs every region at every remesh to renew one surface.
    - **Not a slide** as the renewal: measured not to hold the furrow's triangles (Context, decision 4).
 
@@ -284,10 +300,15 @@ beside each face, the normal oriented from `pairs[:, 0]` into `pairs[:, 1]` by t
      collapsed triangle, `_check_not_degenerate`; no fold sharper than `_MAX_FOLD_COS`). The probe's abort would have
      been caught by the fold check; one case.
    - **(b) The pre-checks, and the refill in a freshly spawned interpreter** on rank 0 that imports only `numpy` and
-     `netgen.meshing`, with the PMI and MPI environment variables removed, the skeleton and the result passed
-     through files in the run's scratch directory. An abort or a signal becomes a named stop with Netgen's last
-     lines. Startup 0.12–0.13 s (*measured*), plus writing and reading the arrays (*inferred* well under a second at
-     640k tetrahedra).
+     `netgen.meshing`, launched with `sys.executable`, with the PMI and MPI environment variables removed, the
+     skeleton and the result passed through files in a `tempfile` directory under `$TMPDIR`. The runner has no scratch
+     directory of its own (*checked*: none in `runner.py`); under SlurmProxy `TMPDIR=/solvertmp` is a bind of the job's
+     scratch, and `/tmp` under `--containall` is a small tmpfs (`SOLVER-RELEASE.md` 32–35). So `SOLVER-RELEASE.md` row
+     5's contract ("writes only to the results directory and a writable JIT cache") is amended to add `$TMPDIR`, and
+     the child is exercised in CI smoke tests (c) and (d) under Apptainer `--containall` (row 6). An abort or a signal
+     becomes a named stop with Netgen's last lines; rank 0 broadcasts the outcome before the collective that
+     distributes the new mesh, so no rank waits in it. Startup 0.12–0.13 s (*measured on macOS arm64 only*), plus
+     writing and reading the arrays (*inferred* well under a second at 640k tetrahedra).
    - *Recommendation: (b).* The same risk exists in the in-process image realization (`realize.py` 1490–1498 guards
      collapsed triangles only); moving it out of process too is Not decided here.
    - A failure stops the run by name, as in 2D, with its own wording: `_netgen_from_surfaces`'s messages ("the image
@@ -306,8 +327,11 @@ beside each face, the normal oriented from `pairs[:, 0]` into `pairs[:, 1]` by t
      now lies outside carries the inside's mass, which goes back to the inside's new boundary nodes beside it.
      `Transfer3D` returns each old-only sliver's mass to its own region's new boundary, facing the same way
      (*checked*, its docstring 23–37), so applied per compartment it keeps each compartment's total; the
-     concentration beside the membrane changes by the sliver's share (*inferred*). Its "facing its way" test with
-     slivers on both sides of one membrane is untested. The other compartments keep (a).
+     concentration beside the membrane changes by the sliver's share (*inferred*). A new node in a new-only sliver
+     (covered by no old cell) takes the nearest covered node's value, an extrapolation carrying no old mass, and the
+     lumped variant's extrapolated mass is taken back from that node's neighbourhood (`take_back`, its docstring
+     21–34). Its "facing its way" test with slivers on both sides of one membrane is untested. The other compartments
+     keep (a).
 
    *Recommendation: (a), then (b) in increment 2.*
 
@@ -322,9 +346,19 @@ beside each face, the normal oriented from `pairs[:, 0]` into `pairs[:, 1]` by t
      triangle, the new triangles near it (an R-tree on bounding boxes; `rtree` is already a libsupermesh dependency,
      ADR 016) projected into its plane and intersected there with libsupermesh's planar triangle intersection, `B`
      assembled with the P1 kernel on each piece (the common-refinement transfer of Jiao and Heath 2004, *second
-     hand*). It conserves in the projected frame; the area gap between the two surfaces (the new one cuts or adds
-     slivers of surface) is closed by a local correction near where it arises, as `Transfer3D` does in the bulk, not
-     by one global factor. Again no dilution. (c) A lumped nearest-patch transfer: first order, simpler, a fallback.
+     hand*). What it must settle, **decided by S5 and recorded as an amendment** before increment 2's code:
+     - **The measure.** Projection into an old triangle's plane changes the new triangles' area by `O(h² κ)`
+       everywhere a curved surface is remeshed, not only at slivers; `B` is assembled on the old triangles' measure
+       and `M` on the new surface's, and the difference is closed by a local correction near where it arises, as
+       `Transfer3D` does in the bulk, not by one global factor.
+     - **New triangles that project onto no old triangle** (a folded or tightly curved neck): they take the nearest
+       old triangle's values, an extrapolation with no old mass, the mass then corrected locally as above.
+     - **No remesh-induced dilution.** Keeping `∫ ρ dA` while the remesh changes the membrane's area changes the mean
+       density by `A_old / A_new`, which is a dilution the remesh made. (c1) restores the enclosed *volume*, not the
+       area, so it would cause one; (c2) keeps the area to `O(h² κ)` (*inferred*). The membrane remesh must keep the
+       area to a stated bound (`|A_new / A_old − 1|` asserted and logged at each remesh), or restore it; S5 measures
+       it for both.
+     (c) A lumped nearest-patch transfer: first order, simpler, a fallback.
 
    *Recommendation: (a), then (b) in increment 2.*
 
@@ -360,13 +394,22 @@ beside each face, the normal oriented from `pairs[:, 0]` into `pairs[:, 1]` by t
      **with no absolute floor.** The single-domain trigger's 1° floor (`_SLIVER_FLOOR_DEGREES`, `ale.py` 100–143)
      would fire at once on a refill whose kept small skeleton triangles give it a dihedral under 1° (the probe's fresh
      smallest tetrahedron 5.5e-9), and remesh every step: the 3M2 failure the relative test was made to avoid
-     (tracker, 3M2 findings). A fresh mesh whose smallest dihedral is itself tiny is logged, with where.
-   - **The moving membrane, by shape and by size,** from its triangles against the as-built membrane (the realized
-     one, or the last membrane remesh):
-     - shape: any triangle's quality `4√3·A / Σℓ²` below 0.1 (the probe refilled at 0.26);
-     - size: any edge longer than `2h` or shorter than `h/4`, or the longest-to-shortest edge ratio grown past four
-       times its as-built value. Shape alone misses an expanding sphere, whose quality is constant while its edges
-       grow as `R/R₀`, and lets the furrow's edge ratio reach 14–55 before the quality fires (Context).
+     (tracker, 3M2 findings). A fresh mesh whose smallest dihedral is itself tiny is logged, with where. Without the
+     floor, the inversion guard still holds (`CellOrientation`: undo, remesh, redo, then `FrontCannotAdvance`). Since
+     the refill keeps the skeleton, each fresh mesh's smallest dihedral, and with it the relative baseline, may drift
+     down across refills; S1 logs that series.
+   - **The moving membrane, by shape and by size, every threshold relative to the as-built membrane** (the realized
+     one, or the last membrane remesh). Absolute thresholds would fire at t = 0 on a label-route or image membrane,
+     whose SurfaceNets and Taubin edges include some under `h/4` as built (the second review; *inferred* from
+     `label_surfaces.py`'s per-lattice-cell vertices, not measured here):
+     - shape: the smallest triangle quality `4√3·A / Σℓ²` below a fraction of its as-built smallest (with 0.1 as a
+       floor below which no fill is attempted; the probe refilled at 0.26);
+     - size: the longest edge grown past a factor of its as-built longest, the shortest shrunk below a factor of its
+       as-built shortest, or the longest-to-shortest ratio grown past a factor of its as-built value. Shape alone
+       misses an expanding sphere, whose quality is constant while its edges grow as `R/R₀`, and lets the furrow's
+       edge ratio reach 14–55 before the quality fires (Context).
+     - The factors are set by S2 on analytic and image membranes. The first draft's absolute `2h` and `h/4` correspond,
+       on the CSG sphere, to a factor of about 1.46 on the longest edge (Context's timings).
      - In increment 1 either is a **named stop**: "the moving membrane's surface mesh has degraded at t = … (…); the
        3D partition does not yet remesh its moving membrane". In increment 2 it triggers the membrane remesh.
      - Increment 1's stop comes earlier at a finer `h` (Context), so increment 1 does not support refinement studies
@@ -426,18 +469,28 @@ beside each face, the normal oriented from `pairs[:, 0]` into `pairs[:, 1]` by t
      - **An unmoved remesh:** every field reproduced (the same polyhedra; linear fields exact, totals to round-off).
      - **A nested static compartment** (a nucleus inside a translating cell): its surface and its species' values
        identical, bit for bit, across every remesh.
-     - **A manufactured solution on both sides** (there is none, even in 2D: `test_moving_partition_exact.py` 1–12
-       covers the inside and the membrane with a source and a Robin flux). The membrane expanding as a sphere,
-       `R(t) = R₀ + a t`; the inside and the membrane as in the 2D test, in 3D; the outside a manufactured
-       `u_out = e^{−t} (2 + cos πx cos πy cos πz)` on the box `[-1, 1]³`, whose normal derivative vanishes on every box
-       face (no-flux walls), driven by its source `F = ∂_t u − D Δu` and coupled through the same Robin flux on its side
-       of the membrane. A uniform outside field would not do: under ADR 013's material at rest with no-flux walls it is
-       swept and concentrated (ADR 014 decision 3), and a uniform field shows no rates. With a fixed number of forced
-       remeshes, the same at every refinement, it converges at its rates. Added as an `mms/` case too.
+     - **A manufactured convergence test on both sides** (not an exact discrete solution; there is none on both
+       sides, even in 2D: `test_moving_partition_exact.py` 1–12 covers the inside and the membrane with a source and a
+       Robin flux). The membrane expanding as a sphere, `R(t) = R₀ + a t`; the inside and the membrane as in the 2D
+       test, in 3D. The outside a manufactured `u_out = e^{−t} (2 + cos πx cos πy cos πz)` on the box `[-1, 1]³`, whose
+       normal derivative vanishes on every box face (no-flux walls), driven by its source `F = ∂_t u − D Δu`. On the
+       sphere it is not radial, so its coupling needs a **space-varying** Robin coefficient: with `n` the outside
+       compartment's outward normal at the membrane (into the cell, `v·n = −a`), the total flux relative to the moving
+       membrane (ADR 014 decision 3) `D ∂ₙu_out + (v·n) u_out = c_out(x, t) trace(u_out)`, so
+       `c_out = (D ∂ₙu_out + (v·n) u_out) / u_out`, finite since `u_out ≥ e^{−t} > 0`. The membrane's source carries
+       both exchanges, `−c(t) trace(u) − c_out(x, t) trace(u_out)` with the signs of what it gives up, plus the known
+       remainder that keeps `ρ` exact, now space-varying. A uniform outside field would not do: under ADR 013's
+       material at rest with no-flux walls it is swept and concentrated (ADR 014 decision 3), and it shows no rates.
+       **Short enough to stay inside increment 1:** R₀ = 0.5, a = 0.2 reaches the size stop near t = 1.2 (`R/R₀ ≈ 1.46`)
+       and the box as `R → 1`; the test runs to t = 0.5 (`R/R₀ = 1.2`), with `a` and the end time parameters. With a
+       fixed number of forced remeshes, the same at every refinement, it converges at its rates. Added as an `mms/`
+       case too.
      - **The membrane stop:** the furrow front on a ball with an outside and a membrane species stops by name with the
-       shape or size criterion, before any tangle; an expanding sphere stops by the size criterion.
+       size criterion, before any tangle; an expanding sphere stops by the size criterion; a label-route (image)
+       membrane does not stop at t = 0 (the thresholds are relative).
      - **The Netgen child:** a kinked skeleton (the probe's) is refused by the fold check; a skeleton forced past it
-       stops by name when the child aborts, and the run's other ranks end cleanly.
+       stops by name when the child aborts, and the run's other ranks end cleanly (under `mpiexec -n 2`); the child
+       runs in CI smoke tests (c) and (d), Apptainer `--containall` with `TMPDIR=/solvertmp`.
      - **MPI:** the rotating sphere under `mpiexec -n 2` through a remesh, against serial to the transfer's tolerance.
      - **Cost:** per remesh, the gathered size and the refill, transfer and solver-rebuild times in the log; one case
        at about 500k tetrahedra recorded in the tracker, with rank 0's peak memory.
@@ -462,17 +515,21 @@ membrane identity wired into `_run_moving_partition` for 3D serial:
 
 - **S1. The rotating sphere** at h = 0.15 and 0.1 to t = 2: remesh count, per-remesh cost (refill with the child's
   overhead, rebuild, transfer, solver rebuild separately), totals, the fresh mesh's smallest dihedral and volume, and
-  whether the next tangle comes at a similar interval (no remesh loop without the 1° floor).
+  whether the next tangle comes at a similar interval (no remesh loop without the 1° floor); the series of fresh
+  smallest dihedrals across refills (decision 5).
 - **S2. The membrane criteria on real skeletons:** the furrow front on a realized partition, analytic and **image**,
   no slide: membrane shape and size against time, the time each criterion fires, against when the tetrahedra tangle;
-  and how far an image skeleton's starting quality sits below a CSG sphere's.
+  how far an image skeleton's starting quality and edge spread sit from a CSG sphere's; and the relative factors of
+  decision 5.
 - **S3. Netgen on degraded skeletons:** more cases like the kink (folds, near-collapsed triangles, near-touching
   surfaces): which pre-check catches each; the child process turning an abort into a named stop.
 - **S4. Scale:** the 3D image fixture (`tests/fixtures/simtask/image3d_SimID_274630052_0__0.simtask.xml`) or a
   synthetic segmented cell at about 500k tetrahedra: refill and transfer time, rank 0's peak memory.
-- **S5 (before increment 2). The membrane remesher:** (c1) and (c2) on the furrow's degraded membrane and an image
-  membrane: the new surface's distance from the old, its triangles' quality and size, node counts, the enclosed
-  volume, and clearance from a nested membrane; and a first surface-supermesh transfer between the two.
+- **S5 (before increment 2). The membrane remesher and its transfer:** (c1) and (c2) on the furrow's degraded
+  membrane and an image membrane: the new surface's distance from the old, its triangles' quality and size, node
+  counts, the enclosed volume **and the area** (`A_new / A_old`), and clearance from a nested membrane; and a first
+  surface-supermesh transfer between the two, with decision 3 (b)'s measure, unprojected triangles and area bound
+  settled and recorded as an amendment.
 
 ## Not decided here
 
@@ -506,16 +563,34 @@ t = 0.3 stop. Each finding was checked here before it was acted on.
 No finding is disputed. One addition beyond the review: the slide probe shows that a fixed-connectivity slide cannot
 follow a shrinking neck, which is why decision 1 recommends a membrane remesh, not a slide, as the renewal.
 
+### Second round (2026-12-11): the staged revision (`90d4987`)
+
+A second independent reviewer read the revision and its sources. It found the staging coherent and decision 1.1
+and the volume trigger close to ready, and confirmed the 2D Robin form, ADR 014 decision 3's relative flux, that
+VCell's refusal covers images only, `SOLVER-RELEASE.md`'s `TMPDIR` rules, the rotation's amplification and the box's
+no-flux condition. Each finding was checked here before it was acted on; none is disputed.
+
+| # | Severity | Finding | Done |
+|---|---|---|---|
+| 1 | major | The size criterion stops increment 1 four to six times earlier than the note said: the furrow at t = 2.4 (h = 1) and 1.3 (h = 0.5) by an edge past `2h`, an expanding sphere at `R/R₀ ≈ 1.46`. Say increment 1 carries near-rigid motion, and who gains. | Confirmed: `rev2_crit.py` re-run, same times. Status, Context and decision 1's table corrected; increment 1 named for 3D analytic models with species outside or on the membrane whose cell moves mostly rigidly (VCell refuses only images). |
+| 2 | major | Make every size threshold relative to the as-built membrane: a label-route or image membrane has edges under `h/4` as built, so absolute thresholds fire at t = 0. | Agreed (the image edges *inferred* from SurfaceNets, not measured). Decision 5's shape and size tests are relative; S2 sets the factors; a test that an image membrane does not stop at t = 0. |
+| 3 | major | The manufactured outside is not radial on a sphere: it needs a space-varying Robin coefficient, and the membrane's source a space-varying remainder; R₀ = 0.5, a = 0.2 hits the size stop near t = 1.2; call it a manufactured convergence test. | Agreed. `c_out(x, t) = (D ∂ₙu_out + (v·n) u_out) / u_out` with the outside normal's sign, the membrane's source carrying both exchanges and the remainder; the run ends at t = 0.5 (`R/R₀ = 1.2`), parametrized; renamed. |
+| 4 | major | Increment 2's surface transfer: specify it or leave it to S5 explicitly — the measure (projection changes area by `O(h²κ)` everywhere), new triangles that project onto nothing, and (c1)'s volume restore changing the area, a remesh-induced dilution; how 2 (b)'s new-only slivers get values. | Decision 3 (b) lists the three questions and leaves them to S5, recorded as an amendment before increment 2's code; an area bound `|A_new/A_old − 1|` required and logged; S5 measures the area. Decision 2 (b): new-only nodes extrapolated from the nearest covered node with no mass, the lumped variant's extrapolated mass taken back (`take_back`, *checked*). |
+| 5 | minor | (c1) is feasible only because `membrane_shape` excludes moving membranes on the box or at junctions; the `δ` margin near nested membranes stays open. | Said in (c1) and decision 1's table; the margin marked open. |
+| 6 | minor | The runner has no scratch directory: use `tempfile` under `$TMPDIR`, amend `SOLVER-RELEASE.md` row 5's contract, broadcast before the distributing collective, `sys.executable`, startup measured on macOS only, the child in CI smoke (c) and (d). | Confirmed (no scratch directory in `runner.py`; row 5 and lines 32–35 read). All done in decision 1.1; `SOLVER-RELEASE.md` added to Would amend. |
+| 7 | minor | Without the 1° floor the inversion guard remains, but the fresh smallest dihedral may drift down across refills, and the baseline with it. | Said in decision 5; S1 logs the series. |
+| 8 | minor | Increment 1 cannot be the reference for the membrane transfer (it stops on those fronts); the references are the manufactured test, the single-domain furrow run and the coinciding-surface tests. | Agreed; decision 1's "Not (c) directly" corrected. |
+
 ## References
 
 - **This repository** at `fcdf62b`: `backend/moving_partition.py`, `backend/partition_remesh.py`,
   `backend/multi_compartment.py`, `backend/remesh_3d.py`, `backend/realize.py`, `backend/label_surfaces.py`,
   `backend/membrane_shape.py`, `backend/ale.py`, `backend/discrete.py`, `core/supermesh.py`,
   `core/supermesh_transfer_3d.py`, `core/surface_remap.py`, `core/surface_remap_mesh.py`,
-  `core/region_remesh_netgen.py`, `runner.py`, `tests/test_moving_partition_remesh.py`,
+  `core/region_remesh_netgen.py`, `runner.py`, `SOLVER-RELEASE.md`, `tests/test_moving_partition_remesh.py`,
   `tests/test_image_moving_3d.py`, `docs/modeling/conservative-surface-remap.md`, `ACKNOWLEDGEMENTS.md`; ADRs 010,
   012, 014, 015, 016, 025, 026, 027; the tracker's 3D moving-boundaries section.
-- **Probes** (this session's scratchpad, not committed): `furrow_q.py` (the reviewer's), `furrow_slide.py`,
+- **Probes** (this session's scratchpad, not committed): `furrow_q.py` and `rev2_crit.py` (the reviewers'), `furrow_slide.py`,
   `spike/skel3d.py`.
 - **`../vcell`**, branch `fenics/image-moving-boundaries` at `930c7b4d06`:
   `vcell-core/src/main/java/org/vcell/solver/fenics/FenicsSolver.java` 324–412 (*read*).
