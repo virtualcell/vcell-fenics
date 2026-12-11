@@ -45,7 +45,7 @@ from lxml import etree
 from pyvcell.vcml.vcml_reader import VcmlReader
 
 from vcell_fenics.cli import ModelInput, _import_vcell
-from vcell_fenics.pyvcell_bridge.simtask import _front_velocities, _tag
+from vcell_fenics.pyvcell_bridge.simtask import _tag, front_velocities_of
 from vcell_fenics.results import Bundle
 from vcell_fenics.runner import RunOptions, run_model, uniform_output_times
 
@@ -68,7 +68,7 @@ def main() -> None:
     app = biomodel.applications[0]
     root = etree.parse(str(source)).getroot()
     spec = next(e for e in root.iter() if _tag(e) == "SimulationSpec" and e.get("Name") == app.name)
-    (front,) = _front_velocities(next(e for e in spec if _tag(e) == "MathDescription"))
+    (front,) = front_velocities_of(next(e for e in spec if _tag(e) == "MathDescription"))
     geometry, math = _import_vcell(app.geometry, app.math_description, front_velocity=front)
     membrane = next(s for s in math.subdomains if s.kind == "surface")
     print(f"front on {membrane.name}: {membrane.motion}")

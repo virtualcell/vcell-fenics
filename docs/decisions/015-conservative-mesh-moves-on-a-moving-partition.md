@@ -57,6 +57,8 @@ different rates, so totals drifted at first order in the stride. The test
    the stride's integration (Strang's symmetric split) recovers the accuracy. Each half carries the moments
    (decision 1), so conservation is unchanged. The membrane's velocity is read at the end time of each half
    (the stride's midpoint, then its end).
+   *Superseded in part by ADR 027 (accepted 2026-12-11):* the front is now read at each half's **start** (`tⁿ`,
+   `t^{n+½}`) and combined by the explicit midpoint rule, the second half `2F₂ − F₁`; the split itself is kept.
 
    *Recommendation and decision: yes.* Measured against an exact solution (Verification): about 3× more
    accurate than the old scheme at the finest level, and second order in time for the membrane species.
