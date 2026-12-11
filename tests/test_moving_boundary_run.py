@@ -248,12 +248,13 @@ def test_the_3d_furrow_mid_plane_follows_the_exact_waist(tmp_path: Path) -> None
 
 @pytest.mark.integration
 def test_the_3d_furrow_mid_plane_follows_the_exact_waist_at_the_models_mesh_size(tmp_path: Path) -> None:
-    # the model's own h = 0.645: 0.012 / 0.041 / 0.259 / 0.324 off at t = 0 … 3 under the explicit midpoint rule (ADR
-    # 027), against 0.012 / 0.038 / 0.167 / 0.246 before (unprojected 0.034 / 0.037 / 0.173 / 0.173), about two
-    # minutes. Not the motion's time error: each node follows ρ' = −e^{−y²/0.25} tanh(ρ/5) on its own, whose error at
-    # Δt = 0.1 is 2e-5 by the rule against 0.009 by the forward Euler before; the run remeshes five times (t = 0.8, 1.5,
-    # 1.6, 2.6, 2.7) against four (0.8, 1.5, 2.4, 2.5), and each remesh blunts the coarsely resolved groove. The bound
-    # was 0.3 (ADR 027 decision 5 asked for it re-checked; raised, a question for review)
+    # the model's own h = 0.645: 0.012 / 0.041 / 0.169 / 0.304 off at t = 0 … 3 under the explicit midpoint rule (ADR
+    # 027), against 0.012 / 0.038 / 0.167 / 0.246 before (unprojected 0.034 / 0.037 / 0.173 / 0.173), a few minutes.
+    # Remesh-driven, not the motion's time error: each node follows ρ' = −e^{−y²/0.25} tanh(ρ/5) on its own (error
+    # 2e-5 at Δt = 0.1 by the rule, 0.009 by the forward Euler before), and at Δt = 0.05 the waist is 0.052 / 0.055 /
+    # 0.187 off — not a smooth function of Δt, but of when the four remeshes fall (t = 0.8, 1.5, 2.6, 2.7 at Δt = 0.1;
+    # the one at 2.7 because the fresh mesh's own smallest dihedral angle, 0.81°, is under `ale`'s 1° sliver floor).
+    # The bound was 0.3 (ADR 027 decision 5 asked for it re-checked)
     for t, error in _furrow_waist_errors(tmp_path, 0.645):
         assert error < 0.35, (t, error)
 

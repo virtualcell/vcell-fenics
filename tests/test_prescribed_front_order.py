@@ -404,7 +404,8 @@ def test_a_front_that_reads_a_species_is_predicted_at_its_midpoint(
     errors = [abs(a - areas[-1]) for a in areas[:-1]]
     assert all(order >= 1.5 for order in _orders(errors)), (errors, _orders(errors))
     # the negative control: the predictor switched off, the second evaluation reading Xⁿ (carried to the midpoint
-    # mesh), against the same reference. Measured: CONTROL
+    # mesh), against the same reference. Measured: 5.9e-3 / 2.9e-3 / 1.5e-3, orders 1.01 / 1.01: first order, 24–62x
+    # the predicted errors
     with monkeypatch.context() as patch:
         patch.setattr(moving_partition, "front_reads_species", lambda velocity, species: False)
         lagged = [
