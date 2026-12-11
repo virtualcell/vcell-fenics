@@ -30,7 +30,7 @@ nodes' velocity).
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from typing import Any
 
 import numpy as np
@@ -76,13 +76,19 @@ SCHEME = "front: explicit midpoint (tⁿ, t^{n+½}); species: symmetric split on
 SCHEME_PREDICTED = SCHEME + ", a midpoint predictor for the front's species"
 
 
+def front_reads_species(velocity: str, species: Collection[str]) -> bool:
+    """Whether a front's velocity expression reads any of ``species`` (by `trace(X)`): then a prescribed stride
+    predicts the species at its midpoint before the second evaluation (ADR 027 decision 1)."""
+    return reads(parse(velocity), frozenset(species))
+
+
 def prescribed_front_scheme(md: MathDescription, membrane: str) -> str:
     """The summary's name for the stride of the prescribed front on ``membrane`` (ADR 027 decision 6): with a midpoint
     predictor when its velocity reads a species (decision 1)."""
     sub = next(s for s in md.subdomains if s.name == membrane)
     velocity = prescribed_velocity(sub)
-    species = frozenset(v.name for v in md.variables)
-    return SCHEME_PREDICTED if velocity is not None and reads(parse(velocity), species) else SCHEME
+    species = [v.name for v in md.variables]
+    return SCHEME_PREDICTED if velocity is not None and front_reads_species(velocity, species) else SCHEME
 
 
 # a node of one mesh and its twin on another coincide to round-off (the submeshes copy the parent's geometry)
@@ -411,7 +417,7 @@ class MovingPartition:
         }
         # whether the front reads a species (`trace(X)`), known when it is compiled: only then does a prescribed
         # stride predict the species at its midpoint before the second evaluation (ADR 027 decision 1)
-        self.reads_species = reads(parse(velocity), frozenset(traces))
+        self.reads_species = front_reads_species(velocity, traces)
         self.membrane_velocity = fem.Function(V_m, name="v")
         self._velocity = fem.Expression(
             compile_expression(parse(velocity), CompileContext(mem_mesh, symbols)), V_m.element.interpolation_points
@@ -558,6 +564,7 @@ class MovingPartition:
         # a move `prepare` computed, for `apply`: its end time, the parent's displacement, and (rank 0, 2D) the
         # moved front in loop order
         self._prepared: tuple[float, np.ndarray, np.ndarray | None] | None = None
+        self._prepared_step: tuple[float, float, np.ndarray | None] | None = None  # its step ratio, for `apply`
         self._capped = 0  # the prepared move's capped corner nodes
         self._built_volume = np.abs(signed_cell_volumes(parent))
 
@@ -617,7 +624,9 @@ class MovingPartition:
         self.membrane_mesh_velocity.x.array[:] = displacement.ravel() / h
         nodes = self.membrane_velocity.function_space.dofmap.index_map
         ratio, node = step_ratio(here, displacement, self._front_edges, self._front_owned, index_map=nodes)
-        front_step.record(self._geometry.parent_mesh.comm, t_end, ratio, here[node] if node >= 0 else None)
+        # recorded when the move is applied (`apply`): a move prepared but left pending for a remesh is made afresh
+        # on the new mesh and recorded there, once (ADR 027 review)
+        self._prepared_step = (t_end, ratio, here[node].copy() if node >= 0 else None)
 
         self._front_copy.copy(self._front_value, displacement)
         self._extension.solve()
@@ -709,6 +718,10 @@ class MovingPartition:
                 mesh.geometry.x[:] = x
             raise MeshTangled(str(error)) from error
         front_step.record_capped(capped)  # an applied move's capped corner nodes (ADR 026 decision 3)
+        if self._prepared_step is not None:  # an applied move's step ratio (`front_step`)
+            step_end, ratio, point = self._prepared_step
+            self._prepared_step = None
+            front_step.record(self._geometry.parent_mesh.comm, step_end, ratio, point)
 
     def _apply(self, t_end: float, parent_displacement: np.ndarray, moved_front: np.ndarray | None) -> None:
         gdim = self._gdim
