@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
@@ -43,7 +44,12 @@ from vcell_fenics.backend.multi_compartment import MultiCompartmentGeometry, rea
 from vcell_fenics.formalism import load_dict
 from vcell_fenics.formalism.geometry_schema import GeometryDescription, SubVolume, SurfaceClass
 
-_E3 = Path(__file__).resolve().parents[2] / "vcell-core" / "conformance" / "math" / "moving-resolved-cell.jsonl"
+_E3 = (
+    Path(os.environ.get("VCELL_CORE_DIR", Path(__file__).resolve().parents[2] / "vcell-core"))
+    / "conformance"
+    / "math"
+    / "moving-resolved-cell.jsonl"
+)
 
 # E3's front law (vcell-core `moving-resolved-cell.jsonl`), in area units: v0 = 2.5, a0 = π, k = 1.5
 V0, A0, K = 2.5, math.pi, 1.5

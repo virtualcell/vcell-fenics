@@ -13,6 +13,7 @@ from __future__ import annotations
 import itertools
 import json
 import math
+import os
 from collections.abc import Callable
 from pathlib import Path
 
@@ -602,7 +603,12 @@ def test_contract_c_area_and_surface_elasticity_and_cortical_and_interfacial_ten
     assert np.abs(nodal[centres]).max() < 1e-13  # a fan centre is inside one cell: its forces cancel
 
 
-_VECTORS = Path(__file__).resolve().parents[2] / "vcell-core" / "conformance" / "mechanics" / "terms.jsonl"
+_VECTORS = (
+    Path(os.environ.get("VCELL_CORE_DIR", Path(__file__).resolve().parents[2] / "vcell-core"))
+    / "conformance"
+    / "mechanics"
+    / "terms.jsonl"
+)
 
 
 @pytest.mark.skipif(not _VECTORS.exists(), reason="vcell-core's conformance vectors need the sibling checkout")

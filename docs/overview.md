@@ -178,7 +178,9 @@ gate 5 (all 2D), a VCell solver (fv or mb) 5.
 8. `test_moving_partition_exact.py` (convergence to an exact solution; the membrane species second order in the
    stride); `test_moving_partition.py` (ligand kept to 1e-12). The CLI-level test asserts conservation to only
    1e-4. MPI: `test_moving_mpi.py` (two ranks, every total to 1e-12, the area as on one rank; it hung before the
-   ghost front nodes were filled from their owners, 2026-12-10); no slide, contact check or remesh in parallel.
+   ghost front nodes were filled from their owners, 2026-12-10); since ADR 026 the slide and the contact check run in
+   parallel on rank 0 (fields node by node as on one rank to ≤ 6.1e-12, asserted below 1e-10), the remesh does
+   not.
 9. 2D: Netgen + a supermesh projection (single domain); the partition's projection or lumped transfer
    (`test_moving_partition_remesh.py`, totals to 1e-12). 3D (ADR 025 decision 3.2): libsupermesh's projection
    over the old and new regions' overlap, the slivers' mass restored on the boundary layer only
@@ -227,7 +229,8 @@ gate 5 (all 2D), a VCell solver (fv or mb) 5.
 - **Local conservation is shown only where things move.** Fixed domains are continuous P1, tested on totals.
   The 3D remesh is locally conservative away from its boundary layer (ADR 025 decision 3.2).
 - **MPI in 3D is the single-domain moving path only** (remeshed on rank 0), and a moving partition in parallel
-  neither slides, checks contact nor remeshes (ADR 016 decision 8), so a parallel run stops at its first tangle.
+  slides and checks contact on rank 0 (ADR 026) but does not remesh (ADR 016 decision 8), so a parallel run stops at
+  its first tangle.
 - **Moving rows 8–12 are 2D-only** (untested or refused in 3D).
 - **No VCell oracle** for membrane species on a moving front, a moving cell with species, image moving
   boundaries, or any 3D moving case: mbsolver has no membrane state, no 3D and no images. Exact solutions and

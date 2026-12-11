@@ -98,7 +98,8 @@ It drives the fixed-domain paths:
 It also drives VCell moving boundaries: a prescribed front with species inside it, ALE with remeshing, in 2D
 and 3D (the tracker's "Moving boundaries" section), on analytic and image geometries (ADR 025; in 3D on the single-domain path, its
 species inside the front, remeshed on rank 0 under MPI with a locally conservative libsupermesh transfer), with membrane species (VCell's `Dilution`) on a moving partition in 2D, also under MPI
-(without the partition's slide and remesh).
+(with the partition's slide and contact check on rank 0, without its remesh). A 2D normal-law front on the partition
+moves with the entropy corner rule and an Akima slide (ADR 026).
 It runs a cell force balance (T9) with species on its member on a fixed skeleton, through the multi-compartment
 solver (ADR 021 decisions 3 and 8: the velocity solved before each stride, species beside the cell coupled across a
 held membrane), writing the velocity by component; and one cell moving in 2D, its membrane material or a growing

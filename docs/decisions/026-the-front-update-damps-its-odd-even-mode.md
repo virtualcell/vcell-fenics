@@ -254,6 +254,15 @@ solver; it is worth adding as a cross-validation case, not as this ADR's accepta
    - (c) Warn and run without the rule (and without the slide, as today).
    - *Recommendation: (a).*
 
+   - *Amended 2026-12-10 (implementation):*
+     - **Decision 3's interpolant:** Akima is kept. PCHIP puts the toothed front 3.1e-3 off the exact entropy area at
+       t = 1.2, past the 0.3 % bound, where Akima is within 1.0e-3; ZV's amplitude under Akima stays below 0.0008.
+     - **Decision 5's MPI test** uses the disk's normal and trace-driven normal fronts (the normal-law path) and its
+       rotation (the spline slide), node by node against one rank. E4-ZV cannot run under MPI: the moving cell is
+       serial (ADR 023 decision 7), so it is not in that test.
+     - **Decision 4's cross-validation:** the mbsolver comparisons' fronts are vector velocities on the single-domain
+       path, which this ADR does not change; they were not re-run.
+
 ## Not decided here
 
 - **E4-ZS's rear cusp** (the spike's option 4): the model's, for vcell-core (remedy 1); this ADR leaves free fronts

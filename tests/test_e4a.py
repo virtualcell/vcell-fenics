@@ -17,6 +17,7 @@ t = 2), the peak 13.3, `min m / mean` 0.048, `∫m` kept to 7e-15. The Δt and h
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -26,7 +27,12 @@ import pytest
 from vcell_fenics.cli import main
 from vcell_fenics.results import Bundle
 
-_E4 = Path(__file__).resolve().parents[2] / "vcell-core" / "conformance" / "math" / "myosin-on-moving-cell.jsonl"
+_E4 = (
+    Path(os.environ.get("VCELL_CORE_DIR", Path(__file__).resolve().parents[2] / "vcell-core"))
+    / "conformance"
+    / "math"
+    / "myosin-on-moving-cell.jsonl"
+)
 
 _GEOMETRY = """geometry_description:
   name: disk_in_medium

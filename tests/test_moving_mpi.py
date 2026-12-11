@@ -134,8 +134,10 @@ def test_a_moving_partition_runs_on_two_ranks(tmp_path: Path, kind: str, front: 
     Before the fixes this exercises, the partition matched every parent front node, ghosts included, to a
     membrane node on the same rank, so one rank raised and the other waited in a collective (a hang); the
     traces and the normal had the same rank-local matching, and the normal left out the membrane facets a rank
-    holds as ghosts. On more than one process the partition neither slides its membrane nodes nor remeshes (ADR
-    016 decision 8), so the comparison with the serial run (which slides) is to the slide's effect."""
+    holds as ghosts. Since ADR 026 decision 6 the front's loop is gathered on rank 0 under MPI, so the parallel run
+    slides its membrane nodes (with the entropy corner rule and the Akima slide for the normal-law fronts, the
+    spline slide for the rotation) and checks contact as the serial run does; it still does not remesh (ADR 016
+    decision 8). The two runs then differ only by the parallel solves' round-off."""
 
     from tests.image_moving_helpers import image_description
     from tests.test_moving_partition_remesh import _GEOMETRY, _math
@@ -177,5 +179,14 @@ def test_a_moving_partition_runs_on_two_ranks(tmp_path: Path, kind: str, front: 
     report["area"] = float(np.max(np.abs(area_two - area_one) / area_one))
     print(f"{kind} {front}, two ranks against one:", {k: f"{v:.2e}" for k, v in report.items()})
     assert area_one[-1] != pytest.approx(area_one[0], rel=1e-3) or front == "rotation"  # the normal fronts grow
-    assert report["area"] < 1e-3  # the slide's effect, serial only
-    assert max(report["u"], report["w"], report["rho"]) < 1e-2
+    assert report["area"] < 1e-10  # the same front update on rank 0 (ADR 026 decision 6); measured ≤ 3.1e-12
+    # the meshes now move alike, so every field is compared node by node (the interpolation `_field_l2` uses in a
+    # volume reaches across the cell's hole in the outer compartment and measures itself, not the run)
+    for domain, variable in (("cyto", "u"), ("ext", "w"), ("pm", "rho")):
+        xa, xb = one.coords(domain, last)[:, :2], two.coords(domain, last)[:, :2]
+        distance, index = cKDTree(xb).query(xa)
+        assert float(distance.max()) < 1e-10, (domain, float(distance.max()))
+        fa, fb = one.field(domain, variable, last), two.field(domain, variable, last)[index]
+        nodewise = float(np.sqrt(np.mean((fb - fa) ** 2)) / np.sqrt(np.mean(fa**2)))
+        print(f"  {variable}: node by node {nodewise:.2e}")
+        assert nodewise < 1e-10, (variable, nodewise)  # measured 3.7e-13 to 6.1e-12
