@@ -55,7 +55,14 @@ from vcell_fenics.backend.discrete import (
     signed_cell_volumes,
 )
 from vcell_fenics.backend.front_step import edges_of, step_ratio
-from vcell_fenics.backend.front_update import FrontLaw, entropy_corner, front_law, ordered_loop, slide_akima
+from vcell_fenics.backend.front_update import (
+    FrontLaw,
+    entropy_corner,
+    front_law,
+    mentions_normal,
+    ordered_loop,
+    slide_akima,
+)
 from vcell_fenics.backend.geometry import prescribed_velocity
 from vcell_fenics.backend.interface_coupled import _param_symbols
 from vcell_fenics.formalism.parser import parse
@@ -409,7 +416,6 @@ class MovingPartition:
             gathered = self._loop.gather(mem_xyz)
             if gathered is not None:
                 front_as_built = gathered[0]
-                self._fractions = _arc_fractions(front_as_built)
             solved = frozenset(vector_traces or {})
             held = frozenset(
                 name
@@ -432,6 +438,12 @@ class MovingPartition:
                     "(vcell-fenics ADR 026)"
                     if self.law is not None
                     else "not a normal-law front, moved with the cubic-spline slide (vcell-fenics ADR 026 decision 2)"
+                    + (
+                        "; its law reads geom.normal but is not one of the accepted forms (s * geom.normal, "
+                        "trace(v) ± s * geom.normal with v held at 0 on it)"
+                        if mentions_normal(velocity)
+                        else ""
+                    )
                 )
             )
 
@@ -497,20 +509,28 @@ class MovingPartition:
             hi = np.empty(gdim)
             comm.Allreduce(parent_xyz.min(axis=0) if parent_xyz.size else np.full(gdim, np.inf), lo, op=MPI.MIN)
             comm.Allreduce(parent_xyz.max(axis=0) if parent_xyz.size else np.full(gdim, -np.inf), hi, op=MPI.MAX)
+            failure: str | None = None
             if comm.rank == 0:
                 assert all_others is not None and front_as_built is not None
-                others = {
-                    name: (
-                        np.concatenate([o[name][0] for o in all_others], axis=0),
-                        np.concatenate([o[name][1] for o in all_others], axis=0),
-                    )
-                    for name in local_others
-                }
-                h_mesh = geometry.h
-                if h_mesh is None:  # a geometry built by hand: the front's own spacing stands in for h
-                    spacing = np.linalg.norm(np.roll(front_as_built, -1, axis=0) - front_as_built, axis=1)
-                    h_mesh = float(np.median(spacing))
-                self._contact = _ContactCheck(front_as_built, others, (np.asarray(lo), np.asarray(hi)), h_mesh)
+                try:  # on rank 0 only: a failure is broadcast, so no rank is left waiting
+                    self._fractions = _arc_fractions(front_as_built)
+                    others = {
+                        name: (
+                            np.concatenate([o[name][0] for o in all_others], axis=0),
+                            np.concatenate([o[name][1] for o in all_others], axis=0),
+                        )
+                        for name in local_others
+                    }
+                    h_mesh = geometry.h
+                    if h_mesh is None:  # a geometry built by hand: the front's own spacing stands in for h
+                        spacing = np.linalg.norm(np.roll(front_as_built, -1, axis=0) - front_as_built, axis=1)
+                        h_mesh = float(np.median(spacing))
+                    self._contact = _ContactCheck(front_as_built, others, (np.asarray(lo), np.asarray(hi)), h_mesh)
+                except Exception as error:
+                    failure = f"{type(error).__name__}: {error}"
+            failure = comm.bcast(failure, root=0)
+            if failure is not None:
+                raise RuntimeError(f"the moving membrane {membrane!r}: its front could not be set up: {failure}")
         # The moved parent's validity after every move: a move that tangles it, or distorts it past the hard limit,
         # is undone (`advance`), for a driver to remesh (ADR 016 decision 2) or stop.
         self._orientation = CellOrientation(parent)
@@ -518,6 +538,7 @@ class MovingPartition:
         # a move `prepare` computed, for `apply`: its end time, the parent's displacement, and (rank 0, 2D) the
         # moved front in loop order
         self._prepared: tuple[float, np.ndarray, np.ndarray | None] | None = None
+        self._capped = 0  # the prepared move's capped corner nodes
         self._built_volume = np.abs(signed_cell_volumes(parent))
 
     def degraded(self) -> bool:
@@ -642,7 +663,7 @@ class MovingPartition:
         if kind == "error":
             raise RuntimeError(f"the moving membrane {self._membrane!r}: its front update failed: {value}")
         u_loop, displacement_loop, capped = value
-        front_step.record_capped(int(capped))
+        self._capped = int(capped)  # recorded when the move is applied (`apply`), not when only prepared
         corrected = self._loop.local(u_loop)
         if midpoint_of is not None:
             corrected = 2.0 * corrected - np.asarray(midpoint_of).reshape((-1, gdim))
@@ -658,6 +679,7 @@ class MovingPartition:
         t_end, parent_displacement, moved_front = self._prepared
         self._prepared = None
         saved = [mesh.geometry.x.copy() for mesh, _ in self._moves]
+        capped, self._capped = self._capped, 0
         try:
             self._apply(t_end, parent_displacement, moved_front)
         except FrontContact:
@@ -666,6 +688,7 @@ class MovingPartition:
             for (mesh, _), x in zip(self._moves, saved, strict=True):
                 mesh.geometry.x[:] = x
             raise MeshTangled(str(error)) from error
+        front_step.record_capped(capped)  # an applied move's capped corner nodes (ADR 026 decision 3)
 
     def _apply(self, t_end: float, parent_displacement: np.ndarray, moved_front: np.ndarray | None) -> None:
         gdim = self._gdim
@@ -673,15 +696,20 @@ class MovingPartition:
             mesh.geometry.x[:, :gdim] += parent_displacement[index]
         where = f"the moving partition at t = {t_end:g}"
         if self._loop is not None:  # before the orientation, contact being the cause: on rank 0, broadcast
-            message: str | None = None
+            outcome: tuple[str, str] | None = None
             if self._contact is not None and moved_front is not None:
                 try:
                     self._contact.check(moved_front, where, self._membrane)
                 except FrontContact as error:
-                    message = str(error)
-            message = self._comm.bcast(message, root=0)
-            if message is not None:
-                raise FrontContact(message)
+                    outcome = ("contact", str(error))
+                except Exception as error:  # broadcast too, so no rank is left waiting
+                    outcome = ("error", f"{type(error).__name__}: {error}")
+            outcome = self._comm.bcast(outcome, root=0)
+            if outcome is not None:
+                kind, message = outcome
+                if kind == "contact":
+                    raise FrontContact(message)
+                raise RuntimeError(f"{where}: the contact check failed: {message}")
         self._growth = self._orientation.check(where)
         if self._growth > _MAX_CELL_RATIO_GROWTH:
             raise MeshQualityError(

@@ -459,7 +459,8 @@ Newest first. One entry per landed step or notable finding.
     - **Akima against PCHIP** (decision 3): PCHIP puts the toothed front 3.1e-3 off the exact area at t = 1.2, past
       the 0.3 % bound, so Akima is kept.
     - **Under MPI**, two ranks against one, the disk with a rotation, a normal front and a trace-driven normal front
-      (analytic and image): every field node by node to ~1e-12 and the area to ~3e-12 (before: the area to 1e-3, the
+      (analytic and image): every field node by node to 3.7e-13–6.1e-12 and the area to ≤ 3.1e-12, asserted below
+      1e-10 (before: the area to 1e-3, the
       parallel run not sliding).
     - **Regressions:** E4-ZV's transient order (area 3.18, 2.07), E4-ZS0's criteria, E3's time order, the moving
       partition's exact-solution and remesh tests unchanged.

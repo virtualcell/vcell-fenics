@@ -130,7 +130,8 @@ def reset() -> None:
 
 
 def record_capped(capped: int) -> None:
-    """Count the nodes one move's entropy corner rule capped (ADR 026 decision 3); the same on every rank."""
+    """Count the nodes one applied move's entropy corner rule capped (ADR 026 decision 3); the same on every rank.
+    A move undone (a tangle, then a remesh) is not counted; its redo is."""
 
     global _capped_run, _capped_interval
     _capped_run += capped

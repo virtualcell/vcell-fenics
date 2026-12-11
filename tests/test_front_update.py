@@ -41,6 +41,15 @@ def circle(n: int, r: float = 1.0) -> np.ndarray:
         ("(1 + geom.normal[0]) * geom.normal", frozenset(), None),
         # a held front whose speed reads the solved velocity
         ("trace(v) + trace(v)[0] * geom.normal", V, None),
+        # the other spellings of a speed times the normal (factors either side, a quotient, a sign, a subtraction)
+        ("geom.normal * k * 2", frozenset(), FrontLaw("normal")),
+        ("-k * geom.normal / 2", frozenset(), FrontLaw("normal")),
+        ("trace(v) - k * geom.normal", V, FrontLaw("held", "v")),
+        ("k * geom.normal + trace(v)", V, FrontLaw("held", "v")),
+        # the normal twice, in a denominator, or under a function: not a plain factor
+        ("k * geom.normal * geom.normal", frozenset(), None),
+        ("k / geom.normal", frozenset(), None),
+        ("exp(geom.normal) * k", frozenset(), None),
     ],
 )
 def test_the_front_law_is_classified(velocity: str, held: frozenset[str], expected: FrontLaw | None) -> None:
@@ -155,3 +164,43 @@ def test_a_closed_loop_is_ordered_and_anything_else_refused() -> None:
         ordered_loop(np.array([[0, 1], [1, 2]], dtype=np.int64))
     with pytest.raises(ValueError, match="several loops"):
         ordered_loop(np.array([[0, 1], [1, 2], [2, 0], [3, 4], [4, 5], [5, 3]], dtype=np.int64))
+
+
+def test_an_exact_cusp_is_capped_not_undefined() -> None:
+    """Opposite edge normals at a node (a spike folded back on itself): the corner's speed is unbounded, so it is
+    capped along the vertex normal rather than 0/0."""
+
+    p = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 0.0 + 1.0e-14], [-1.0, 1.0], [-1.0, -1.0]])
+    u = np.tile([-1.0, 0.0], (len(p), 1))  # the spike's tip retracting: the shock side
+    corrected, _, capped = entropy_corner(p, u)
+    assert np.all(np.isfinite(corrected))
+    assert capped >= 1
+
+
+def test_the_akima_slide_does_not_depend_on_where_the_loop_starts() -> None:
+    """The slide on a smooth front with uneven target fractions gives the same nodes whichever node the loop starts
+    at: the interpolant is periodic (the wrapped nodes); a non-periodic one would bend near the loop's ends."""
+
+    import vcell_fenics.backend.front_update as fu
+
+    th = 2.0 * np.pi * np.arange(48) / 48 + 0.3 * np.sin(np.arange(48))
+    th = np.sort(th % (2.0 * np.pi))
+    p = np.column_stack([1.3 * np.cos(th), 0.7 * np.sin(th) + 0.1 * np.cos(3 * th)])
+    fractions = (_arc_fractions(p) + 0.004 * np.cos(5.0 * np.arange(48))) % 1.0
+
+    def rolled_difference() -> float:
+        reference = slide_akima(p, fractions)
+        worst = 0.0
+        for k in (5, 17, 31):
+            rebased = (np.roll(fractions, k) - fractions[-k]) % 1.0  # the fractions from the new first node
+            q = np.roll(slide_akima(np.roll(p, k, axis=0), rebased), -k, axis=0)
+            worst = max(worst, float(np.abs(q - reference).max()))
+        return worst
+
+    assert rolled_difference() < 1.0e-12
+    saved = fu._WRAP
+    try:
+        fu._WRAP = 0  # the check discriminates: without the wrapped nodes the start matters
+        assert rolled_difference() > 1.0e-6
+    finally:
+        fu._WRAP = saved

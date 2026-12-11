@@ -70,15 +70,44 @@ def _names(expr: Expr) -> set[str]:
     return set()
 
 
-def _speed_times_normal(expr: Expr) -> Expr | None:
-    """`s` if `expr` is `s * geom.normal` or `geom.normal * s`, else None."""
+def _normal_count(expr: Expr) -> int:
+    """How often `geom.normal` appears in `expr`."""
 
+    if isinstance(expr, Name):
+        return int(expr.name == _NORMAL)
+    if isinstance(expr, FunctionCall):
+        return sum(_normal_count(a) for a in expr.args)
+    if isinstance(expr, UnaryOp):
+        return _normal_count(expr.operand)
+    if isinstance(expr, BinaryOp):
+        return _normal_count(expr.left) + _normal_count(expr.right)
+    if isinstance(expr, IndexAccess):
+        return _normal_count(expr.base) + _normal_count(expr.index)
+    if isinstance(expr, VectorLiteral):
+        return sum(_normal_count(c) for c in expr.components)
+    return 0
+
+
+def _is_factor_of_normal(expr: Expr) -> bool:
+    """Whether `expr` is a product with `geom.normal` as one plain factor: reached from the top through products
+    (either side), a quotient's numerator and unary signs only (`s * geom.normal`, `geom.normal * k * 2`,
+    `-geom.normal * s / 2`)."""
+
+    if isinstance(expr, Name):
+        return expr.name == _NORMAL
+    if isinstance(expr, UnaryOp) and expr.op in ("+", "-"):
+        return _is_factor_of_normal(expr.operand)
     if isinstance(expr, BinaryOp) and expr.op == "*":
-        if isinstance(expr.right, Name) and expr.right.name == _NORMAL:
-            return expr.left
-        if isinstance(expr.left, Name) and expr.left.name == _NORMAL:
-            return expr.right
-    return None
+        return _is_factor_of_normal(expr.left) or _is_factor_of_normal(expr.right)
+    if isinstance(expr, BinaryOp) and expr.op == "/":
+        return _is_factor_of_normal(expr.left)
+    return False
+
+
+def _speed_times_normal(expr: Expr) -> bool:
+    """Whether `expr` is a scalar speed times `geom.normal`, the normal appearing once, as a plain factor."""
+
+    return _normal_count(expr) == 1 and _is_factor_of_normal(expr)
 
 
 def _trace_of(expr: Expr) -> str | None:
@@ -96,24 +125,32 @@ def front_law(velocity: str, *, solved: frozenset[str], held: frozenset[str]) ->
     zero on the whole moving membrane by a strong Dirichlet condition on that membrane. The scalar speed `s` may read
     species, `trace(m)`, `sim.t`, `region_size` and parameters, but neither `geom.normal` (a speed that depends on
     the normal, `F(n)`, has no single speed at both edges of a node) nor a solved velocity (a normal projection of a
-    material velocity is a material motion)."""
+    material velocity is a material motion).
+
+    The accepted forms: a product with `geom.normal` as one plain factor and scalar factors on either side, quotients
+    and signs (`s * geom.normal`, `geom.normal * k * 2`, `-k * geom.normal / 2`); and `trace(v) ± that`, or
+    `that + trace(v)`. Anything else is not classified (the safe side: today's update)."""
 
     expr = parse(velocity)
 
-    def speed_ok(s: Expr) -> bool:
-        names = _names(s)
-        return _NORMAL not in names and not (names & solved)
+    def speed_ok(term: Expr) -> bool:
+        return _speed_times_normal(term) and not (_names(term) & solved)
 
-    s = _speed_times_normal(expr)
-    if s is not None:
-        return FrontLaw("normal") if speed_ok(s) else None
-    if isinstance(expr, BinaryOp) and expr.op == "+":
-        for trace, rest in ((expr.left, expr.right), (expr.right, expr.left)):
+    if speed_ok(expr):
+        return FrontLaw("normal")
+    if isinstance(expr, BinaryOp) and expr.op in ("+", "-"):
+        pairs = [(expr.left, expr.right)] + ([(expr.right, expr.left)] if expr.op == "+" else [])
+        for trace, rest in pairs:
             v = _trace_of(trace)
-            s = _speed_times_normal(rest)
-            if v is not None and v in held and s is not None and speed_ok(s):
+            if v is not None and v in held and speed_ok(rest):
                 return FrontLaw("held", v)
     return None
+
+
+def mentions_normal(velocity: str) -> bool:
+    """Whether the front law `velocity` reads `geom.normal` (for a note when it is not classified a normal law)."""
+
+    return _normal_count(parse(velocity)) > 0
 
 
 def _orientation(points: Floats) -> float:
@@ -164,13 +201,18 @@ def entropy_corner(points: Floats, velocity: Floats, cap: float = CORNER_CAP) ->
     shock = turning_angles(points) * f < 0.0
     bisector = n_before + n_after
     scale = 1.0 + np.einsum("ij,ij->i", n_before, n_after)
-    factor = np.linalg.norm(bisector, axis=1) / np.maximum(scale, 1.0e-12)
-    exact = shock & (factor <= cap)
-    capped = shock & (factor > cap)
+    cusp = scale < 1.0e-12  # opposite edge normals: an exact cusp, its speed unbounded, so capped
+    factor = np.linalg.norm(bisector, axis=1) / np.where(cusp, 1.0, scale)
+    exact = shock & ~cusp & (factor <= cap)
+    capped = shock & (cusp | (factor > cap))
     corrected = np.array(velocity, dtype=np.float64, copy=True)
     corrected[exact] = tangential[exact] + f[exact, None] * bisector[exact] / scale[exact, None]
     if capped.any():
-        unit = bisector[capped] / np.linalg.norm(bisector[capped], axis=1)[:, None]
+        length = np.linalg.norm(bisector[capped], axis=1)
+        # along the bisector, or the vertex normal at an exact cusp, where the bisector vanishes
+        unit = np.where(
+            (length > 1.0e-12)[:, None], bisector[capped] / np.maximum(length, 1.0e-300)[:, None], n[capped]
+        )
         corrected[capped] = tangential[capped] + (cap * f[capped])[:, None] * unit
     return corrected, int(np.count_nonzero(shock)), int(np.count_nonzero(capped))
 
@@ -260,6 +302,7 @@ __all__ = [
     "edge_normals",
     "entropy_corner",
     "front_law",
+    "mentions_normal",
     "ordered_loop",
     "slide_akima",
     "slide_pchip",

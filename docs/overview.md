@@ -179,7 +179,8 @@ gate 5 (all 2D), a VCell solver (fv or mb) 5.
    stride); `test_moving_partition.py` (ligand kept to 1e-12). The CLI-level test asserts conservation to only
    1e-4. MPI: `test_moving_mpi.py` (two ranks, every total to 1e-12, the area as on one rank; it hung before the
    ghost front nodes were filled from their owners, 2026-12-10); since ADR 026 the slide and the contact check run in
-   parallel on rank 0 (fields node by node as on one rank, ~1e-12), the remesh does not.
+   parallel on rank 0 (fields node by node as on one rank to ≤ 6.1e-12, asserted below 1e-10), the remesh does
+   not.
 9. 2D: Netgen + a supermesh projection (single domain); the partition's projection or lumped transfer
    (`test_moving_partition_remesh.py`, totals to 1e-12). 3D (ADR 025 decision 3.2): libsupermesh's projection
    over the old and new regions' overlap, the slivers' mass restored on the boundary layer only
