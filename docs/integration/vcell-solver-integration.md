@@ -433,6 +433,23 @@ subvolumes meet. Design: [ADR 012](../decisions/012-image-geometry-realization.m
 
 Newest first. One entry per landed step or notable finding.
 
+- **2026-12-11** — **ADR 028 proposed: the moving partition in 3D** (Jim's option (a); not yet reviewed).
+  - **Found:** an analytic 3D partition runs only to its first tangle (`can_remesh` is 2D and serial): a sphere
+    rotating in a box, species on both sides and on the membrane, h = 0.15, stopped at t = 0.3 with "the moving
+    partition failed … the motion has tangled the mesh". A 3D image partition is refused before realization here
+    (`_refuse_a_3d_image_partition`) and in VCell (`FenicsSolver.threeDImageRefusal`).
+  - **Probed:** a moved 3D partition's own skeleton (every membrane and box triangle) refilled by
+    `realize._netgen_from_surfaces` keeps every triangle and every region's volume to 15–16 digits (47k → 43k
+    tetrahedra in 1.6 s, 87k → 97k in 4.0 s), so libsupermesh's per-compartment projection keeps totals to 2e-16 and
+    linear fields to 5e-13. Netgen refilled skeletons with membrane triangle quality down to 0.26, failed (caught) on
+    a badly tangled one, and **aborted the process** ("more elements on face") on a kinked one.
+  - **Proposed:** refill from the skeleton (no lattice, no node multiplication, static compartments untouched), the
+    exact compartment projection and a membrane identity transfer; a 3D tangential slide so the membrane's triangles
+    stay usable (the refill cannot renew them); a contact stop from the gap across each compartment beside the front;
+    the dihedral trigger beside the volume one; the whole partition on rank 0 under MPI (2D too); the 3D image
+    refusal lifted here and in VCell once built. A spike first (S1–S4: the rotating sphere through remeshes, membrane
+    triangle degradation on the furrow front, Netgen's abort, cost at 500k tetrahedra).
+
 - **2026-12-11** — **E3's ZV area test compared where it has settled.** vcell-core D129 (#193, commit 61dc073)
   changed ZV's front law to `v₀a₀/a − k(a − a₀)` and its exact area at t = 1 to 4.3463. Its transient decays at
   ≈ 14.2 per unit time (26.7 before) and is still 2e-7 of the area at t = 1, so
