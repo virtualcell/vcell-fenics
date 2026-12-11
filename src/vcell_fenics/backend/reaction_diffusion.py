@@ -498,18 +498,20 @@ def integrate_discrete_problem_moving(
     interval is integrated with the adaptive-BDF `TS` instead of a single backward-Euler step. The run
     is split into `motion_steps` equal strides of length `h = t_final / motion_steps`; each stride:
 
-    1. **moves the mesh** by `h·v` (`advance_mesh`: nodes carried in the material frame, the field
+    1. **moves the mesh** by one stride of the explicit midpoint rule, `h·v` with `v` read at the stride's start
+       and its midpoint (`advance_mesh`, ADR 027 decision 1: nodes carried in the material frame, the field
        values riding along, harmonic-extended in the interior for a bulk);
     2. **`TS`-integrates** the reaction–diffusion–**dilution** residual over `[t, t+h]` on the
        now-fixed configuration — the DILUTION term `(∇·v)c` makes this the ALE referential form, so a
        volume-changing motion dilutes the field correctly.
 
-    So it is **first-order in the mesh motion** (the mesh is frozen within a stride — refine
-    `motion_steps` to tighten that split) but keeps MOL's **adaptive high-order** time integration of
-    the reaction–diffusion *within* each stride: the win is a stiff reaction under a slow/smooth motion,
-    where few strides suffice yet the kinetics need fine, error-controlled sub-stepping. The mesh-move
-    magnitude per stride is set through `problem.dt`. No remeshing — a motion that tangles the mesh
-    raises `MeshQualityError`; for a **large deformation** use `backend.ale.run_moving_with_remeshing`,
+    The front's position is second order in `h` (ADR 027 decision 1); the species are **first order in the
+    mesh motion** (integrated on the frozen end mesh, whose operator differs from the moving one by `O(h)` where the
+    motion is not rigid, ADR 027 decision 3 — refine `motion_steps` to tighten that split) but keep MOL's
+    **adaptive high-order** time integration of the reaction–diffusion *within* each stride: the win is a stiff
+    reaction under a slow/smooth motion, where few strides suffice yet the kinetics need fine, error-controlled
+    sub-stepping. The mesh-move magnitude per stride is set through `problem.dt`. No remeshing — a motion that
+    tangles the mesh raises `MeshQualityError`; for a **large deformation** use `backend.ale.run_moving_with_remeshing`,
     which remeshes between strides. Returns an `IntegrationResult` whose `steps` is the total `TS`
     steps across all strides.
     """
@@ -529,10 +531,10 @@ def integrate_discrete_problem_moving(
     total_steps = 0
     scales = tolerance_scales if tolerance_scales is not None else SpeciesScales()  # kept across the strides
     for i in range(motion_steps):
-        # the move ends at the stride's end: a time-dependent velocity reads it there, as `ale`'s strides do, and
-        # the front's step ratio records it
+        # the stride's end, as `ale`'s strides set it: the move reads the front at the stride's start and midpoint
+        # from it (ADR 027 decision 1), and the front's step ratio records it
         problem.set_time((i + 1) * h)
-        problem.advance_mesh()  # move the mesh by h·v, carrying the field (material frame)
+        problem.advance_mesh()  # move the mesh by one stride, carrying the field (material frame)
         total_steps += integrate_discrete_problem_stride(
             problem,
             t_start=i * h,
