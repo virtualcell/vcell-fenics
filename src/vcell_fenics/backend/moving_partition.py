@@ -95,6 +95,16 @@ def prescribed_front_scheme(md: MathDescription, membrane: str) -> str:
 _COINCIDENT = 1.0e-9
 
 
+SPIKE_LAST_REASON = "tangle (move undone)"
+
+
+def _spike_min_dihedral(mesh: Any) -> float:
+    """SPIKE (ADR 028 decision 5): the smallest dihedral angle (degrees), collective."""
+    from vcell_fenics.backend.ale import _min_dihedral_degrees
+
+    return _min_dihedral_degrees(mesh)
+
+
 class FrontContact(MeshQualityError):
     """The moving membrane has come into contact with itself, the box or another membrane (ADR 016 decision 5).
     A remesh keeps every region's topology, so it cannot carry a run past contact: the run stops."""
@@ -567,17 +577,30 @@ class MovingPartition:
         self._prepared_step: tuple[float, float, np.ndarray | None] | None = None  # its step ratio, for `apply`
         self._capped = 0  # the prepared move's capped corner nodes
         self._built_volume = np.abs(signed_cell_volumes(parent))
+        # SPIKE (ADR 028 decision 5): the 3D dihedral trigger, relative to the fresh mesh, no absolute floor
+        self._fresh_dihedral = _spike_min_dihedral(parent) if parent.topology.dim == 3 else None
+        self.spike_reason = ""
 
     def degraded(self) -> bool:
         """Whether any cell has shrunk below `REMESH_SHRINK` of its area when this mesh was built (the original
         mesh, or the remesh that made it): the proactive remesh trigger (ADR 016 decision 2). Per cell, not the
         global size ratio, which a geometry's own small cells would hold back until a notch cell nearly inverts."""
+        global SPIKE_LAST_REASON
         current = np.abs(signed_cell_volumes(self._geometry.parent_mesh))
         ratio = current / np.where(self._built_volume > 0.0, self._built_volume, 1.0)
         local = float(ratio.min()) if ratio.size else 1.0
         from mpi4py import MPI
 
-        return bool(self._geometry.parent_mesh.comm.allreduce(local, op=MPI.MIN) < REMESH_SHRINK)
+        shrunk = bool(self._geometry.parent_mesh.comm.allreduce(local, op=MPI.MIN) < REMESH_SHRINK)
+        if shrunk:
+            SPIKE_LAST_REASON = f"volume ratio {local:.3g}"
+            return True
+        if self._fresh_dihedral is not None:
+            now = _spike_min_dihedral(self._geometry.parent_mesh)
+            if now < 0.25 * self._fresh_dihedral:
+                SPIKE_LAST_REASON = f"dihedral {now:.3g} < 0.25 x fresh {self._fresh_dihedral:.3g}"
+                return True
+        return False
 
     def advance(
         self, t_end: float, h: float, *, midpoint_of: np.ndarray | None = None, t_front: float | None = None

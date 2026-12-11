@@ -76,6 +76,8 @@ import ufl
 from dolfinx import fem
 from dolfinx import mesh as dmesh
 from dolfinx.fem import petsc
+
+SPIKE_TIMES: dict[str, float] = {}  # SPIKE (ADR 028 S1)
 from dolfinx.mesh import EntityMap, Mesh, MeshTags
 from mpi4py import MPI
 from petsc4py import PETSc
@@ -391,6 +393,9 @@ def integrate_multi_compartment(
     ``"scalar"`` keeps ``rtol`` and ``atol`` as given for every unknown. ``tolerance_scales`` carries the running
     maxima across calls (a restart after a remesh); the caller reads them for its summary."""
 
+    import time as _time  # SPIKE (ADR 028 S1): the solver build's time
+
+    SPIKE_TIMES["entry"] = _time.perf_counter()
     validate_or_raise(md)
     if persistent_integrator and motion_membrane is not None:
         raise ValueError(
@@ -1087,6 +1092,7 @@ def integrate_multi_compartment(
                 fields[cast(TemplateEquation, t9).variable] = cast(fem.Function, velocity)
             return fields
 
+        SPIKE_TIMES["build"] = _time.perf_counter() - SPIKE_TIMES["entry"]
         steps, strides, t = 0, 0, t_start
         dt = dt_initial if dt_initial is not None else (stride_ends[0] - t_start) / 10.0
         recorded = sorted(output_times) if on_output is not None else []

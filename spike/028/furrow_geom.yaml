@@ -1,0 +1,10 @@
+geometry_description:
+  name: furrow
+  dim: 3
+  extent: [20.0, 20.0, 20.0]
+  origin: [-10.0, -10.0, -10.0]
+  subvolumes:
+    - { name: cyt, type: analytic, expression: "(geom.x[0] - 0.173)**2 + (geom.x[1] + 0.091)**2 + (geom.x[2] - 0.057)**2 < 30.0" }
+    - { name: ec, type: analytic, expression: "1.0" }
+  surfaces:
+    - { name: pm, inside: cyt, outside: ec }

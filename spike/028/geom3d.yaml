@@ -1,0 +1,10 @@
+geometry_description:
+  name: cell
+  dim: 3
+  extent: [2.0, 2.0, 2.0]
+  origin: [-1.0, -1.0, -1.0]
+  subvolumes:
+    - { name: cyto, type: analytic, expression: "geom.x[0]**2 + geom.x[1]**2 + geom.x[2]**2 < 0.25" }
+    - { name: ext, type: analytic, expression: "1.0" }
+  surfaces:
+    - { name: pm, inside: cyto, outside: ext }

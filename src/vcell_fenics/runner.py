@@ -1177,7 +1177,11 @@ def _run_moving_partition(
         transfer_membrane,
     )
 
-    can_remesh = model.geometry.dim == 2 and comm.size == 1
+    can_remesh = comm.size == 1  # SPIKE (ADR 028 S1): 3D serial too
+    import time as _time
+
+    from vcell_fenics.backend import partition_remesh_3d as _p3
+    from vcell_fenics.backend.multi_compartment import SPIKE_TIMES
     domains = list(recorder.domain_names())
     stride_ends = _stride_ends(options)
     t, steps, strides, solves, remeshes = 0.0, 0, 0, 0, 0
@@ -1211,11 +1215,20 @@ def _run_moving_partition(
         steps += int(result.steps)
         strides += int(result.strides)
         solves += int(result.solves)
+        if remeshes:
+            log(f"SPIKE solver build after remesh {remeshes}: {SPIKE_TIMES.get('build', float('nan')):.3f} s")
         if not result.needs_remesh:
             return steps, strides, {"solves": solves, "remeshes": remeshes}
         t, pending, dt = result.final_time, result.pending_move, result.last_dt
         try:
-            new = remesh_partition(geometry, model.geometry, h=options.h, compartments=compartments, comm=comm)
+            if model.geometry.dim == 3:
+                new = _p3.remesh_partition_3d(
+                    geometry, model.geometry, h=options.h, compartments=compartments, comm=comm
+                )
+            else:
+                new = remesh_partition(geometry, model.geometry, h=options.h, compartments=compartments, comm=comm)
+            _t_transfer = _time.perf_counter()
+            _totals: list[str] = []
             initial = {}
             kinds: dict[str, str] = {}
             for subdomain, names in variables.items():
@@ -1227,9 +1240,26 @@ def _run_moving_partition(
                     moved, kind = transfer_compartment(old_fields, V)
                     initial |= moved
                     kinds |= kind
+                    for _n in names:
+                        _a = fem.assemble_scalar(fem.form(old_fields[_n] * __import__("ufl").dx))
+                        _b = fem.assemble_scalar(fem.form(moved[_n] * __import__("ufl").dx))
+                        _totals.append(f"{_n} {abs(_b - _a) / abs(_a):.1e}")
                 else:
                     V = fem.functionspace(new.membranes[subdomain].mesh, ("Lagrange", 1))
-                    initial |= transfer_membrane(old_fields, V)
+                    if model.geometry.dim == 3:
+                        _moved = _p3.transfer_membrane_3d(old_fields, V)
+                        for _n in names:
+                            _totals.append(f"{_n} {_p3.LAST[f'total_rel:{_n}']:.1e}")
+                        initial |= _moved
+                    else:
+                        initial |= transfer_membrane(old_fields, V)
+            if model.geometry.dim == 3:
+                _p3.LAST["transfer"] = _time.perf_counter() - _t_transfer
+                log(
+                    f"SPIKE remesh at t = {t:g} ({remeshes + 1}): trigger [{_spike_reason(result)}]; "
+                    + ", ".join(f"{k} {v:.4g}" for k, v in _p3.LAST.items())
+                    + "; totals rel " + "; ".join(_totals)
+                )
         except PartitionRemeshError as error:
             raise RunError(f"remeshing the moving partition at t = {t:g} failed: {error}") from error
         remeshes += 1
@@ -1246,6 +1276,15 @@ def _run_moving_partition(
             }
         )
         geometry = new
+
+
+def _spike_reason(result: Any) -> str:
+    """SPIKE: why the segment stopped (the motion's last trigger reason, if recorded)."""
+    from vcell_fenics.backend import moving_partition as _mp
+
+    reason = str(_mp.SPIKE_LAST_REASON)
+    _mp.SPIKE_LAST_REASON = "tangle (move undone)"
+    return reason
 
 
 def _sides(geometry: MultiCompartmentGeometry, name: str) -> tuple[str, ...] | None:
