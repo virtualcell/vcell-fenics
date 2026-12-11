@@ -444,7 +444,10 @@ Newest first. One entry per landed step or notable finding.
     displacement; backward Euler's forms at `t^{n+½}` on a moving mesh, so a species advected with the front still
     rides it; ADR 026's corner rule per evaluation; a pending half-move by forward Euler. The FRAP's error at Δt = 0.1
     would fall to 0.043 (the rule alone).
-  - **Next:** an independent review, then Jim's decisions.
+  - **Reviewed independently** (11 findings, 4 major): the membrane species' `v` and `w_Γ` given dedicated
+    functions; the `w` test rebuilt with a drift; two runner tests that pin today's right-endpoint sum, rewritten
+    with `k − ½`; the RacRho comparison (`racrho_front.py`) added; backward Euler's split time spelled out.
+  - **Next:** Jim's decisions.
 
 - **2026-12-10** — **Moving boundaries on 3D image geometries (ADR 025, part 2): the single-domain path, a locally
   conservative 3D remesh transfer, and the 3D remesh under MPI.**
