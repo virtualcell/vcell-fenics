@@ -391,7 +391,8 @@ def test_a_front_that_reads_a_species_is_predicted_at_its_midpoint(capsys: pytes
     # it, Xⁿ. Against a fine-stride reference. ADR 027 decision 5 asks for the order measured, not a bound: measured
     # (h = 0.15) 2.5e-4 / 7.8e-5 / 2.4e-5, orders 1.68 / 1.72 — the species' own time error (ADR 015: the bulk's
     # order 1.15–1.45, open) reaches the front through trace(X). The cost of a stride with the predictor against the
-    # same mesh's strides for a front that reads no species is recorded (printed).
+    # same mesh's strides for a front that reads no species is recorded (printed): 20 strides took 64 s with it and
+    # 68 s without, on a loaded machine (2026-12-11), the predictor's half-stride integration within the noise.
     species = {"X": ("cyto", 'diffusion: "1.0", source: "-X"', "1.0")}
     areas = [
         _partition("0.1 * trace(X) * geom.normal", species, strides, h=0.15, t_final=0.5)[0]
