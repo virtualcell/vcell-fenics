@@ -433,6 +433,14 @@ subvolumes meet. Design: [ADR 012](../decisions/012-image-geometry-realization.m
 
 Newest first. One entry per landed step or notable finding.
 
+- **2026-12-11** — **E3's ZV area test compared where it has settled.** vcell-core D129 (#193, commit 61dc073)
+  changed ZV's front law to `v₀a₀/a − k(a − a₀)` and its exact area at t = 1 to 4.3463. Its transient decays at
+  ≈ 14.2 per unit time (26.7 before) and is still 2e-7 of the area at t = 1, so
+  `test_vcell_cores_e3_reaches_its_exact_area_at_t1[zv]` failed on `Δt` error (1.45e-8 relative at h = 0.1,
+  Δt = 0.01, against 1e-9); vcell-fenics was unchanged (the old document still matches to 1.8e-13). Jim chose to keep
+  the test a check of space only: ZV is now compared at t = 2.5 against its equilibrium (the root of the law, from
+  the document's `v₀`, `a₀`, `k`); ZS stays at t = 1. The test is renamed `test_vcell_cores_e3_reaches_its_exact_area`.
+
 - **2026-12-11** — **A rejected method-of-lines step restarted from the wrong point (found by the 0.3.0 qualification).**
   - **Found:** the full integration suite on main failed three MMS method-of-lines cases with time-dependent data
     (`bulk_expansion_timedependent_static_box`, `bulk_static_reaction_timedep_box`,
