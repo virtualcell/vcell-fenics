@@ -180,4 +180,13 @@ def test_a_moving_partition_runs_on_two_ranks(tmp_path: Path, kind: str, front: 
     print(f"{kind} {front}, two ranks against one:", {k: f"{v:.2e}" for k, v in report.items()})
     assert area_one[-1] != pytest.approx(area_one[0], rel=1e-3) or front == "rotation"  # the normal fronts grow
     assert report["area"] < 1e-8  # the same front update on rank 0 (ADR 026 decision 6)
-    assert max(report["u"], report["w"], report["rho"]) < 1e-6
+    # the meshes now move alike, so every field is compared node by node (the interpolation `_field_l2` uses in a
+    # volume reaches across the cell's hole in the outer compartment and measures itself, not the run)
+    for domain, variable in (("cyto", "u"), ("ext", "w"), ("pm", "rho")):
+        xa, xb = one.coords(domain, last)[:, :2], two.coords(domain, last)[:, :2]
+        distance, index = cKDTree(xb).query(xa)
+        assert float(distance.max()) < 1e-9, (domain, float(distance.max()))
+        fa, fb = one.field(domain, variable, last), two.field(domain, variable, last)[index]
+        nodewise = float(np.sqrt(np.mean((fb - fa) ** 2)) / np.sqrt(np.mean(fa**2)))
+        print(f"  {variable}: node by node {nodewise:.2e}")
+        assert nodewise < 1e-8, (variable, nodewise)
