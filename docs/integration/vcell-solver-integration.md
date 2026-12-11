@@ -433,6 +433,18 @@ subvolumes meet. Design: [ADR 012](../decisions/012-image-geometry-realization.m
 
 Newest first. One entry per landed step or notable finding.
 
+- **2026-12-11** — **A rejected method-of-lines step restarted from the wrong point (found by the 0.3.0 qualification).**
+  - **Found:** the full integration suite on main failed three MMS method-of-lines cases with time-dependent data
+    (`bulk_expansion_timedependent_static_box`, `bulk_static_reaction_timedep_box`,
+    `bulk_static_reaction_timedep_static_box`) at order 0.52. Bisected to #265 (ADR 022's per-species tolerances),
+    which exposed an older bug: `reaction_diffusion._run_time_stepper` handed TS `state`'s own vector as its
+    solution while `_set_state` copies every stage iterate into it, so a rejected step restarted from the rejected
+    iterate (an error ≈ |u̇|·dt₀ at every h). ADR 022's tighter tolerances made the first step's rejection routine.
+  - **Fixed:** TS steps its own copy, copied back after the solve. `multi_compartment` and `interface_coupled`
+    evaluate on separate per-species functions and are unaffected. New fast test
+    (`tests/test_mol_rejected_step.py`): a forced first-step rejection on `u̇ = cos(ωt)` keeps the exact
+    `sin(ωt)/ω` to 1e-6; it fails without the fix. The three MMS cases pass again.
+
 - **2026-12-10** — **The front update damps its odd–even mode (ADR 026, built).**
   - **Built** (`backend/front_update.py`, `backend/moving_partition.py`):
     - **The front law's kind** (decision 2), classified once when the partition is built and logged: `s * geom.normal`,
