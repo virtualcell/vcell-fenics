@@ -338,6 +338,10 @@ class _HarmonicExtension:
         self._boundary = fem.Function(space)  # the prescribed boundary displacement (BC source)
         self._solution = fem.Function(space)  # the harmonic result
         bc = fem.dirichletbc(self._boundary, boundary_dofs)
+        # the boundary's entries (unrolled): an iterative solve meets its Dirichlet rows only to its tolerance, so they
+        # are set to the prescribed values after it, and the front moves exactly as prescribed
+        bs = space.dofmap.index_map_bs
+        self._boundary_entries = (bs * np.asarray(boundary_dofs)[:, None] + np.arange(bs)).ravel()
         u, w = ufl.TrialFunction(space), ufl.TestFunction(space)
         a = ufl.inner(ufl.grad(u), ufl.grad(w)) * ufl.dx
         zero = fem.Constant(mesh, np.zeros(mesh.geometry.dim, dtype=PETSc.ScalarType))
@@ -379,6 +383,7 @@ class _HarmonicExtension:
                     petsc_options={"ksp_type": "preonly", "pc_type": "lu"},
                 )
             self._direct.solve()
+        self._solution.x.array[self._boundary_entries] = self._boundary.x.array[self._boundary_entries]
         displacement.x.array[:] = self._solution.x.array
 
 

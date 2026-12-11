@@ -85,21 +85,22 @@ def test_the_cell_translates_with_its_front_and_keeps_its_mass(
     assert (segment.motion, segment.count) == ("ale", 11)
     assert manifest.solver.options["time_integration"] == "backward_euler"
 
-    # a rigid translation: every point moves by the same vector …
+    # a rigid translation: every point moves by the same vector … (the boundary exactly; the interior to the harmonic
+    # extension's CG tolerance, ksp_rtol 1e-10: 2.9e-10 measured, ADR 027's implementation amendment)
     first, last = bundle.coords("cell", 0), bundle.coords("cell", 10)
     shift = _shift(bundle)
-    assert np.abs((last[:, :2] - first[:, :2]) - shift).max() < 1e-12
+    assert np.abs((last[:, :2] - first[:, :2]) - shift).max() < 1e-8
     # … which is the explicit midpoint rule's quadrature of the front velocity, read at each step's midpoint time
     # (ADR 027 decision 1: the right endpoint, k in place of k − ½, was the first-order scheme before it; a
     # time-frozen velocity would give (0, 1)); it converges to (1 − cos 1, sin 1) as dt → 0
-    assert np.allclose(shift, _midpoint_shift(0.1), atol=1e-12)
+    assert np.allclose(shift, _midpoint_shift(0.1), atol=1e-8)
     assert not np.allclose(shift, _right_endpoint_shift(0.1), atol=1e-6)
     _assert_mass_conserved(bundle)
     # the bundle carries the cell's centroid at every row (ADR 021 decision 6): a rigid translation moves it
     # by the same vector
     centroid = bundle.centroid("cell")
     assert centroid is not None and centroid.shape == (11, 2)
-    assert np.allclose(centroid[-1] - centroid[0], shift, atol=1e-12)
+    assert np.allclose(centroid[-1] - centroid[0], shift, atol=1e-8)
 
     # stdout carries status markers only (VCell's scanner), one data marker per row; the CLI writes them
     # to a duplicate of file descriptor 1, so capture at that level
@@ -133,7 +134,7 @@ def test_a_constant_front_component(tmp_path: Path) -> None:
     # regression: a constant component (velocityY = 0) reached through two functions used to name a
     # parameter the imported model never defined
     bundle = _run(tmp_path, vx="0.5", vy="0.0")
-    assert np.allclose(_shift(bundle), [0.5, 0.0], atol=1e-12)
+    assert np.allclose(_shift(bundle), [0.5, 0.0], atol=1e-8)  # the interior to the extension's CG tolerance
     _assert_mass_conserved(bundle)
 
 
@@ -317,7 +318,7 @@ def test_nonlinear_kinetics_run_on_a_moving_mesh_with_the_method_of_lines(tmp_pa
     bundle = Bundle.open(tmp_path / _BUNDLE)
     assert bundle.manifest.solver.options["time_integration"] == "method_of_lines"
     assert len(bundle.times) == 11
-    assert np.allclose(_shift(bundle), _midpoint_shift(0.1), atol=1e-12)  # the midpoint rule, as backward Euler's
+    assert np.allclose(_shift(bundle), _midpoint_shift(0.1), atol=1e-8)  # the midpoint rule, as backward Euler's
     bound = bundle.stats("cell", "RanC_cyt")[:, 1]
     total = bundle.stats("cell", "Ran_cyt")[:, 1] + bound
     assert bound[-1] > bound[0] + 0.1 * abs(total[0])  # the binding proceeded

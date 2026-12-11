@@ -96,8 +96,9 @@ def test_affine_motion_preserves_cell_ratio_exactly() -> None:
     vols = _cell_volumes(dp)
     ratio_after = vols.max() / vols.min()
     # velocity x is affine hence harmonic: the extension reproduces it in the
-    # interior, so the mesh scales uniformly and the ratio is unchanged.
-    assert ratio_after == pytest.approx(ratio_before, rel=1e-10)
+    # interior, so the mesh scales uniformly and the ratio is unchanged — to the extension's CG tolerance (ksp_rtol
+    # 1e-10, ADR 027's implementation amendment; exact to round-off when it was solved by LU)
+    assert ratio_after == pytest.approx(ratio_before, rel=1e-8)
 
 
 # ---------------------------------------------------------------------------
@@ -198,7 +199,8 @@ def test_translation_transports_a_comoving_bulk_rigidly() -> None:
     assert abs(center1[1] - center0[1]) < 1e-12
     assert _area() == pytest.approx(area0, rel=1e-12)  # rigid: area unchanged
     assert dp.total_mass() == pytest.approx(mass0, rel=1e-12)  # no spurious dilution
-    assert np.abs(dp.unknown.x.array - c0).max() < 1e-10  # each material node keeps its value
+    # each material node keeps its value, to the interior extension's CG tolerance (6.7e-10 measured; ADR 027)
+    assert np.abs(dp.unknown.x.array - c0).max() < 1e-8
 
 
 # ---------------------------------------------------------------------------

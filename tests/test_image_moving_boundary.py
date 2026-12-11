@@ -106,7 +106,7 @@ def test_a_closed_image_cell_translates_with_its_front_and_keeps_its_mass(tmp_pa
     first, last = bundle.coords("cell", 0), bundle.coords("cell", len(bundle.times) - 1)
     shift = last[:, :2] - first[:, :2]
     expected = 0.1 * np.array([np.sin(0.05) + np.sin(0.15), np.cos(0.05) + np.cos(0.15)])
-    assert np.abs(shift - expected).max() < 1e-12
+    assert np.abs(shift - expected).max() < 1e-8  # the interior to the extension's CG tolerance (ADR 027)
     for species in ("C_cyt", "Ran_cyt", "RanC_cyt"):
         totals = bundle.stats("cell", species)[:, 1]
         assert np.allclose(totals, totals[0], rtol=1e-12), species
