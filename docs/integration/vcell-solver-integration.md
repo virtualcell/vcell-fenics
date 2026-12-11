@@ -433,6 +433,19 @@ subvolumes meet. Design: [ADR 012](../decisions/012-image-geometry-realization.m
 
 Newest first. One entry per landed step or notable finding.
 
+- **2026-12-10** — **ADR 027 proposed: a prescribed moving front, second order in time.**
+  - **Found** (the FRAP comparison, branch `xval/frap-moving`): a disk translating at `(4, 5 sin 10t)` follows its
+    exact path to first order on the single-domain route (y-centroid error 0.27, 0.024, 0.012 at Δt = 0.1, 0.01,
+    0.005). The front's velocity is read once per step at the step's end; that right-endpoint sum reproduces the
+    measured errors to every digit. The moving partition reads its halves at `t^{n+½}` and `tⁿ⁺¹` (first order too),
+    and its species' mesh velocity is the first half's; only the T9 route has the explicit midpoint rule.
+  - **Proposed:** the explicit midpoint rule on every route (`sim.t` at `tⁿ` and `t^{n+½}`; on the partition with
+    no extra front evaluation, a predictor only for a front that reads a species); the species' `w` the stride's own
+    displacement; backward Euler's forms at `t^{n+½}` on a moving mesh, so a species advected with the front still
+    rides it; ADR 026's corner rule per evaluation; a pending half-move by forward Euler. The FRAP's error at Δt = 0.1
+    would fall to 0.043 (the rule alone).
+  - **Next:** an independent review, then Jim's decisions.
+
 - **2026-12-10** — **Moving boundaries on 3D image geometries (ADR 025, part 2): the single-domain path, a locally
   conservative 3D remesh transfer, and the 3D remesh under MPI.**
   - **Built:**
