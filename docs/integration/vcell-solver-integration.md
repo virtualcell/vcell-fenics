@@ -510,13 +510,18 @@ Newest first. One entry per landed step or notable finding.
     to round-off, and a normal speed reading `sim.t`, order 2.03 / 2.07 (0.17 / 0.85 before); a species drifting
     with the dilation stays uniform to 2e-10. The summary names the scheme (`run.scheme`).
   - **Cost** (a backward-Euler step, the harmonic extension by LU): FRAP 2D, 21k cells, 0.157 → 0.255 s; the 3D
-    furrow, 17.6k tetrahedra, 0.71 → 1.27 s. By CG + GAMG the new step is 0.117 s and 0.281 s (not switched: the
-    ADR names it as the remedy without deciding it).
+    furrow, 17.6k tetrahedra, 0.71 → 1.27 s. **Decided by Jim (2026-12-11): the extension by CG + GAMG**, the
+    partition's settings, LU only as a fallback: 0.090 s and 0.275 s per step, CG agreeing with LU to 1.3e-10 / 1.4e-12.
+  - **The predictor's order** on a species-reading front, 1.68 / 1.72 (first order, 1.01, without it), accepted by
+    Jim 2026-12-11.
+  - **Independent review** (no blocking defect): the MMS harness and the mb scripts set the step's end time after
+    `step()` (fixed: before it; `step()` documents the precondition); the deforming-front fixture's quadratic front
+    blows up inside t = 1 (replaced by a bounded shear); the 3D furrow's waist is remesh-driven (Δt = 0.05 gives 0.052
+    / 0.055 / 0.187, not smooth in Δt), bound 0.35; a negative control for the predictor; one reads-species test; a
+    step ratio recorded only for an applied move.
   - **Tests that pinned the old timing, rewritten:** the translation's shift (`k − ½`, backward Euler and the method
-    of lines), the image cell's translation, `test_backend_bulk_motion`'s `1.1⁵` (now `1.105⁵`); the deforming
-    front's `0.5 (x − 5)²` blows up at `t = 2/3` and the midpoint rule follows it into a tangle, so the test uses
-    `0.35`; the 3D furrow's waist at `h = 0.645` ends 0.32 off (0.25 before: five remeshes against four, not the
-    motion's time error, 2e-5), its bound raised from 0.3 to 0.35 (open for review).
+    of lines), the image cell's translation, `test_backend_bulk_motion`'s `1.1⁵` (now `1.105⁵`); the 3D furrow's
+    waist at `h = 0.645` ends 0.30 off (0.25 before), its bound raised from 0.3 to 0.35.
   - **Cross-validation:** `mb_translation` unchanged; `mb_expansion`'s radius 0.14 % → 0.01 % off exact;
     `mb_swept` deform: our extent now the exact `[2.357, 9.253]` (was `[2.359, 9.237]`), so the gap to mbsolver's
     `[2.368, 9.103]` and the species' relL2 grow (2.70 → 2.79 %): mbsolver's own error. RacRho (`racrho_front.py`,
