@@ -433,7 +433,7 @@ subvolumes meet. Design: [ADR 012](../decisions/012-image-geometry-realization.m
 
 Newest first. One entry per landed step or notable finding.
 
-- **2026-12-11** — **ADR 028 proposed: the moving partition in 3D** (Jim's option (a); reviewed twice).
+- **2026-12-11** — **ADR 028 accepted: the moving partition in 3D** (Jim's option (a); reviewed twice).
   - **Found:** an analytic 3D partition runs only to its first tangle (`can_remesh` is 2D and serial): a sphere
     rotating in a box, species on both sides and on the membrane, h = 0.15, stopped at t = 0.3 with "the moving
     partition failed … the motion has tangled the mesh". A 3D image partition is refused before realization here

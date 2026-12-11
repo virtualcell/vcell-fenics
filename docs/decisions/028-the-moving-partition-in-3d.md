@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-11, revised twice on 2026-12-11 after independent reviews (first round 7 major and 2 minor
 findings, second round 4 major and 4 minor; both addressed below)
-**Status:** Proposed, reviewed twice. Asked for by Jim on 2026-12-11 (option (a): remesh the whole 3D partition, so
+**Status:** Accepted (Jim, 2026-12-11): decisions 1–8 as recommended, with the order (a): run every spike first (S1–S5, S5 deciding increment 2's surface transfer), then build increment 1 as the foundation and ship it, then increment 2. Reviewed twice. Asked for by Jim on 2026-12-11 (option (a): remesh the whole 3D partition, so
 that 3D moving-boundary models with species on both sides of the moving membrane, or on it, run past the point
 where the mesh degrades, on analytic and image geometries).
 
