@@ -2,7 +2,8 @@
 
 Two kinds of membrane:
 - **a growing front:** vcell-core's E3 law (ZS: zero traction; ZV: held at `v = 0`), the front velocity
-  `trace(v) + v_p(a)·n` with `v_p = v₀a₀/a − k(a − a₀(a₀/a)²)` and `a` the cell's area (`region_size`);
+  `trace(v) + v_p(a)·n` with `v_p = v₀a₀/a − k(a − a₀(a₀/a)²)` and `a` the cell's area (`region_size`); vcell-core's
+  own ZV document has used `v_p = v₀a₀/a − k(a − a₀)` since D129 (2026-12-10), the native tests here keep the first;
 - **a material membrane** with a tension `γ` and a pressure that reads the area, `P = c/a`: the disk of step 3a,
   whose radial velocity `u(R) = A I₁(R/ℓ)` is exact (`tests/test_backend_cell_force_balance.py`), so its area obeys
   `da/dt = 2√(πa) u(√(a/π))`, with a stable radius where `P = γ/R`.
@@ -345,14 +346,31 @@ def test_vcell_cores_e3_is_second_order_in_dt_over_its_transient(case: str) -> N
     assert math.log2(ratio) >= 1.8, (areas, ratio)
 
 
+def _e3_settled_area(case: str) -> float:
+    """ZV's settled area: the root of its front law `v0·a0/a − k(a − a0) = 0` (vcell-core D129), with the document's
+    own `v0`, `a0`, `k` (`exact`)."""
+    exact = _e3(case)["exact"]
+    a0, v0, k = exact["a0"], exact["v0"], exact["k"]
+    return float((a0 + math.sqrt(a0 * a0 + 4.0 * v0 * a0 / k)) / 2.0)
+
+
 @pytest.mark.integration
 @pytest.mark.skipif(not _E3.exists(), reason="vcell-core's E3 document needs the sibling checkout")
 @pytest.mark.parametrize(("case", "tolerance"), [("zs", 2e-4), ("zv", 1e-9)])
-def test_vcell_cores_e3_reaches_its_exact_area_at_t1(case: str, tolerance: float) -> None:
-    """vcell-core's criterion: the area at t = 1 against `exact`. Both are at equilibrium there, so it measures
-    space only; ZV's is exact (its front reads only the area), ZS's carries the force balance's edge error."""
-    exact = _e3(case)["exact"]["area"]
-    assert abs(_e3_run(case, 0.1, 0.01, 1.0) - exact) < tolerance * exact
+def test_vcell_cores_e3_reaches_its_exact_area(case: str, tolerance: float) -> None:
+    """The area where the front has settled, so it measures space only; ZV's is exact (its front reads only the
+    area), ZS's carries the force balance's edge error.
+
+    ZS: vcell-core's criterion, the area at t = 1 against `exact` (settled there). ZV: vcell-core D129 (#193) changed
+    its law to `v0·a0/a − k(a − a0)`, whose transient decays at ≈ 14.2 per unit time (26.7 before) and is still 2e-7
+    of the area at t = 1, so the area there carries `Δt` error (1.5e-8 relative at Δt = 0.01). ZV is compared at
+    t = 2.5, where `e^{−14.2·2.5}` ≈ 4e-16, against its equilibrium (`_e3_settled_area`)."""
+    if case == "zs":
+        t_final, exact = 1.0, _e3(case)["exact"]["area"]
+    else:
+        t_final, exact = 2.5, _e3_settled_area(case)
+        assert abs(_e3(case)["exact"]["area"] - exact) < 1e-6 * exact  # the document's t = 1 is nearly settled
+    assert abs(_e3_run(case, 0.1, 0.01, t_final) - exact) < tolerance * exact
 
 
 @pytest.mark.integration

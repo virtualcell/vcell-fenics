@@ -433,6 +433,14 @@ subvolumes meet. Design: [ADR 012](../decisions/012-image-geometry-realization.m
 
 Newest first. One entry per landed step or notable finding.
 
+- **2026-12-11** — **E3's ZV area test compared where it has settled.** vcell-core D129 (#193, commit 61dc073)
+  changed ZV's front law to `v₀a₀/a − k(a − a₀)` and its exact area at t = 1 to 4.3463. Its transient decays at
+  ≈ 14.2 per unit time (26.7 before) and is still 2e-7 of the area at t = 1, so
+  `test_vcell_cores_e3_reaches_its_exact_area_at_t1[zv]` failed on `Δt` error (1.45e-8 relative at h = 0.1,
+  Δt = 0.01, against 1e-9); vcell-fenics was unchanged (the old document still matches to 1.8e-13). Jim chose to keep
+  the test a check of space only: ZV is now compared at t = 2.5 against its equilibrium (the root of the law, from
+  the document's `v₀`, `a₀`, `k`); ZS stays at t = 1. The test is renamed `test_vcell_cores_e3_reaches_its_exact_area`.
+
 - **2026-12-10** — **ADR 027 accepted: a prescribed moving front, second order in time.**
   - **Found** (the FRAP comparison, branch `xval/frap-moving`): a disk translating at `(4, 5 sin 10t)` follows its
     exact path to first order on the single-domain route (y-centroid error 0.27, 0.024, 0.012 at Δt = 0.1, 0.01,
