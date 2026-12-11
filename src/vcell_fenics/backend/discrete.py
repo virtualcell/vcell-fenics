@@ -23,6 +23,7 @@ geometry at every step (the T9 force balance; its term builders are `backend/for
 from __future__ import annotations
 
 import math
+import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
@@ -320,6 +321,12 @@ class _HarmonicExtension:
 
     Bound to the mesh; the bilinear form re-assembles each solve, so a moving mesh
     is handled automatically.
+
+    Solved by CG with algebraic multigrid, as the moving partition's extension is (`moving_partition.py`,
+    `MovingPartition.__init__`: `ksp_type: cg`, `pc_type: gamg`, `ksp_rtol: 1e-10`), in place of a direct LU, whose
+    cost grows fast with the mesh, in 3D above all: the explicit midpoint rule extends twice per step (ADR 027
+    decision 1, its implementation amendment decided by Jim 2026-12-11). A solve that does not converge is redone by
+    LU, with an `ExtensionFallbackWarning`.
     """
 
     def __init__(self, space: fem.FunctionSpace) -> None:
@@ -331,6 +338,10 @@ class _HarmonicExtension:
         self._boundary = fem.Function(space)  # the prescribed boundary displacement (BC source)
         self._solution = fem.Function(space)  # the harmonic result
         bc = fem.dirichletbc(self._boundary, boundary_dofs)
+        # the boundary's entries (unrolled): an iterative solve meets its Dirichlet rows only to its tolerance, so they
+        # are set to the prescribed values after it, and the front moves exactly as prescribed
+        bs = space.dofmap.index_map_bs
+        self._boundary_entries = (bs * np.asarray(boundary_dofs)[:, None] + np.arange(bs)).ravel()
         u, w = ufl.TrialFunction(space), ufl.TestFunction(space)
         a = ufl.inner(ufl.grad(u), ufl.grad(w)) * ufl.dx
         zero = fem.Constant(mesh, np.zeros(mesh.geometry.dim, dtype=PETSc.ScalarType))
@@ -341,8 +352,10 @@ class _HarmonicExtension:
             u=self._solution,
             bcs=[bc],
             petsc_options_prefix=f"vcellfenics_ale_{id(self):x}_",
-            petsc_options={"ksp_type": "preonly", "pc_type": "lu"},
+            petsc_options={"ksp_type": "cg", "pc_type": "gamg", "ksp_rtol": 1.0e-10},
         )
+        self._a, self._L, self._bc = a, L, bc
+        self._direct: LinearProblem | None = None  # the LU fallback, built on first need
 
     def fill(self, displacement: fem.Function) -> None:
         """Replace `displacement`'s interior with the harmonic extension of its
@@ -350,8 +363,32 @@ class _HarmonicExtension:
         values of the input are ignored — only the boundary DOFs feed the BC."""
 
         self._boundary.x.array[:] = displacement.x.array
+        self._solution.x.array[:] = 0.0
         self._problem.solve()
+        reason = self._problem.solver.getConvergedReason()
+        if reason <= 0:  # type: ignore[operator]  # petsc4py stubs ConvergedReason without comparison
+            warnings.warn(
+                f"the mesh motion's harmonic extension did not converge by CG + GAMG (KSP reason {reason}); "
+                f"solved by LU instead",
+                ExtensionFallbackWarning,
+                stacklevel=2,
+            )
+            if self._direct is None:
+                self._direct = LinearProblem(
+                    self._a,
+                    self._L,
+                    u=self._solution,
+                    bcs=[self._bc],
+                    petsc_options_prefix=f"vcellfenics_ale_lu_{id(self):x}_",
+                    petsc_options={"ksp_type": "preonly", "pc_type": "lu"},
+                )
+            self._direct.solve()
+        self._solution.x.array[self._boundary_entries] = self._boundary.x.array[self._boundary_entries]
         displacement.x.array[:] = self._solution.x.array
+
+
+class ExtensionFallbackWarning(UserWarning):
+    """The mesh motion's harmonic extension fell back from CG + GAMG to a direct LU solve (`_HarmonicExtension`)."""
 
 
 def _boundary_loop(space: fem.FunctionSpace) -> np.ndarray | None:
@@ -466,7 +503,9 @@ class _MeshMotion:
         self._gdim = mesh.geometry.dim
         space = fem.functionspace(mesh, ("Lagrange", 1, (self._gdim,)))
         self._displacement = fem.Function(space)
-        self._expression = fem.Expression(dt * velocity, space.element.interpolation_points)
+        # the velocity alone (the step scales it): the midpoint rule reads it twice per step (ADR 027 decision 1)
+        self._velocity_values = fem.Function(space)
+        self._velocity_expression = fem.Expression(velocity, space.element.interpolation_points)
         self._geom_from_dof = cKDTree(space.tabulate_dof_coordinates()).query(mesh.geometry.x)[1]
         # A bulk mesh (codim 0) has interior nodes to fill harmonically; a membrane
         # (codim 1) is all boundary, so dt·v moves every node directly.
@@ -509,32 +548,38 @@ class _MeshMotion:
         # boundary facets, or every cell of a membrane.
         self._front_edges, self._front_owned = _front_edges(mesh)
 
-    def advance(self, t: float | None = None) -> None:
-        """Move the mesh by dt·velocity; ``t`` is the time the move ends, for the step ratio's record."""
-        if self._before_advance is not None:
-            self._before_advance()
-        self._displacement.interpolate(self._expression)
-        if self._loop is not None and self._fractions is not None:
-            displacement = self._displacement.x.array.reshape((-1, self._gdim))
-            here = self._space.tabulate_dof_coordinates()[self._loop, : self._gdim]
-            moved = here + displacement[self._loop]
-            displacement[self._loop] = _slid_to_fractions(moved, self._fractions) - here
-        if self._extension is not None:
-            self._extension.fill(self._displacement)
+    def advance(self, t: float | None = None, *, front_time: Callable[[float], None] | None = None) -> None:
+        """Move the mesh by one step; ``t`` is the time the move ends, for the step ratio's record.
+
+        Without ``front_time``: forward Euler, `dt·v` with `v` read as the velocity's coefficients stand (the
+        older two-compartment and unknown-motion paths, unchanged by ADR 027).
+
+        With ``front_time`` (ADR 027 decision 1, the single-domain route): the explicit midpoint rule. ``front_time(s)``
+        sets the `sim.t` the velocity reads (and nothing else); the step's start is `t − dt`. `F₁` is read on `xⁿ`
+        at `tⁿ` and the mesh moved by `D₁ = (dt/2)F₁`; `F₂` is read on `x^{n+½}` at `t^{n+½}` and the mesh moved by
+        `D₂ = (dt/2)(2F₂ − F₁)`; each half is slid (2D) and harmonically extended on the mesh it starts from. The
+        volume ratio, the effective dilution rate and the mesh velocity (`velocity()`) are taken over the whole
+        step, `D₁ + D₂` (ADR 027 decision 2). A half-move that would invert a cell undoes both (the mesh restored to
+        `xⁿ`) and raises `MeshTangled`, for the driver to remesh and redo the whole step (decision 4)."""
+        gdim = self._gdim
+        dt = float(self._dt.value)
+        start = self._mesh.geometry.x[:, :gdim].copy()
         volumes_before = self._cell_volumes()
-        increment = self._displacement.x.array.reshape((-1, self._gdim))[self._geom_from_dof]
-        before = self._mesh.geometry.x[:, : self._gdim]
+        if front_time is None:
+            total = self._half_move(dt * self._evaluate(), start)
+        else:
+            t_end = 0.0 if t is None else float(t)
+            front_time(t_end - dt)
+            first = self._evaluate()
+            total = self._half_move(0.5 * dt * first, start)
+            front_time(t_end - 0.5 * dt)
+            total = total + self._half_move(0.5 * dt * (2.0 * self._evaluate() - first), start)
+        self._displacement.x.array[:] = total
+        increment = total.reshape((-1, gdim))[self._geom_from_dof]
         ratio, node = front_step.step_ratio(
-            before, increment, self._front_edges, self._front_owned, index_map=self._mesh.geometry.index_map()
+            start, increment, self._front_edges, self._front_owned, index_map=self._mesh.geometry.index_map()
         )
-        front_step.record(self._mesh.comm, t, ratio, before[node].copy() if node >= 0 else None)
-        self._mesh.geometry.x[:, : self._gdim] += increment
-        if self._orientation is not None:
-            try:
-                self._orientation.check("prescribed motion")
-            except MeshQualityError as error:
-                self._mesh.geometry.x[:, : self._gdim] -= increment  # undo: the mesh stays valid for a remesh
-                raise MeshTangled(str(error)) from error
+        front_step.record(self._mesh.comm, t, ratio, start[node].copy() if node >= 0 else None)
         volumes_after = self._cell_volumes()
         v_min, v_max = self._volume_extremes(volumes_after)
         if not (math.isfinite(v_min) and math.isfinite(v_max)) or v_min <= 0.0:
@@ -547,7 +592,7 @@ class _MeshMotion:
         self._volume_ratio.x.array[:] = volumes_before / volumes_after
         # GCL-consistent continuous dilution rate for the strided TS path (see __init__): the log of the
         # *actual* per-cell swept-volume ratio over the stride, so exp(−d_eff·dt) undoes the mesh jump.
-        self._effective_dilution.x.array[:] = np.log(volumes_after / volumes_before) / float(self._dt.value)
+        self._effective_dilution.x.array[:] = np.log(volumes_after / volumes_before) / dt
         ratio = v_max / v_min
         if ratio > _MAX_CELL_RATIO_GROWTH * self._reference_ratio:
             raise MeshQualityError(
@@ -555,6 +600,38 @@ class _MeshMotion:
                 f"{_MAX_CELL_RATIO_GROWTH:g}x the initial {self._reference_ratio:.3g}. The backend moves nodes "
                 f"but does not remesh; reduce the step, the motion magnitude, or use a better-behaved velocity."
             )
+
+    def _evaluate(self) -> np.ndarray:
+        """The velocity on the mesh as it is now, at the `sim.t` its coefficients hold (dof order, a copy): what it
+        reads from the configuration (a membrane's normal) refreshed first."""
+        if self._before_advance is not None:
+            self._before_advance()
+        self._velocity_values.interpolate(self._velocity_expression)
+        return np.array(self._velocity_values.x.array, dtype=np.float64)
+
+    def _half_move(self, displacement: np.ndarray, start: np.ndarray) -> np.ndarray:
+        """Move the mesh by ``displacement`` (dof order) on its boundary: slid along the moved boundary (2D, opted
+        in), harmonically extended into a bulk's interior. Returns the displacement made (dof order). A move that
+        inverts a cell restores the mesh to ``start`` (the step's start, so a second half undoes both) and raises
+        `MeshTangled`."""
+        gdim = self._gdim
+        self._displacement.x.array[:] = displacement
+        if self._loop is not None and self._fractions is not None:
+            nodal = self._displacement.x.array.reshape((-1, gdim))
+            here = self._space.tabulate_dof_coordinates()[self._loop, :gdim]
+            moved = here + nodal[self._loop]
+            nodal[self._loop] = _slid_to_fractions(moved, self._fractions) - here
+        if self._extension is not None:
+            self._extension.fill(self._displacement)
+        made = np.array(self._displacement.x.array, dtype=np.float64)
+        self._mesh.geometry.x[:, :gdim] += made.reshape((-1, gdim))[self._geom_from_dof]
+        if self._orientation is not None:
+            try:
+                self._orientation.check("prescribed motion")
+            except MeshQualityError as error:
+                self._mesh.geometry.x[:, :gdim] = start  # undone: the mesh stays valid for a remesh
+                raise MeshTangled(str(error)) from error
+        return made
 
     def velocity(self) -> UflExpr:
         """The mesh (frame) velocity of the step just taken — the moved node displacement over dt: the
@@ -769,25 +846,67 @@ class DiscreteProblem:
         self.previous.x.array[:] = self.unknown.x.array
 
     def step(self) -> None:
-        # For a moving subdomain, advance the mesh first; field values are carried (material frame) and
-        # the conservative mass term re-assembles on the new configuration via `motion.volume_ratio`.
-        # When `owns_mesh_motion` is False an external driver already advanced this motion (and refreshed
-        # its swept measures) — we only read them, so skip the move to avoid double-advancing.
-        if self._motion is not None and self.owns_mesh_motion:
-            self._motion.advance(None if self.time is None else float(self.time.value))
-        self._backward_euler_problem().solve()
+        """One backward-Euler step to the time the driver has set.
+
+        **Precondition:** the driver calls `set_time(tⁿ⁺¹)` — the step's END time — before `step()`, as
+        `ale.step_with_remeshing`, `solver.run`, `runner._step_backward_euler` and the MMS harness do. On a moving
+        mesh the step derives tⁿ = tⁿ⁺¹ − dt and t^{n+½} from it; a driver that sets the time after the step reads
+        the front a whole step late (at t^{n−1} and t^{n−½}). A static problem reads it only for its forms.
+
+        On a moving subdomain (ADR 027 decisions 1 and 3 (a)): the mesh is moved first by the explicit midpoint rule
+        (`_move`, the front read at `tⁿ` and `t^{n+½}`), the field values carried and the conservative mass term
+        re-assembled on the new configuration via `motion.volume_ratio`; the Dirichlet values are refreshed at
+        `tⁿ⁺¹` on the moved mesh; the forms (sources, fluxes, carriers, coefficients) read `sim.t = t^{n+½}`, the
+        time the mesh velocity is centred on, so a carrier equal to a rigid front's velocity rides it exactly; and
+        `sim.t` is restored to `tⁿ⁺¹` after the solve. When `owns_mesh_motion` is False an external driver already
+        advanced this motion (and refreshed its swept measures): the step only reads them, at the time set."""
+        moving = self._motion is not None and self.owns_mesh_motion
+        t_end = self._move() if moving else None
+        try:
+            if t_end is not None and self.time is not None:
+                self.set_time(t_end)  # the Dirichlet values at tⁿ⁺¹, on the moved mesh
+                self.time.value = t_end - 0.5 * float(self.dt.value)  # the forms at t^{n+½}, without a refresh
+            self._backward_euler_problem().solve()
+        finally:
+            if t_end is not None and self.time is not None:
+                self.time.value = t_end  # the outputs and the next step's first evaluation read tⁿ⁺¹
         self.previous.x.array[:] = self.unknown.x.array
 
     def advance_mesh(self) -> None:
-        """Move the mesh by `dt·velocity` (prescribed motion), carrying the field values, **without**
-        solving — the mesh-move half of `step` on its own. The method-of-lines ALE driver
-        (`integrate_discrete_problem_moving`) calls this once per stride and then `TS`-integrates the
-        reaction–diffusion on the now-fixed configuration, so the move magnitude per stride is set via
-        `dt`. Raises on a static subdomain (no prescribed motion)."""
+        """Move the mesh by one step of `dt` (prescribed motion, the explicit midpoint rule of `_move`), carrying the
+        field values, **without** solving — the mesh-move half of `step` on its own. The method-of-lines ALE driver
+        (`integrate_discrete_problem_moving`, `ale.stride_with_remeshing`) calls this once per stride, after
+        `set_time` to the stride's end, and then `TS`-integrates the reaction–diffusion on the now-fixed
+        configuration at the integrator's own stage times, so the move magnitude per stride is set via `dt`. `sim.t`
+        and the Dirichlet values are left at the stride's end, refreshed on the moved mesh. Raises on a static
+        subdomain (no prescribed motion)."""
 
         if self._motion is None:
             raise RuntimeError("advance_mesh requires a prescribed motion velocity; this subdomain is static")
-        self._motion.advance(None if self.time is None else float(self.time.value))
+        t_end = self._move()
+        if t_end is not None:
+            self.set_time(t_end)
+
+    def _move(self) -> float | None:
+        """Move the mesh by the explicit midpoint rule (ADR 027 decision 1): the driver has set `sim.t` to the step's
+        end `tⁿ⁺¹`; the front is read at `tⁿ` and `t^{n+½}` (`_MeshMotion.advance`), the time Constant set for each
+        evaluation without refreshing the Dirichlet values. Returns `tⁿ⁺¹` (None with no time Constant, whose front
+        cannot read `sim.t`), with `sim.t` restored to it, also when the move fails."""
+        assert self._motion is not None
+        time = self.time
+        if time is None:
+            self._motion.advance(None, front_time=lambda _t: None)
+            return None
+        t_end = float(time.value)
+
+        def front_time(t: float) -> None:
+            time.value = t
+
+        try:
+            self._motion.advance(t_end, front_time=front_time)
+        finally:
+            time.value = t_end
+        return t_end
 
     def set_time(self, t: float) -> None:
         """Advance the bound time `t` and refresh any time-dependent boundary values.

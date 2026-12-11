@@ -55,6 +55,19 @@ def _shift(bundle: Bundle) -> np.ndarray:
     return np.asarray(last[:, :2].mean(axis=0) - first[:, :2].mean(axis=0))
 
 
+def _midpoint_shift(dt: float) -> np.ndarray:
+    """The front (sin t, cos t)'s displacement over ten steps of ``dt`` by the explicit midpoint rule: a rigid
+    translation does not read the geometry, so each step moves by dt·F(t^{n+½}) (ADR 027 decision 1)."""
+    return dt * np.array(
+        [sum(math.sin(dt * (k - 0.5)) for k in range(1, 11)), sum(math.cos(dt * (k - 0.5)) for k in range(1, 11))]
+    )
+
+
+def _right_endpoint_shift(dt: float) -> np.ndarray:
+    """The same by the right-endpoint rule, the first-order timing before ADR 027."""
+    return dt * np.array([sum(math.sin(dt * k) for k in range(1, 11)), sum(math.cos(dt * k) for k in range(1, 11))])
+
+
 def _assert_mass_conserved(bundle: Bundle) -> None:
     for species in _SPECIES:
         totals = bundle.stats("cell", species)[:, 1]
@@ -72,21 +85,22 @@ def test_the_cell_translates_with_its_front_and_keeps_its_mass(
     assert (segment.motion, segment.count) == ("ale", 11)
     assert manifest.solver.options["time_integration"] == "backward_euler"
 
-    # a rigid translation: every point moves by the same vector …
+    # a rigid translation: every point moves by the same vector … (the boundary exactly; the interior to the harmonic
+    # extension's CG tolerance, ksp_rtol 1e-10: 2.9e-10 measured, ADR 027's implementation amendment)
     first, last = bundle.coords("cell", 0), bundle.coords("cell", 10)
     shift = _shift(bundle)
-    assert np.abs((last[:, :2] - first[:, :2]) - shift).max() < 1e-12
-    # … which is backward Euler's quadrature of the front velocity, evaluated at each step's end time
-    # (a time-frozen velocity would give (0, 1)); it converges to (1 − cos 1, sin 1) as dt → 0
-    dt = 0.1
-    expected = dt * np.array([sum(math.sin(dt * k) for k in range(1, 11)), sum(math.cos(dt * k) for k in range(1, 11))])
-    assert np.allclose(shift, expected, atol=1e-12)
+    assert np.abs((last[:, :2] - first[:, :2]) - shift).max() < 1e-8
+    # … which is the explicit midpoint rule's quadrature of the front velocity, read at each step's midpoint time
+    # (ADR 027 decision 1: the right endpoint, k in place of k − ½, was the first-order scheme before it; a
+    # time-frozen velocity would give (0, 1)); it converges to (1 − cos 1, sin 1) as dt → 0
+    assert np.allclose(shift, _midpoint_shift(0.1), atol=1e-8)
+    assert not np.allclose(shift, _right_endpoint_shift(0.1), atol=1e-6)
     _assert_mass_conserved(bundle)
     # the bundle carries the cell's centroid at every row (ADR 021 decision 6): a rigid translation moves it
     # by the same vector
     centroid = bundle.centroid("cell")
     assert centroid is not None and centroid.shape == (11, 2)
-    assert np.allclose(centroid[-1] - centroid[0], shift, atol=1e-12)
+    assert np.allclose(centroid[-1] - centroid[0], shift, atol=1e-8)
 
     # stdout carries status markers only (VCell's scanner), one data marker per row; the CLI writes them
     # to a duplicate of file descriptor 1, so capture at that level
@@ -120,14 +134,18 @@ def test_a_constant_front_component(tmp_path: Path) -> None:
     # regression: a constant component (velocityY = 0) reached through two functions used to name a
     # parameter the imported model never defined
     bundle = _run(tmp_path, vx="0.5", vy="0.0")
-    assert np.allclose(_shift(bundle), [0.5, 0.0], atol=1e-12)
+    assert np.allclose(_shift(bundle), [0.5, 0.0], atol=1e-8)  # the interior to the extension's CG tolerance
     _assert_mass_conserved(bundle)
 
 
 def test_a_deforming_front_remeshes_and_keeps_its_mass(tmp_path: Path) -> None:
-    # v = (0.5 (x − 5)², 0) stretches the cell's right side and squeezes its left: the moving mesh degrades
-    # and is replaced (a new bundle segment per remesh), the species carried over conservatively
-    bundle = _run(tmp_path, vx="(0.5 * ((x - 5.0) ^ 2))", vy="0.0")
+    # v = (4 (y − 5), 0), a shear: bounded and well posed, it skews the cell until the moving mesh degrades and is
+    # replaced (a new bundle segment per remesh; one, at t = 0.8), the species carried over conservatively. It was
+    # (0.5 (x − 5)², 0), whose right edge u = x − 5 obeys u' = 0.5 u² and blows up at t = 2/3: the mesh degraded only
+    # past the blow-up, which the first-order front lagged behind and the midpoint rule (ADR 027) follows into a
+    # tangle at t = 0.8; no coefficient below the blow-up within t = 1 (0.3–0.33), nor a t_final short of it (0.4 to
+    # 0.8, 0.45 to 0.7), remeshed at all
+    bundle = _run(tmp_path, vx="(4.0 * (y - 5.0))", vy="0.0")
     segments = bundle.manifest.segments
     assert len(segments) >= 2
     assert [s.prefix for s in segments[1:]] == [f"seg{k:04d}/" for k in range(1, len(segments))]
@@ -222,18 +240,24 @@ def _furrow_waist_errors(tmp_path: Path, h: float) -> list[tuple[float, float]]:
 def test_the_3d_furrow_mid_plane_follows_the_exact_waist(tmp_path: Path) -> None:
     # At h = 1 the 3D surface resolves the 0.5 µm groove only coarsely, so the waist lags (it converges with h —
     # cross_validation/furrow3d_midplane.py), and how far depends on when the remeshes fall: the starting membrane
-    # projected onto the shape (#249) starts closer (0.03 off, 0.05 unprojected) but ends 0.52 off at t = 3, against
-    # 0.27 unprojected. Pin the current accuracy; the finer run below holds the tighter bound.
+    # projected onto the shape (#249) starts closer (0.03 off, 0.05 unprojected) but ends 0.52 off at t = 3 (0.57 under
+    # ADR 027's midpoint rule), against 0.27 unprojected. Pin the current accuracy; the finer run below holds the
+    # tighter bound.
     for t, error in _furrow_waist_errors(tmp_path, 1.0):
         assert error < 0.6, (t, error)
 
 
 @pytest.mark.integration
 def test_the_3d_furrow_mid_plane_follows_the_exact_waist_at_the_models_mesh_size(tmp_path: Path) -> None:
-    # the model's own h = 0.645: 0.012 / 0.038 / 0.167 / 0.246 off at t = 0 … 3 (unprojected 0.034 / 0.037 / 0.173 /
-    # 0.173), about two minutes
+    # the model's own h = 0.645: 0.012 / 0.041 / 0.169 / 0.304 off at t = 0 … 3 under the explicit midpoint rule (ADR
+    # 027), against 0.012 / 0.038 / 0.167 / 0.246 before (unprojected 0.034 / 0.037 / 0.173 / 0.173), a few minutes.
+    # Remesh-driven, not the motion's time error: each node follows ρ' = −e^{−y²/0.25} tanh(ρ/5) on its own (error
+    # 2e-5 at Δt = 0.1 by the rule, 0.009 by the forward Euler before), and at Δt = 0.05 the waist is 0.052 / 0.055 /
+    # 0.187 off — not a smooth function of Δt, but of when the four remeshes fall (t = 0.8, 1.5, 2.6, 2.7 at Δt = 0.1;
+    # the one at 2.7 because the fresh mesh's own smallest dihedral angle, 0.81°, is under `ale`'s 1° sliver floor).
+    # The bound was 0.3 (ADR 027 decision 5 asked for it re-checked)
     for t, error in _furrow_waist_errors(tmp_path, 0.645):
-        assert error < 0.3, (t, error)
+        assert error < 0.35, (t, error)
 
 
 def _waist_3d(bundle: Bundle, row: int) -> float:
@@ -294,9 +318,7 @@ def test_nonlinear_kinetics_run_on_a_moving_mesh_with_the_method_of_lines(tmp_pa
     bundle = Bundle.open(tmp_path / _BUNDLE)
     assert bundle.manifest.solver.options["time_integration"] == "method_of_lines"
     assert len(bundle.times) == 11
-    dt = 0.1
-    expected = dt * np.array([sum(math.sin(dt * k) for k in range(1, 11)), sum(math.cos(dt * k) for k in range(1, 11))])
-    assert np.allclose(_shift(bundle), expected, atol=1e-12)
+    assert np.allclose(_shift(bundle), _midpoint_shift(0.1), atol=1e-8)  # the midpoint rule, as backward Euler's
     bound = bundle.stats("cell", "RanC_cyt")[:, 1]
     total = bundle.stats("cell", "Ran_cyt")[:, 1] + bound
     assert bound[-1] > bound[0] + 0.1 * abs(total[0])  # the binding proceeded

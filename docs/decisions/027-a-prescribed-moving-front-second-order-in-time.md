@@ -148,6 +148,12 @@ circle at a uniform normal speed `a n` that reads no `sim.t`, so its halves are 
        extension by CG with algebraic multigrid (0.18 s there), as the partition already solves it
        (`moving_partition.py`, `ksp_type: cg`, `pc_type: gamg`). On the method of lines the extra extension is small
        against the stride's BDF steps.
+       - **Amended (implementation), decided by Jim 2026-12-11:** the single domain's harmonic extension is solved by
+         CG with algebraic multigrid, with the partition's settings (`moving_partition.py`, `MovingPartition.__init__`:
+         `ksp_type: cg`, `pc_type: gamg`, `ksp_rtol: 1e-10`), and by LU only if CG does not converge (an
+         `ExtensionFallbackWarning`). Measured per backward-Euler step: FRAP 2D (21k cells) 0.157 s before ADR 027,
+         0.255 s with the rule by LU, 0.090 s by CG + GAMG; the 3D furrow (17.6k tetrahedra) 0.71 s, 1.27 s, 0.275 s.
+         CG and LU agree to 1.3e-10 (2D) and 1.4e-12 (3D) on one step's displacement (12 iterations).
      - **The T9 route:** unchanged (it is the rule).
      - **In 3D and under MPI** (review finding 10): the rule acts per node on the velocity and the displacement, so it
        is dimension-free and needs nothing gathered (unlike ADR 026's corner rule); it applies to the 3D single domain
@@ -302,6 +308,9 @@ circle at a uniform normal speed `a n` that reads no `sim.t`, so its halves are 
      same dilation checks the dedicated `v` and `w_Γ` (decision 2) the same way.
    - **A species-reading front on the partition:** the predictor's order on a front `s(trace(X)) n`, measured; the
      cost of a stride with and without it recorded.
+     - **Amended (implementation), accepted by Jim 2026-12-11:** measured 1.68 / 1.72 (h = 0.15, 5 → 10 → 20 strides
+       against 80), below the 1.8 of the other fronts: the species' own time error reaches the front through
+       `trace(X)`. The test keeps a threshold of 1.5 and a negative control (the predictor switched off).
    - **A pending half-move** on the partition (the trigger lowered): the stride completes by forward Euler, the totals
      kept.
    - **Tests that pin today's timing** (review finding 3): `tests/test_moving_boundary_run.py` 78–83 (backward Euler)

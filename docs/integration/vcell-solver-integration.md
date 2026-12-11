@@ -493,6 +493,40 @@ Newest first. One entry per landed step or notable finding.
   - **Not done:** E4-ZV under MPI (the moving cell is serial, ADR 023 decision 7); the mbsolver comparisons, whose
     fronts are vector velocities on the single-domain path, which ADR 026 does not change.
 
+- **2026-12-11** — **ADR 027 implemented: a prescribed moving front, second order in time** (branch
+  `feat/027-prescribed-front-order`).
+  - **The single domain** (`discrete._MeshMotion.advance(front_time=…)`, `DiscreteProblem.step` / `advance_mesh` /
+    `_move`): two half-moves by the explicit midpoint rule, the front read at `tⁿ` and `t^{n+½}`, each half slid and
+    harmonically extended; the volume ratio, the effective dilution rate and the mesh velocity over the whole step; a
+    tangle in either half undoes both, so the ALE driver remeshes and redoes the whole step. Backward Euler refreshes
+    its Dirichlet values at `tⁿ⁺¹` on the moved mesh, solves with `sim.t = t^{n+½}` and restores `tⁿ⁺¹`.
+  - **The partition** (`multi_compartment`, `moving_partition`): the first half read at `tⁿ`; `D₂ = (Δt/2)(2F₂ − F₁)`
+    prepared on the midpoint mesh before the integration (a predictor over the first half when the front reads a
+    species, `MovingPartition.reads_species`) and made after it; the forms read dedicated `w_stride`, `v_stride`,
+    `w_membrane_stride`; a pending half by forward Euler at `t^{n+½}`.
+  - **Measured:** the FRAP translation's centroid 0.0427 / 0.0104 / 0.0026 / 0.00065 at Δt = 0.1 … 0.0125 (order
+    2.0; 0.27 / 0.13 / 0.062 / 0.031 before), Dex riding the cell under backward Euler; a uniform dilation and a
+    rotation on the single domain order 1.92–2.00 (first order before); the partition's dilation, the rule's recursion
+    to round-off, and a normal speed reading `sim.t`, order 2.03 / 2.07 (0.17 / 0.85 before); a species drifting
+    with the dilation stays uniform to 2e-10. The summary names the scheme (`run.scheme`).
+  - **Cost** (a backward-Euler step, the harmonic extension by LU): FRAP 2D, 21k cells, 0.157 → 0.255 s; the 3D
+    furrow, 17.6k tetrahedra, 0.71 → 1.27 s. **Decided by Jim (2026-12-11): the extension by CG + GAMG**, the
+    partition's settings, LU only as a fallback: 0.090 s and 0.275 s per step, CG agreeing with LU to 1.3e-10 / 1.4e-12.
+  - **The predictor's order** on a species-reading front, 1.68 / 1.72 (first order, 1.01, without it), accepted by
+    Jim 2026-12-11.
+  - **Independent review** (no blocking defect): the MMS harness and the mb scripts set the step's end time after
+    `step()` (fixed: before it; `step()` documents the precondition); the deforming-front fixture's quadratic front
+    blows up inside t = 1 (replaced by a bounded shear); the 3D furrow's waist is remesh-driven (Δt = 0.05 gives 0.052
+    / 0.055 / 0.187, not smooth in Δt), bound 0.35; a negative control for the predictor; one reads-species test; a
+    step ratio recorded only for an applied move.
+  - **Tests that pinned the old timing, rewritten:** the translation's shift (`k − ½`, backward Euler and the method
+    of lines), the image cell's translation, `test_backend_bulk_motion`'s `1.1⁵` (now `1.105⁵`); the 3D furrow's
+    waist at `h = 0.645` ends 0.30 off (0.25 before), its bound raised from 0.3 to 0.35.
+  - **Cross-validation:** `mb_translation` unchanged; `mb_expansion`'s radius 0.14 % → 0.01 % off exact;
+    `mb_swept` deform: our extent now the exact `[2.357, 9.253]` (was `[2.359, 9.237]`), so the gap to mbsolver's
+    `[2.368, 9.103]` and the species' relL2 grow (2.70 → 2.79 %): mbsolver's own error. RacRho (`racrho_front.py`,
+    h = 0.08) within 0.1 % of before at dt = 0.005 and 0.01 (area and mean `a` slightly closer to mbsolver,
+    centroid and leading edge 0.001–0.002 further).
 - **2026-12-10** — **ADR 027 accepted: a prescribed moving front, second order in time.**
   - **Found** (the FRAP comparison, branch `xval/frap-moving`): a disk translating at `(4, 5 sin 10t)` follows its
     exact path to first order on the single-domain route (y-centroid error 0.27, 0.024, 0.012 at Δt = 0.1, 0.01,

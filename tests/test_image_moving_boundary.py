@@ -98,15 +98,15 @@ def test_a_pocket_is_refused_on_the_moving_partition_too(tmp_path: Path, capsys:
 
 
 def test_a_closed_image_cell_translates_with_its_front_and_keeps_its_mass(tmp_path: Path) -> None:
-    # the single-domain path, as test_moving_boundary_run's analytic disk: a rigid translation by backward
-    # Euler's quadrature of (sin t, cos t), every species' total kept
+    # the single-domain path, as test_moving_boundary_run's analytic disk: a rigid translation by the explicit
+    # midpoint rule's quadrature of (sin t, cos t), read at each step's midpoint (ADR 027), every species' total kept
     assert main(["--simtask", str(_image_task(tmp_path, "closed")), "--out", str(tmp_path), *_SHORT]) == 0
     bundle = Bundle.open(tmp_path / _BUNDLE)
     assert bundle.manifest.status == "completed"
     first, last = bundle.coords("cell", 0), bundle.coords("cell", len(bundle.times) - 1)
     shift = last[:, :2] - first[:, :2]
-    expected = 0.1 * np.array([np.sin(0.1) + np.sin(0.2), np.cos(0.1) + np.cos(0.2)])
-    assert np.abs(shift - expected).max() < 1e-12
+    expected = 0.1 * np.array([np.sin(0.05) + np.sin(0.15), np.cos(0.05) + np.cos(0.15)])
+    assert np.abs(shift - expected).max() < 1e-8  # the interior to the extension's CG tolerance (ADR 027)
     for species in ("C_cyt", "Ran_cyt", "RanC_cyt"):
         totals = bundle.stats("cell", species)[:, 1]
         assert np.allclose(totals, totals[0], rtol=1e-12), species

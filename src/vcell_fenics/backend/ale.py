@@ -52,6 +52,10 @@ from vcell_fenics.backend.tolerances import SpeciesScales, ToleranceScaling
 from vcell_fenics.core import BulkBoundaryTrace, ordered_membrane_loop
 from vcell_fenics.formalism.schema import MathDescription
 
+# how the run summary names the single-domain moving path's scheme (ADR 027 decision 6)
+SCHEME_BACKWARD_EULER = "front: explicit midpoint (tⁿ, t^{n+½}); species: backward Euler, sim.t at t^{n+½}"
+SCHEME_METHOD_OF_LINES = "front: explicit midpoint (tⁿ, t^{n+½}); species: method of lines on the moved mesh"
+
 
 class StepTooLarge(RuntimeError):
     """A single step tangled the mesh even on a fresh configuration — remeshing
@@ -150,16 +154,16 @@ def step_with_remeshing(state: ALEState, *, quality_limit: float, target_h: floa
         state.problem.mesh_quality_growth() >= quality_limit or _slivered(state)
     ):
         state.remesh(target_h)  # swap on the still-valid geometry, before it tangles
-    # The step solves at t + dt: a time-dependent velocity (VCell's `sin(t)` front) or source must see
-    # that time. Set it on every step, and so also right after a remesh, whose rebuilt problem starts
-    # its `sim.t` at 0.
+    # The step's end, t + dt: `step` reads the front at t and t + dt/2 from it (the explicit midpoint rule), its
+    # forms at t + dt/2 and its Dirichlet values at t + dt (ADR 027 decisions 1 and 3). Set on every step, and so
+    # also right after a remesh, whose rebuilt problem starts its `sim.t` at 0.
     state.problem.set_time(state.t + float(state.problem.dt.value))
     try:
         try:
             state.problem.step()
         except MeshTangled:
-            # the step's move would have inverted a cell the quality trigger did not foresee; the move was undone,
-            # so remesh the still-valid mesh and take the step once more on the fresh one
+            # one of the step's half-moves would have inverted a cell the quality trigger did not foresee; both were
+            # undone, so remesh the still-valid mesh and take the whole step once more on the fresh one (ADR 027 d4)
             state.remesh(target_h)
             state.problem.set_time(state.t + float(state.problem.dt.value))
             state.problem.step()
@@ -206,16 +210,16 @@ def stride_with_remeshing(
 ) -> ALEState:
     """Advance `state` by one **method-of-lines stride** of length `h`, remeshing first if the moving
     mesh has distorted past `quality_limit`. The MOL analogue of `step_with_remeshing`: remesh on the
-    still-valid geometry, move the mesh by `h·v` (`advance_mesh`), then `TS`-integrate the
-    reaction–diffusion–dilution over `[t_start, t_start+h]` on the now-fixed mesh — accumulating the TS
-    step count into `state.steps`. Returns the same (mutated) state; raises `StepTooLarge` if the move
-    tangles the mesh anyway."""
+    still-valid geometry, move the mesh by one stride (`advance_mesh`, the explicit midpoint rule), then
+    `TS`-integrate the reaction–diffusion–dilution over `[t_start, t_start+h]` on the now-fixed mesh —
+    accumulating the TS step count into `state.steps`. Returns the same (mutated) state; raises
+    `StepTooLarge` if the move tangles the mesh anyway."""
 
     if state.problem.mesh_quality_growth() >= quality_limit:
         state.remesh(target_h)  # swap on the still-valid geometry, before the move would tangle it
         state.problem.dt.value = h  # rebuild preserves dt; keep the stride magnitude explicit
-    # The move evaluates the velocity at the stride's end, as `step_with_remeshing` does: a time-dependent
-    # velocity must see that time, also right after a remesh, whose rebuilt problem starts its `sim.t` at 0.
+    # The stride's end, as in `step_with_remeshing`: the move reads the front at the stride's start and midpoint
+    # from it (ADR 027 decision 1), also right after a remesh, whose rebuilt problem starts its `sim.t` at 0.
     state.problem.set_time(t_start + h)
     try:
         try:
@@ -262,7 +266,7 @@ def run_moving_with_remeshing(
     `integrate_discrete_problem_moving` (which fails once the mesh tangles).
 
     The run is `motion_steps` MOL strides of length `h = config.t_final / motion_steps`
-    (`stride_with_remeshing`): each strides the mesh by `h·v` and `TS`-integrates the
+    (`stride_with_remeshing`): each strides the mesh (the explicit midpoint rule) and `TS`-integrates the
     reaction–diffusion–dilution over the stride, swapping to a fresh mesh of the deformed
     configuration (conservative state transfer) before any stride that would move an over-distorted
     mesh. So MOL's adaptive high-order integration *within* a stride is kept while remeshing carries
