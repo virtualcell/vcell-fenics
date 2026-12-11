@@ -38,7 +38,11 @@ stride by stride (`backend/moving_partition.py`), the box and every other membra
 material is at rest: its species are transported relative to the moving mesh, ``−u (c − w)·∇q`` with ``c`` its
 drift (0 by default), so a jump-condition flux is a total flux relative to the membrane. The moving membrane's
 species ride its material velocity ``v`` relative to its sliding nodes, ``−ρ (v + d − w_Γ)·∇_Γ q``. Each stride
-moves the mesh by half a stride, integrates on that midpoint mesh, and moves the other half; every move carries
+moves the mesh by half a stride, integrates on that midpoint mesh, and moves the other half, the front by the
+explicit midpoint rule (ADR 027 decision 1): the first half by the front read at ``tⁿ``, the second by ``2F₂ − F₁``
+with ``F₂`` read on the midpoint mesh at ``t^{n+½}`` (the species predicted there first when the front reads one),
+prepared before the integration so that ``w``, ``v`` and ``w_Γ`` are the stride's whole move (decision 2: ``w =
+(D₁ + D₂)/Δt``, ``v = F₂``, ``w_Γ = (D₁,Γ + D₂,Γ)/Δt``) and made after it; every move carries
 each species' nodal moments exactly (``M⁺u⁺ = M⁻u⁻``, ADR 015), so every total is kept to round-off, and a fresh
 integrator per stride keeps the BDF history from spanning a move. ``region_size(...)`` is re-measured after
 every move, so a stride reads the sizes of the midpoint mesh it integrates on. Region variables and
@@ -581,6 +585,9 @@ def integrate_multi_compartment(
 
     motion = None
     w_cell: fem.Function | None = None  # a moving cell's mesh velocity for its species (ADR 024 decision 3)
+    stride_w: fem.Function | None = None  # a prescribed front's, set per stride (ADR 027 decision 2)
+    stride_v: fem.Function | None = None
+    stride_w_membrane: fem.Function | None = None
     if motion_membrane is not None:
         from vcell_fenics.backend.moving_partition import MovingPartition
 
@@ -606,6 +613,12 @@ def integrate_multi_compartment(
             motion = MovingPartition(
                 md, geometry, motion_membrane, traces={name: views.function(name) for name in bulk_species}
             )
+            # a prescribed front's stride velocities (ADR 027 decision 2), read by the forms in place of the
+            # motion's own, which each `prepare` overwrites: the bulk's mesh velocity, the membrane's material velocity
+            # and its slid nodes' velocity, each over the stride's whole displacement
+            stride_w = fem.Function(motion.parent_velocity.function_space, name="w_stride")
+            stride_v = fem.Function(motion.membrane_velocity.function_space, name="v_stride")
+            stride_w_membrane = fem.Function(motion.membrane_mesh_velocity.function_space, name="w_membrane_stride")
         size_constants += motion.size_constants
 
     def trace(compartment: str, f: UflExpr) -> UflExpr:
@@ -687,11 +700,15 @@ def integrate_multi_compartment(
             # relative to the mesh, integrated by parts, so the natural flux is total and relative to the
             # moving membrane; the mass across a mesh move is carried by the moments (ADR 015)
             carrier = drift if drift is not None else ufl.as_vector([0.0] * parent.geometry.dim)
-            form += -u * ufl.dot(carrier - motion.parent_velocity, ufl.grad(w)) * dx
+            mesh_w = stride_w if stride_w is not None else motion.parent_velocity
+            form += -u * ufl.dot(carrier - mesh_w, ufl.grad(w)) * dx
         elif motion is not None and eq.subdomain == motion_membrane:
-            # riding the membrane's material (decision 1) on nodes that slide along it (decision 4)
-            carrier_m = motion.membrane_velocity if drift is None else motion.membrane_velocity + drift
-            form += -u * ufl.dot(carrier_m - motion.membrane_mesh_velocity, ufl.grad(w)) * dx
+            # riding the membrane's material (decision 1) on nodes that slide along it (decision 4); a prescribed
+            # front's over the stride's whole move (ADR 027 decision 2)
+            material = stride_v if stride_v is not None else motion.membrane_velocity
+            nodes_w = stride_w_membrane if stride_w_membrane is not None else motion.membrane_mesh_velocity
+            carrier_m = material if drift is None else material + drift
+            form += -u * ufl.dot(carrier_m - nodes_w, ufl.grad(w)) * dx
         elif drift is not None:  # drift relative to the (fixed) mesh
             form += ufl.dot(drift, ufl.grad(u)) * w * dx
         if eq.subdomain in geometry.compartments:
@@ -1040,9 +1057,9 @@ def integrate_multi_compartment(
             for k in range(n_fields):
                 state_vec.array[offsets[k] : offsets[k + 1]] = states[k].x.array[: sizes[k]]
 
-        def move(t_move: float, length: float) -> None:
+        def move(t_move: float, length: float, t_front: float | None = None) -> None:
             assert motion is not None
-            carry(lambda: motion.advance(t_move, length))
+            carry(lambda: motion.advance(t_move, length, t_front=t_front))
             remeasure_sizes()
 
         from vcell_fenics.backend.discrete import MeshTangled
@@ -1077,16 +1094,17 @@ def integrate_multi_compartment(
             on_output(0.0, output_fields(0.0))
         fresh = initial is not None  # a geometry just remeshed: its first move must succeed
 
-        def moved(t_move: float, length: float) -> bool:
-            """Make a half-move; False if the mesh needs a remesh first (it has degraded, or the move would have
-            tangled it and was undone) and the caller should stop for one. Without a moving membrane, nothing."""
+        def moved(t_move: float, length: float, t_front: float | None = None) -> bool:
+            """Make a half-move ending at ``t_move``, its front reading `sim.t` at ``t_front``; False if the mesh needs
+            a remesh first (it has degraded, or the move would have tangled it and was undone) and the caller should
+            stop for one. Without a moving membrane, nothing."""
             nonlocal fresh
             if motion is None:
                 return True
             if stop_for_remesh and not fresh and motion.degraded():
                 return False
             try:
-                move(t_move, length)
+                move(t_move, length, t_front)
             except MeshTangled as error:
                 if fresh:
                     raise FrontCannotAdvance(
@@ -1161,8 +1179,27 @@ def integrate_multi_compartment(
             )
             needs_remesh, pending, t = moving.needs_remesh, moving.pending_move, moving.final_time
             strides, cell_solves, solved = moving.strides, moving.solves, True
+
+        def set_stride_velocities(w: np.ndarray, v: np.ndarray, w_membrane: np.ndarray) -> None:
+            """The prescribed front's mesh and material velocities the next integration reads (ADR 027 decision 2)."""
+            for target, values in ((stride_w, w), (stride_v, v), (stride_w_membrane, w_membrane)):
+                assert target is not None
+                target.x.array[:] = values
+                target.x.scatter_forward()
+
+        def integrate_fresh(t0: float, t1: float) -> None:
+            """The species over ``[t0, t1]`` on the mesh as it is, with a fresh integrator."""
+            nonlocal steps, dt
+            ts = make_ts(t0, t1, _first_step(dt, t0, t1))
+            solve(ts)
+            steps += ts.getStepNumber()
+            dt = float(ts.getTimeStep())
+            ts.destroy()
+
         if pending_move is not None and cell_scope is None:  # the second half of a stride, left undone
-            moved(*pending_move)
+            # made on the new mesh by forward Euler, the front read at the stride's midpoint (ADR 027 decision 4)
+            t_move, length = pending_move
+            moved(t_move, length, t_move - length)
             if on_progress is not None:
                 on_progress(t)
             if on_output is not None and at_output(t):  # recorded once, on the new mesh, after the redone move
@@ -1170,9 +1207,37 @@ def integrate_multi_compartment(
         for t_end in stride_ends if cell_scope is None else ():
             if t_end <= t + 1.0e-12 * max(1.0, abs(t)):
                 continue
-            if not moved(0.5 * (t + t_end), 0.5 * (t_end - t)):
+            half = 0.5 * (t_end - t)
+            # A prescribed front (ADR 027 decisions 1 and 2): the explicit midpoint rule, `sim.t` read at tⁿ and
+            # t^{n+½}. D₁ = (Δt/2)·F₁ made now; D₂ = (Δt/2)(2F₂ − F₁) prepared on the midpoint mesh before the
+            # integration, so that it integrates with the stride's whole displacement as its mesh velocity, and made
+            # after it.
+            if not moved(t + half, half, t):  # D₁ = (Δt/2)·F(xⁿ, mⁿ, tⁿ)
                 needs_remesh = True
                 break
+            if motion is not None:
+                first = motion.membrane_velocity.x.array.copy()  # F₁, as ADR 026's corner rule corrected it
+                w_first = motion.parent_velocity.x.array.copy()  # D₁/(Δt/2)
+                w_membrane_first = motion.membrane_mesh_velocity.x.array.copy()  # D₁,Γ/(Δt/2)
+                restore_state: PETSc.Vec | None = None
+                if motion.reads_species:
+                    # the predictor (ADR 024 decision 2 (b)): the species over the first half on the midpoint mesh,
+                    # whose traces the second evaluation reads; mⁿ (as carried to x^{n+½}) restored after it
+                    restore_state = state_vec.copy()
+                    set_stride_velocities(w_first, first, w_membrane_first)
+                    integrate_fresh(t, t + half)
+                scatter(state_vec, states)
+                views.of(states)  # the traces the second evaluation reads
+                motion.prepare(t_end, half, midpoint_of=first, t_front=t + half)  # D₂, unmade
+                if restore_state is not None:
+                    state_vec.array[:] = restore_state.array_r
+                    restore_state.destroy()
+                    scatter(state_vec, states)
+                set_stride_velocities(
+                    0.5 * (w_first + motion.parent_velocity.x.array),  # (D₁ + D₂)/Δt
+                    0.5 * (first + motion.membrane_velocity.x.array),  # F₂: (2F₂ − F₁ + F₁)/2
+                    0.5 * (w_membrane_first + motion.membrane_mesh_velocity.x.array),  # (D₁,Γ + D₂,Γ)/Δt
+                )
             if balance is not None and not solved:
                 solve_velocity(t)
             solved = False
@@ -1192,10 +1257,22 @@ def integrate_multi_compartment(
                 steps += kept.getStepNumber() - before
                 dt = float(kept.getTimeStep())
             strides += 1
-            if not moved(t_end, 0.5 * (t_end - t)):
-                needs_remesh, pending = True, (t_end, 0.5 * (t_end - t))
-                t = t_end
-                break
+            if motion is not None:
+                # the second half-move, D₂ as prepared, carrying mⁿ⁺¹; or, if the mesh needs a remesh first, left
+                # pending for the new mesh (forward Euler there, ADR 027 decision 4)
+                moved_second = not (stop_for_remesh and motion.degraded())
+                if moved_second:
+                    try:
+                        carry(motion.apply)
+                    except MeshTangled:
+                        if not stop_for_remesh:
+                            raise
+                        moved_second = False
+                if not moved_second:
+                    needs_remesh, pending = True, (t_end, half)
+                    t = t_end
+                    break
+                remeasure_sizes()
             t = t_end
             if on_progress is not None:
                 on_progress(t)

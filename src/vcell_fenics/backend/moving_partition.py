@@ -6,7 +6,9 @@ The multi-compartment solver keeps every compartment and membrane on one parent 
 1. **The front.** The membrane's prescribed velocity `v` is evaluated on the membrane mesh at the move's end:
    `geom.normal` is the membrane's normal out of its inside compartment (the area-weighted facet normal of the
    inside compartment's submesh, `BoundaryNormal`), `trace(X)` reads the bulk species `X` at the membrane's
-   nodes, and `sim.t` is the move's end time (a moving cell's half-move reads it at its start, ADR 024 decision 2).
+   nodes, and `sim.t` the time the driver gives (`t_front`, the move's end time by default). The strides read it at
+   each half-move's start, `tⁿ` and `t^{n+½}`, and combine the second evaluation with the first, the explicit
+   midpoint rule (ADR 024 decision 2 for a moving cell, ADR 027 decision 1 for a prescribed front).
    Its displacement over a move of length `h` is `h·v`. `prepare` computes a move and `apply` makes it, so a
    driver can read the displacement before the mesh moves (ADR 024 decision 3); `advance` is both.
 2. **The slide** (2D, decision 4). The membrane's nodes are slid along the moved membrane, along the periodic
@@ -65,8 +67,23 @@ from vcell_fenics.backend.front_update import (
 )
 from vcell_fenics.backend.geometry import prescribed_velocity
 from vcell_fenics.backend.interface_coupled import _param_symbols
+from vcell_fenics.formalism.linearity import reads
 from vcell_fenics.formalism.parser import parse
 from vcell_fenics.formalism.schema import BCDirichlet, MathDescription
+
+# how the run summary names a prescribed front's stride on the moving partition (ADR 027 decision 6)
+SCHEME = "front: explicit midpoint (tⁿ, t^{n+½}); species: symmetric split on the midpoint mesh, method of lines"
+SCHEME_PREDICTED = SCHEME + ", a midpoint predictor for the front's species"
+
+
+def prescribed_front_scheme(md: MathDescription, membrane: str) -> str:
+    """The summary's name for the stride of the prescribed front on ``membrane`` (ADR 027 decision 6): with a midpoint
+    predictor when its velocity reads a species (decision 1)."""
+    sub = next(s for s in md.subdomains if s.name == membrane)
+    velocity = prescribed_velocity(sub)
+    species = frozenset(v.name for v in md.variables)
+    return SCHEME_PREDICTED if velocity is not None and reads(parse(velocity), species) else SCHEME
+
 
 # a node of one mesh and its twin on another coincide to round-off (the submeshes copy the parent's geometry)
 _COINCIDENT = 1.0e-9
@@ -392,6 +409,9 @@ class MovingPartition:
             "__normal__": self.normal,
             **trace_symbols,
         }
+        # whether the front reads a species (`trace(X)`), known when it is compiled: only then does a prescribed
+        # stride predict the species at its midpoint before the second evaluation (ADR 027 decision 1)
+        self.reads_species = reads(parse(velocity), frozenset(traces))
         self.membrane_velocity = fem.Function(V_m, name="v")
         self._velocity = fem.Expression(
             compile_expression(parse(velocity), CompileContext(mem_mesh, symbols)), V_m.element.interpolation_points

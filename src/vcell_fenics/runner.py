@@ -282,11 +282,23 @@ def run_model(
             }
             if options.time_integration == "method_of_lines":  # dt is the stride; steps are the integrator's
                 run_info |= {"strides": strides, **_tolerances(options, scales)}
+            from vcell_fenics.backend.ale import SCHEME_BACKWARD_EULER, SCHEME_METHOD_OF_LINES
+
+            run_info["scheme"] = (  # the front's and the species' (ADR 027 decision 6)
+                SCHEME_METHOD_OF_LINES if options.time_integration == "method_of_lines" else SCHEME_BACKWARD_EULER
+            )
         elif multi:
             cells, steps, _, _ = _run_multi_compartment(
                 model, options, recorder, reporter, scales, motion_membrane=moving_partition
             )
             run_info |= {"time_integration": "method_of_lines", "steps": steps, **_tolerances(options, scales)}
+            if moving_partition is not None:  # a prescribed front's stride (ADR 027 decision 6)
+                from vcell_fenics.backend.moving_partition import prescribed_front_scheme
+
+                run_info |= {
+                    "moving_membrane": moving_partition,
+                    "scheme": prescribed_front_scheme(model.math, moving_partition),
+                }
         else:
             cells, steps, dt_used = _run_single_mesh(model, options, recorder, reporter, scales)
             run_info |= {
