@@ -385,12 +385,15 @@ def test_the_stride_mesh_velocity_keeps_a_species_drifting_with_the_dilation_uni
 
 
 @pytest.mark.integration
-def test_a_front_that_reads_a_species_is_predicted_at_its_midpoint(capsys: pytest.CaptureFixture[str]) -> None:
+def test_a_front_that_reads_a_species_is_predicted_at_its_midpoint(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
     # s = 0.1 trace(X) along the normal, X decaying (X' = −X) and diluted as the cell grows (its material at rest,
     # zero total flux relative to the membrane). With the predictor the second evaluation reads X at t^{n+½}; without
     # it, Xⁿ. Against a fine-stride reference. ADR 027 decision 5 asks for the order measured, not a bound: measured
-    # (h = 0.15) 2.5e-4 / 7.8e-5 / 2.4e-5, orders 1.68 / 1.72 — the species' own time error (ADR 015: the bulk's
-    # order 1.15–1.45, open) reaches the front through trace(X). The cost of a stride with the predictor against the
+    # (h = 0.15) 2.5e-4 / 7.8e-5 / 2.4e-5, orders 1.68 / 1.72, accepted by Jim 2026-12-11 (ADR 027, decision 5's
+    # implementation amendment) — the species' own time error (ADR 015: the bulk's order 1.15–1.45, open) reaches the
+    # front through trace(X); the threshold is 1.5, with the negative control below. The cost of a stride with the predictor against the
     # same mesh's strides for a front that reads no species is recorded (printed): 20 strides took 64 s with it and
     # 68 s without, on a loaded machine (2026-12-11), the predictor's half-stride integration within the noise.
     species = {"X": ("cyto", 'diffusion: "1.0", source: "-X"', "1.0")}
@@ -400,6 +403,17 @@ def test_a_front_that_reads_a_species_is_predicted_at_its_midpoint(capsys: pytes
     ]
     errors = [abs(a - areas[-1]) for a in areas[:-1]]
     assert all(order >= 1.5 for order in _orders(errors)), (errors, _orders(errors))
+    # the negative control: the predictor switched off, the second evaluation reading Xⁿ (carried to the midpoint
+    # mesh), against the same reference. Measured: CONTROL
+    with monkeypatch.context() as patch:
+        patch.setattr(moving_partition, "front_reads_species", lambda velocity, species: False)
+        lagged = [
+            abs(_partition("0.1 * trace(X) * geom.normal", species, strides, h=0.15, t_final=0.5)[0] - areas[-1])
+            for strides in (5, 10, 20)
+        ]
+    with capsys.disabled():
+        print(f"\npredicted {errors} orders {_orders(errors)}; lagged {lagged} orders {_orders(lagged)}")
+    assert all(b > 2.0 * a for a, b in zip(errors, lagged, strict=True)), (errors, lagged)
     seconds = {}
     for velocity in ("0.1 * trace(X) * geom.normal", "0.1 * exp(-sim.t) * geom.normal"):
         started = time.perf_counter()

@@ -23,6 +23,7 @@ geometry at every step (the T9 force balance; its term builders are `backend/for
 from __future__ import annotations
 
 import math
+import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
@@ -320,6 +321,12 @@ class _HarmonicExtension:
 
     Bound to the mesh; the bilinear form re-assembles each solve, so a moving mesh
     is handled automatically.
+
+    Solved by CG with algebraic multigrid, as the moving partition's extension is (`moving_partition.py`,
+    `MovingPartition.__init__`: `ksp_type: cg`, `pc_type: gamg`, `ksp_rtol: 1e-10`), in place of a direct LU, whose
+    cost grows fast with the mesh, in 3D above all: the explicit midpoint rule extends twice per step (ADR 027
+    decision 1, its implementation amendment decided by Jim 2026-12-11). A solve that does not converge is redone by
+    LU, with an `ExtensionFallbackWarning`.
     """
 
     def __init__(self, space: fem.FunctionSpace) -> None:
@@ -341,8 +348,10 @@ class _HarmonicExtension:
             u=self._solution,
             bcs=[bc],
             petsc_options_prefix=f"vcellfenics_ale_{id(self):x}_",
-            petsc_options={"ksp_type": "preonly", "pc_type": "lu"},
+            petsc_options={"ksp_type": "cg", "pc_type": "gamg", "ksp_rtol": 1.0e-10},
         )
+        self._a, self._L, self._bc = a, L, bc
+        self._direct: LinearProblem | None = None  # the LU fallback, built on first need
 
     def fill(self, displacement: fem.Function) -> None:
         """Replace `displacement`'s interior with the harmonic extension of its
@@ -350,8 +359,31 @@ class _HarmonicExtension:
         values of the input are ignored — only the boundary DOFs feed the BC."""
 
         self._boundary.x.array[:] = displacement.x.array
+        self._solution.x.array[:] = 0.0
         self._problem.solve()
+        reason = self._problem.solver.getConvergedReason()
+        if reason <= 0:  # type: ignore[operator]  # petsc4py stubs ConvergedReason without comparison
+            warnings.warn(
+                f"the mesh motion's harmonic extension did not converge by CG + GAMG (KSP reason {reason}); "
+                f"solved by LU instead",
+                ExtensionFallbackWarning,
+                stacklevel=2,
+            )
+            if self._direct is None:
+                self._direct = LinearProblem(
+                    self._a,
+                    self._L,
+                    u=self._solution,
+                    bcs=[self._bc],
+                    petsc_options_prefix=f"vcellfenics_ale_lu_{id(self):x}_",
+                    petsc_options={"ksp_type": "preonly", "pc_type": "lu"},
+                )
+            self._direct.solve()
         displacement.x.array[:] = self._solution.x.array
+
+
+class ExtensionFallbackWarning(UserWarning):
+    """The mesh motion's harmonic extension fell back from CG + GAMG to a direct LU solve (`_HarmonicExtension`)."""
 
 
 def _boundary_loop(space: fem.FunctionSpace) -> np.ndarray | None:

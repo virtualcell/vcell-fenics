@@ -138,12 +138,13 @@ def test_a_constant_front_component(tmp_path: Path) -> None:
 
 
 def test_a_deforming_front_remeshes_and_keeps_its_mass(tmp_path: Path) -> None:
-    # v = (0.35 (x − 5)², 0) stretches the cell's right side and squeezes its left: the moving mesh degrades
-    # and is replaced (a new bundle segment per remesh), the species carried over conservatively. The right edge
-    # obeys u' = c u² (u = x − 5, 3 at t = 0), which blows up at t = 1/(3c): only near that does the mesh degrade.
-    # With c = 0.5 (blow-up at 2/3) the first-order front lagged far enough behind to reach t = 1; the midpoint rule
-    # (ADR 027) follows the blow-up into a tangle at t = 0.8, so c = 0.35 (blow-up at 0.95, a remesh at t = 0.9)
-    bundle = _run(tmp_path, vx="(0.35 * ((x - 5.0) ^ 2))", vy="0.0")
+    # v = (4 (y − 5), 0), a shear: bounded and well posed, it skews the cell until the moving mesh degrades and is
+    # replaced (a new bundle segment per remesh; one, at t = 0.8), the species carried over conservatively. It was
+    # (0.5 (x − 5)², 0), whose right edge u = x − 5 obeys u' = 0.5 u² and blows up at t = 2/3: the mesh degraded only
+    # past the blow-up, which the first-order front lagged behind and the midpoint rule (ADR 027) follows into a
+    # tangle at t = 0.8; no coefficient below the blow-up within t = 1 (0.3–0.33), nor a t_final short of it (0.4 to
+    # 0.8, 0.45 to 0.7), remeshed at all
+    bundle = _run(tmp_path, vx="(4.0 * (y - 5.0))", vy="0.0")
     segments = bundle.manifest.segments
     assert len(segments) >= 2
     assert [s.prefix for s in segments[1:]] == [f"seg{k:04d}/" for k in range(1, len(segments))]
