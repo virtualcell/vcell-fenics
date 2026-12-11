@@ -455,12 +455,15 @@ Newest first. One entry per landed step or notable finding.
       (normalized by each node's covered mass: a convex combination of old values) for a non-negative field the
       consistent one would make negative below `-1e-12` of its maximum. A node outside the old region takes its nearest
       covered neighbour's value. The slivers' mass is **put back where it was lost** (Jim, 2026-12-10: local
-      redistribution): each old node's mass outside the new region to its 8 nearest new boundary nodes, by their
-      lumped masses; the lumped variant's extrapolated mass taken from each node's own neighbourhood, by the mass held.
-      No factor; nodes away from the slivers untouched. The **layer factor** (one factor within [0.5, 2] on the new
-      nodes not wholly covered or on the boundary, with its "layer added", "global scaled" and "global added" ways)
-      is the fallback only, should the local correction leave a node negative or miss the total. Each remesh logs the
-      slivers' share of the total, the path taken and the largest node change and where. A failure on rank
+      redistribution): each old node's mass outside the new region to the nearest new boundary nodes facing its way
+      (normals agreeing) within two boundary edges, 8 by their lumped masses, widened to 16 or 32 if 8 would raise a
+      node by over a quarter of the field around it; the lumped variant's extrapolated mass taken from each node's own
+      neighbourhood by what each still holds, never more, the rest from the next ring (at most three). No factor;
+      nodes away from the slivers untouched. Two paths: this, and the **layer factor** (one factor within [0.5, 2] on
+      the new nodes not wholly covered or on the boundary, with its "layer added", "global scaled" and "global added"
+      ways) as the fallback when the local correction cannot be made. Each remesh logs the slivers' share of the
+      total, the path taken, the largest node change and where, and the largest increment. A failure building the
+      transfer on rank 0 is raised on every rank too. A failure on rank
       0 (the remesh, the transfer, the thickness check) is shared as a message and raised on every rank. The old
       interpolation is kept as `interpolate_bulk_function_3d`.
     - **MPI (decision 3.1 (b)):** `remesh_region_3d` gathers the region to rank 0 in a canonical order (the nodes by
@@ -481,7 +484,8 @@ Newest first. One entry per landed step or notable finding.
       change is the old-only slivers' mass): forced every third step at h = 1, 1.55e-3, 4.7e-4, 1.06e-3 (analytic) and
       2.31e-3, 1.07e-3, 1.06e-3 (voxel-0.5 image), every total kept to 1e-12, every remesh by the local path. The
       largest node change: 2.8–5.2 % (analytic) and 3.5–7.3 % (image) of the field's maximum, at the slivers; the
-      layer factor changed every layer node by 0.1–0.2 %. On a ball with its boundary moved in on one cap only, the
+      largest increment 3.1–9.3 % and 5.1–7.9 % of the field around the receiving node (asserted ≤ 25 %); the layer
+      factor changed every layer node by 0.1–0.2 %. On a ball with its boundary moved in on one cap only, the
       local correction leaves every node away from the cap unchanged to round-off, the layer factor changes all of
       them (`test_backend_ale_3d.py`). (The interpolation it replaces changed
       the total by 4e-4 – 1.4e-3 with no account of where, #181.) The lumped variant fills the slivers by its

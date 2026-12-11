@@ -201,9 +201,9 @@ def test_the_3d_transfer_corrects_only_the_boundary_layer() -> None:
     assert not np.array_equal(corrected.x.array, raw.x.array)
 
 
-def _capped_ball() -> tuple[fem.FunctionSpace, fem.FunctionSpace]:
-    """A ball and the same mesh with its boundary pushed in by 3 % on the cap y > 0.6 only: the two regions differ
-    by an old-only sliver there and coincide everywhere else."""
+def _capped_ball(push: float = 0.01) -> tuple[fem.FunctionSpace, fem.FunctionSpace]:
+    """A ball and the same mesh with its boundary pushed in by ``push`` (a fraction of the radius) on the cap y > 0.6
+    only: the two regions differ by an old-only sliver there and coincide everywhere else."""
 
     import basix.ufl
     from dolfinx.mesh import Mesh, create_mesh, entities_to_geometry, exterior_facet_indices
@@ -215,7 +215,7 @@ def _capped_ball() -> tuple[fem.FunctionSpace, fem.FunctionSpace]:
     boundary = np.unique(entities_to_geometry(old, 2, exterior_facet_indices(old.topology)).ravel())
     x = np.array(old.geometry.x, dtype=np.float64)
     cap = boundary[x[boundary, 1] > 0.6]
-    x[cap] *= 0.97
+    x[cap] *= 1.0 - push
     domain = ufl.Mesh(basix.ufl.element("Lagrange", "tetrahedron", 1, shape=(3,)))
     new = create_mesh(MPI.COMM_SELF, np.asarray(old.geometry.dofmap, dtype=np.int64), domain, x)
     return fem.functionspace(old, ("Lagrange", 1)), fem.functionspace(new, ("Lagrange", 1))
@@ -253,17 +253,104 @@ def test_a_step_field_takes_the_lumped_projection_and_stays_non_negative_under_t
     normalization's extrapolation from each node's own neighbourhood, so the field stays non-negative, the total is
     exact, and no fallback to the layer factor is needed."""
 
+    from vcell_fenics.core.supermesh_transfer_3d import Transfer3D, take_reports
+
+    V_old, V_new = _remeshed_ball()
+    u = fem.Function(V_old)
+    u.interpolate(lambda x: np.where(x[0] > 0.2, 10.0, 0.0))
+    transfer = Transfer3D(V_old.mesh, V_new.mesh)
+    raw = transfer.apply(u, V_new, conserve=False)
+    moved = transfer.apply(u, V_new)
+    _, report = take_reports()
+    assert report.projection == "lumped" and report.how == "local"
+    assert moved.x.array.min() >= 0.0
+    assert _mass(moved) == pytest.approx(_mass(u), rel=1e-13)
+    # local: only the boundary layer (the nodes not wholly covered or on the boundary) and the take-back's rings around
+    # it change: a debt takes from its node's ring, and from the next out only where earlier debts emptied a shared
+    # neighbour, at most 3 rings
+    from vcell_fenics.core.supermesh_transfer_3d import _dof_nodes
+
+    to_node = transfer._new_position[transfer._new_l2g[_dof_nodes(V_new)]]  # each dof's node, as rank 0 orders them
+    near = transfer.layer.astype(float)
+    for _ in range(3):
+        near = transfer.neighbours @ near
+    near = near > 0.0
+    changed = np.abs(moved.x.array - raw.x.array) > 1e-14 * float(np.abs(raw.x.array).max())  # beyond round-off
+    assert changed.any() and near[to_node[changed]].all()
+    assert (~near).sum() > 50
+
+
+def test_a_light_node_bordering_several_debts_never_gives_more_than_it_holds() -> None:
+    """The lumped take-back (`take_back`): a light node shared by three new-only nodes' neighbourhoods would give
+    3 x its share in a one-pass proportional take; here each debt takes from what is still held, empties a ring
+    before reaching the next, and the total taken equals the total owed, no node going negative."""
+
+    from scipy.sparse import csr_matrix
+
+    from vcell_fenics.core.supermesh_transfer_3d import take_back
+
+    # a star: node 0 (light) joined to nodes 1, 2, 3 (each owing); nodes 4, 5, 6 the next ring out (heavy)
+    edges = [(0, 1), (0, 2), (0, 3), (1, 4), (2, 5), (3, 6)]
+    rows = [a for a, b in edges] + [b for a, b in edges] + list(range(7))
+    cols = [b for a, b in edges] + [a for a, b in edges] + list(range(7))
+    neighbours = csr_matrix((np.ones(len(rows)), (rows, cols)), shape=(7, 7))
+    held = np.array([0.1, 0.2, 0.2, 0.2, 5.0, 5.0, 5.0])
+    debt = np.array([0.0, 0.25, 0.25, 0.25, 0.0, 0.0, 0.0])
+    left = take_back(held, debt, neighbours)
+    assert left is not None
+    assert left.min() >= 0.0
+    assert float(left.sum()) == pytest.approx(float(held.sum() - debt.sum()), rel=1e-14)
+    assert take_back(held, np.array([0.0, 100.0, 0, 0, 0, 0, 0]), neighbours, rings=1) is None  # cannot be met
+
+
+def test_a_signed_field_is_kept_exactly_by_the_local_correction() -> None:
+    """A field of both signs with a small net integral: the total is checked against the round-off of Σ m |c|, not
+    of the small net, so the local correction takes it (no fallback) and keeps the total."""
+
     from vcell_fenics.core.bulk_remap_mesh import remap_bulk_function_3d
     from vcell_fenics.core.supermesh_transfer_3d import take_reports
 
     V_old, V_new = _remeshed_ball()
     u = fem.Function(V_old)
-    u.interpolate(lambda x: np.where(x[0] > 0.2, 10.0, 0.0))
+    u.interpolate(lambda x: np.sin(3.0 * x[0]) + 1e-3)
     moved = remap_bulk_function_3d(u, V_new)
     (report,) = take_reports()
-    assert report.projection == "lumped" and report.how == "local"
-    assert moved.x.array.min() >= 0.0
+    assert report.how == "local"
+    scale = float(fem.assemble_scalar(fem.form(ufl.algebra.Abs(u) * ufl.dx)).real)
+    assert abs(_mass(moved) - _mass(u)) < 1e-12 * scale
+
+
+def test_a_spike_falls_back_to_the_layer_factor_by_name() -> None:
+    """A cap pushed in by 3 % (a sliver far thicker than a remesh makes) would raise its boundary nodes by more than
+    a quarter of the field around them even over 32 receivers: the local correction declines and the layer factor
+    takes it, named in the report."""
+
+    from vcell_fenics.core.supermesh_transfer_3d import Transfer3D, take_reports
+
+    V_old, V_new = _capped_ball(push=0.03)
+    u = fem.Function(V_old)
+    u.interpolate(lambda x: 1.0 + 0.5 * x[0])
+    moved = Transfer3D(V_old.mesh, V_new.mesh).apply(u, V_new)
+    (report,) = take_reports()
+    assert report.how == "layer scaled"
     assert _mass(moved) == pytest.approx(_mass(u), rel=1e-13)
+
+
+def test_a_failure_building_the_transfer_is_raised_as_a_transfer_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Rank 0's build failing (here the supermesh) is shared as a message and raised on every rank, before any rank
+    goes on to `apply` (where the others would block)."""
+
+    import vcell_fenics.core.supermesh as supermesh
+    from vcell_fenics.core.supermesh_transfer_3d import Transfer3D, TransferError
+
+    V_old, V_new = _box_space(2), _box_space(3)
+
+    def broken(*args: object, **kwargs: object) -> None:
+        raise MemoryError("the supermesh kernel ran out of memory")
+
+    monkeypatch.setattr(supermesh, "mixed_mass_matrix", broken)
+    with pytest.raises(TransferError, match="building the 3D remesh transfer failed on rank 0: MemoryError"):
+        Transfer3D(V_old.mesh, V_new.mesh)
 
 
 def test_the_consistent_projection_is_more_accurate_than_the_lumped_one() -> None:

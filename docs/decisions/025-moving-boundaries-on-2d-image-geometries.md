@@ -265,18 +265,24 @@ the membrane `Cyt_EC_membrane` (A + X → B, so X + B is conserved on the membra
        neighbour's value.
      - **The slivers' mass is put back where it was lost** (*decided by Jim, 2026-12-10: local redistribution*, over
        one factor on the boundary layer). Each old node's mass outside the new region, `(m_old_i − Σ_j B_ji)·c_i`
-       (exactly the old field's mass in the old-only sliver, node by node), is added to its 8 nearest new boundary
-       nodes in proportion to their lumped masses; the lumped variant's extrapolated mass, `m_j c_j − (B c_old)_j`, is
-       taken from node `j`'s own neighbourhood (the nodes sharing a cell with it) in proportion to the mass each holds.
+       (exactly the old field's mass in the old-only sliver, node by node), is added to the nearest new boundary nodes
+       facing its way (outward normals agreeing, so no mass crosses a narrow groove or neck) within two boundary edges
+       of the nearest such: 8 of them in proportion to their lumped masses, widened to 16 or 32 if 8 would raise a
+       node by more than a quarter of the field around it. The lumped variant's extrapolated mass,
+       `m_j c_j − (B c_old)_j`, is taken from node `j`'s own neighbourhood (the nodes sharing a cell with it) in
+       proportion to what each still holds, never more than a node holds, the rest from the next ring out (at most
+       three).
        The consistent projection needs no taking back: its total is the overlap's mass exactly. The total is restored
        with no factor, nodes away from the slivers are untouched (to round-off), and the lumped variant stays
        non-negative. Measured on the 3D furrow's forced remeshes (h = 1): every remesh took this path; the largest
        node change is 2.8–5.2 % (analytic) and 3.5–7.3 % (voxel-0.5 image) of the field's maximum, at the slivers,
-       where the layer factor changed every layer node by 0.1–0.2 %. Spreading over the nearest new nodes of any kind
+       where the layer factor changed every layer node by 0.1–0.2 %; the largest increment 3.1–9.3 % and 5.1–7.9 % of
+       the field around the receiving node (bound 25 %). Spreading over the nearest new nodes of any kind
        rather than boundary nodes only would halve the largest change but reach further inward (measured on a test
        ball); not taken.
-     - **The layer factor is the fallback only:** if the local correction would leave a node negative where the old
-       field was not, or miss the total by more than `1e-12`, the boundary layer (the new nodes not wholly covered or on
+     - **The layer factor is the fallback only** (two paths in all): if the local correction cannot be made (a debt
+       unmet within three rings, an increment over the bound even with 32 receivers, a lumped field of both signs, or
+       the total missed by more than `1e-12` of `Σ m |c|`), the boundary layer (the new nodes not wholly covered or on
        the boundary) is scaled by one factor within [0.5, 2]; past it, a positive deficit scales the layer by 2 and adds
        the rest by mass, a negative one scales the whole field, a zero field takes a uniform addition. The log names
        the path taken.

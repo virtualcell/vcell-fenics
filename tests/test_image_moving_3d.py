@@ -181,14 +181,16 @@ def test_a_thin_analytic_region_is_refused_at_the_start(tmp_path: Path, capsys: 
 # -- the transfer through a run (decision 3.2) --------------------------------------------------------------------
 
 
-def _transfer_lines(err: str) -> list[tuple[float, str, float]]:
+def _transfer_lines(err: str) -> list[tuple[float, str, float, float]]:
     """Each remesh's logged transfer: (the slivers' share of the total, how it was put back, the largest node change
-    relative to the field's maximum)."""
+    relative to the field's maximum, the largest increment relative to the field around its node)."""
 
     found = re.findall(
-        r"the slivers held up to ([0-9.e+-]+) of the total, put back ([a-z ,]+) \(largest node change ([0-9.e+-]+)", err
+        r"the slivers held up to ([0-9.e+-]+) of the total, put back ([a-z ,]+) \(largest node change ([0-9.e+-]+)"
+        r".*?largest increment ([0-9.e+-]+) of the field around it",
+        err,
     )
-    return [(float(a), b, float(c)) for a, b, c in found]
+    return [(float(a), b, float(c), float(d)) for a, b, c, d in found]
 
 
 @pytest.mark.integration
@@ -211,10 +213,11 @@ def test_forced_remeshes_keep_every_total_and_correct_only_slivers(
         assert _run(tmp_path / tag, text, "--h", "1.0", "--t-final", "1.0", "--output-dt", "0.5") == 0
         lines = _transfer_lines(capsys.readouterr().err)
         with capsys.disabled():
-            print(tag, "remeshes", len(lines), [(f"{u:.2e}", how, f"{c:.2e}") for u, how, c in lines])
+            print(tag, "remeshes", len(lines), [(f"{u:.2e}", how, f"{c:.2e}", f"{i:.2e}") for u, how, c, i in lines])
         assert len(lines) >= 3, lines
-        assert all(u <= 3.5e-3 for u, _, _ in lines), lines
-        assert all(how == "local" for _, how, _ in lines), lines  # the layer factor is only a fallback
+        assert all(u <= 3.5e-3 for u, _, _, _ in lines), lines
+        assert all(how == "local" for _, how, _, _ in lines), lines  # the layer factor is only a fallback
+        assert all(i <= 0.25 for _, _, _, i in lines), lines  # no receiving node raised by over a quarter
         _assert_kept(Bundle.open(tmp_path / tag / _BUNDLE))
 
 

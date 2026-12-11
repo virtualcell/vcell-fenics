@@ -793,7 +793,9 @@ def _run_moving(
                             f"  transfer (libsupermesh, {len(state.transfers)} fields): the slivers held up to "
                             f"{worst:.2e} of the total, put back {', '.join(ways)} (largest node change "
                             f"{float(getattr(node, 'largest_change', 0.0)):.2e} of the field's maximum, at ({at}); "
-                            f"boundary layer {share:.0%} of the nodes)"
+                            f"largest increment "
+                            f"{max(float(getattr(r, 'largest_increment', 0.0)) for r in state.transfers):.2e} of the "
+                            f"field around it; boundary layer {share:.0%} of the nodes)"
                         )
                     recorder.start_segment(
                         {domain: (state.problem.V.mesh, _channels(state.problem.unknown, len(names)))}
