@@ -257,6 +257,40 @@ the membrane `Cyt_EC_membrane` (A + X → B, so X + B is conserved on the membra
      #181 as its own increment.
    - *Recommendation: (a).* The kernel exists and is tested in 3D; the remaining work is the sliver correction
      and wiring, not a new transfer, and without it every 3D moving row stays globally conservative only.
+   - *Amended 2026-12-10 (implementation, after its independent review):*
+     - **The projection per field** follows ADR 016 decision 3's rule, which "as the 2D partition's transfer allows"
+       refers to: the consistent projection, or the lumped variant for a non-negative field the consistent one would
+       make negative (below `-1e-12` of its maximum). So #181's linear exactness holds by default; the lumped variant
+       is normalized by each node's covered mass, and a new node outside the old region takes its nearest covered
+       neighbour's value.
+     - **The slivers' mass is put back where it was lost** (*decided by Jim, 2026-12-10: local redistribution*, over
+       one factor on the boundary layer). Each old node's mass outside the new region, `(m_old_i − Σ_j B_ji)·c_i`
+       (exactly the old field's mass in the old-only sliver, node by node), is added to the nearest new boundary nodes
+       facing its way (outward normals agreeing, so no mass crosses a narrow groove or neck) within two boundary edges
+       of the nearest such: 8 of them in proportion to their lumped masses, widened to 16 or 32 if 8 would raise a
+       node by more than a quarter of the field around it. The lumped variant's extrapolated mass,
+       `m_j c_j − (B c_old)_j`, is taken from node `j`'s own neighbourhood (the nodes sharing a cell with it) in
+       proportion to what each still holds, never more than a node holds, the rest from the next ring out (at most
+       three).
+       The consistent projection needs no taking back: its total is the overlap's mass exactly. The total is restored
+       with no factor, nodes away from the slivers are untouched (to round-off), and the lumped variant stays
+       non-negative. Measured on the 3D furrow's forced remeshes (h = 1): every remesh took this path; the largest
+       node change is 2.8–5.2 % (analytic) and 3.5–7.3 % (voxel-0.5 image) of the field's maximum, at the slivers,
+       where the layer factor changed every layer node by 0.1–0.2 %; the largest increment 3.1–9.3 % and 5.1–7.9 % of
+       the field around the receiving node (bound 25 %). Spreading over the nearest new nodes of any kind
+       rather than boundary nodes only would halve the largest change but reach further inward (measured on a test
+       ball); not taken.
+     - **The layer factor is the fallback only** (two paths in all): if the local correction cannot be made (a debt
+       unmet within three rings, an increment over the bound even with 32 receivers, a lumped field of both signs, or
+       the total missed by more than `1e-12` of `Σ m |c|`), the boundary layer (the new nodes not wholly covered or on
+       the boundary) is scaled by one factor within [0.5, 2]; past it, a positive deficit scales the layer by 2 and adds
+       the rest by mass, a negative one scales the whole field, a zero field takes a uniform addition. The log names
+       the path taken.
+     - **The layer is most of a 3D remesh's nodes** (60–83 %): the remesh multiplies the node count 6.7–8.7× with a
+       surface from SurfaceNets at half the lattice spacing, so boundary nodes are 58–74 % of the new nodes. Recorded,
+       not changed (Not decided here).
+     - **The thickness check** (decision 2 in 3D) applies to every 3D moving region, analytic ones and runs that may
+       never remesh included: whether a run remeshes is not known at its start.
 
 4. **Membrane species are in scope, as for an analytic geometry.**
    - Diffusing membrane species with VCell's `Dilution` ride the moving partition (ADR 014); the existing
@@ -311,6 +345,9 @@ the membrane `Cyt_EC_membrane` (A + X → B, so X + B is conserved on the membra
    - *Recommendation: yes.*
 
 ## Not decided here
+
+- **The 3D remesh's node multiplication** (6.7–8.7×, its surface from SurfaceNets at half the lattice spacing), a
+  cost of its own and why the boundary layer is most of the mesh (decision 3.2's implementation amendment).
 
 - **VCell's side:** lifting the image clause of `FenicsSolver.unsupportedReasons` (`FenicsSolver.java` 273–278)
   for 2D, a pre-check of decision 2's shapes, and the messages of vcell#2262. A follow-up in `../vcell` once

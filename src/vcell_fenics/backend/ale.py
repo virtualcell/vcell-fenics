@@ -13,9 +13,9 @@ in 2D, `remesh_region_3d` in 3D) makes a fresh mesh of the deformed configuratio
 and the per-step backward-Euler solve is unchanged.
 
 **Scope: a moving 2D region, either a codim-0 bulk or a codim-1 membrane, and a moving
-3D bulk region** (rebuilt by `remesh_region_3d` and transferred by non-matching
-interpolation with a global mass correction; a moving 3D *surface* mesh raises
-`NotImplementedError`). A moving
+3D bulk region** (rebuilt by `remesh_region_3d`, on rank 0 under MPI, and transferred by
+libsupermesh's projection with the slivers' mass put back where it was lost, ADR 025
+decisions 3.1 and 3.2; a moving 3D *surface* mesh raises `NotImplementedError`). A moving
 *bulk* (its interior nodes carried by harmonic-extension mesh-motion) is remeshed
 directly — the deformed boundary loop becomes the boundary of a fresh `mesh_region_netgen`
 mesh, and the bulk field is transferred conservatively (`remap_bulk_function`). A
@@ -70,6 +70,8 @@ class ALEState:
     md: MathDescription
     t: float = 0.0
     remesh_count: int = 0
+    # the last remesh's field transfers (3D: `core.supermesh_transfer_3d.TransferReport`, on rank 0), for the log
+    transfers: tuple[object, ...] = ()
     fresh_dihedral: float | None = None  # the current mesh's smallest dihedral angle when it was built (3D)
     steps: int = 0  # total inner TS steps (the method-of-lines driver); 0 for the backward-Euler driver
 
@@ -83,8 +85,12 @@ class ALEState:
         `target_h`, conservatively transferring state. The build-once IR is rebuilt,
         not mutated (ADR 004)."""
 
+        from vcell_fenics.core.supermesh_transfer_3d import take_reports
+
         new_mesh = _remesh(self.problem, target_h)
+        take_reports()  # forget any transfer made outside a remesh
         self.problem = rebuild_on_mesh(self.problem, self.md, new_mesh)
+        self.transfers = tuple(take_reports())
         self.remesh_count += 1
         self.fresh_dihedral = None  # measured on the next check
 
@@ -97,11 +103,17 @@ _SLIVER_FLOOR_DEGREES = 1.0
 
 
 def _min_dihedral_degrees(mesh: Mesh) -> float:
-    """The smallest dihedral angle of a tetrahedral mesh, in degrees (180 for a non-tetrahedral mesh)."""
+    """The smallest dihedral angle of a tetrahedral mesh, in degrees (180 for a non-tetrahedral mesh), over every
+    rank (a collective under MPI, so every rank takes the same remesh decision)."""
+
+    from mpi4py import MPI
 
     if mesh.topology.dim != 3:
         return 180.0
-    corners = np.asarray(mesh.geometry.x, dtype=np.float64)[np.asarray(mesh.geometry.dofmap)]
+    n_cells = mesh.topology.index_map(3).size_local
+    corners = np.asarray(mesh.geometry.x, dtype=np.float64)[np.asarray(mesh.geometry.dofmap)[:n_cells]]
+    if n_cells == 0:
+        return float(mesh.comm.allreduce(180.0, op=MPI.MIN))
     normals = []
     for face in ((1, 2, 3), (0, 2, 3), (0, 1, 3), (0, 1, 2)):
         a, b, c = (corners[:, k] for k in face)
@@ -109,7 +121,8 @@ def _min_dihedral_degrees(mesh: Mesh) -> float:
         normals.append(n / np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-300))
     # faces nearly parallel (|cos| → 1) mean a dihedral angle near 0 or 180: a flattened tetrahedron
     cosines = [np.abs(np.einsum("ij,ij->i", normals[i], normals[j])) for i in range(4) for j in range(i + 1, 4)]
-    return float(np.degrees(np.arccos(np.clip(np.max(cosines), -1.0, 1.0))))
+    local = float(np.degrees(np.arccos(np.clip(np.max(cosines), -1.0, 1.0))))
+    return float(mesh.comm.allreduce(local, op=MPI.MIN))
 
 
 def _slivered(state: ALEState) -> bool:

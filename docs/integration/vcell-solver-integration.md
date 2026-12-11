@@ -411,8 +411,8 @@ subvolumes meet. Design: [ADR 012](../decisions/012-image-geometry-realization.m
 | I4 | **Realize** (`_realize_image_partition`): 2D SplineGeometry, 3D direct Netgen surface; vectorized facet tagging; the interface-coupled wall fix; warnings logged. | ✅ #172 |
 | I5 | **End to end + cross-validation**: a PDE model on VCell's tutorial image through the CLI; `cross_validation/image_nuclear*.py` vs fvsolver (filling curve 1.7 %, field 0.8 % relL2 at h = 1 µm); robust pinch repair and a boundary-smoothing fallback; the image in the container warm-up; the two-compartment solver refuses several species per compartment clearly. | ✅ #173; image `sha-a651c4b` (multi-arch, plus SIF) |
 | I6 | **VCell**: lift the image refusal in `FenicsSolver.unsupportedReasons` (keep refusing images in moving-boundary apps); bump the default image and the vcell-fluxcd pin. | ✅ virtualcell/vcell#2094 (merged 2026-09-23): default image `sha-a651c4b`; vcell-fluxcd #56 pinned to match (for the user to merge). |
-| I7 | **Moving boundaries on 2D images** ([ADR 025](../decisions/025-moving-boundaries-on-2d-image-geometries.md) part 1): the image refusal lifted for 2D; the moving membrane's shape checked on the realized mesh in the runner (`backend/membrane_shape.py`, curves and surfaces, MPI on rank 0), for every geometry kind and loader; a 3D image front refused in the runner until part 2; prescribed fronts under MPI (both paths); the T9 moving cell outside ADR 025, refused on an image. | branch `feat/025-image-moving-2d` |
-| I8 | **Moving boundaries on 3D images** (ADR 025 part 2): the single-domain path, the rank-0 remesh under MPI (3.1), libsupermesh in the 3D remesh with a boundary-layer sliver correction (3.2), the thin-feature check at `t = 0`, the 3D furrow twin. | ☐ |
+| I7 | **Moving boundaries on 2D images** ([ADR 025](../decisions/025-moving-boundaries-on-2d-image-geometries.md) part 1): the image refusal lifted for 2D; the moving membrane's shape checked on the realized mesh in the runner (`backend/membrane_shape.py`, curves and surfaces, MPI on rank 0), for every geometry kind and loader; a 3D image front refused in the runner until part 2; prescribed fronts under MPI (both paths); the T9 moving cell outside ADR 025, refused on an image. | ✓ #278 |
+| I8 | **Moving boundaries on 3D images** (ADR 025 part 2): the single-domain path, the rank-0 remesh under MPI (3.1), libsupermesh in the 3D remesh with a boundary-layer sliver correction (3.2), the thin-feature check at `t = 0`, the 3D furrow twin. | branch `feat/025-image-moving-3d` |
 | I9 | **VCell**: lift `FenicsSolver`'s image refusal for 2D moving-boundary apps; a pre-check of ADR 025 decision 2's shapes; vcell#2262's messages. | ☐ |
 
 ## Risks and open questions
@@ -432,6 +432,81 @@ subvolumes meet. Design: [ADR 012](../decisions/012-image-geometry-realization.m
 ## Progress
 
 Newest first. One entry per landed step or notable finding.
+
+- **2026-12-10** — **Moving boundaries on 3D image geometries (ADR 025, part 2): the single-domain path, a locally
+  conservative 3D remesh transfer, and the 3D remesh under MPI.**
+  - **Built:**
+    - **Scope (decision 3 (b)):** a 3D image with its species inside the prescribed front runs on the single-domain
+      ALE path; a 3D image on the moving partition (species outside the cell or on its membrane) is refused in the
+      runner before anything is realized (`runner._refuse_a_3d_image_partition`).
+    - **Thin features (decision 2 in 3D):** at `t = 0` the moving region's boundary is measured
+      (`local_thickness`, as the remesh does) and a region thinner than the 3D remesh can carry (under `h`, twice its
+      floor) is refused, naming the image's thin feature and the `h` that would carry it, instead of
+      `PinchOffError`'s "neck closing" at the first remesh (`runner._check_thick_enough_to_remesh`; analytic and
+      image, serial and MPI). An image feature thinner than `h` is usually smoothed away by the realization (ADR 012);
+      one that survives (a 0.6-thick plate in a voxel-0.25 image, realized 0.41 thick at h = 1) is refused. The check
+      applies to every 3D moving region, analytic ones and runs that may never remesh included: deliberately, since
+      whether a run remeshes is not known at the start (ADR 025, amended).
+    - **The transfer (decision 3.2; #181):** `core/supermesh_transfer_3d.py`, called by
+      `bulk_remap_mesh.remap_bulk_function_3d` for every field the rebuild transfers (the current and the previous
+      step's), with one supermesh per remesh (`supermesh_transfer_3d.Transfer3D`, built once and applied to every
+      field and component, as ADR 016's transfer is per compartment). libsupermesh's projection over
+      `Ω_old ∩ Ω_new`, per field by ADR 016 decision 3's rule: the **consistent** projection, or the lumped one
+      (normalized by each node's covered mass: a convex combination of old values) for a non-negative field the
+      consistent one would make negative below `-1e-12` of its maximum. A node outside the old region takes its nearest
+      covered neighbour's value. The slivers' mass is **put back where it was lost** (Jim, 2026-12-10: local
+      redistribution): each old node's mass outside the new region to the nearest new boundary nodes facing its way
+      (normals agreeing) within two boundary edges, 8 by their lumped masses, widened to 16 or 32 if 8 would raise a
+      node by over a quarter of the field around it; the lumped variant's extrapolated mass taken from each node's own
+      neighbourhood by what each still holds, never more, the rest from the next ring (at most three). No factor;
+      nodes away from the slivers untouched. Two paths: this, and the **layer factor** (one factor within [0.5, 2] on
+      the new nodes not wholly covered or on the boundary, with its "layer added", "global scaled" and "global added"
+      ways) as the fallback when the local correction cannot be made. Each remesh logs the slivers' share of the
+      total, the path taken, the largest node change and where, and the largest increment. A failure building the
+      transfer on rank 0 is raised on every rank too. A failure on rank
+      0 (the remesh, the transfer, the thickness check) is shared as a message and raised on every rank. The old
+      interpolation is kept as `interpolate_bulk_function_3d`.
+    - **MPI (decision 3.1 (b)):** `remesh_region_3d` gathers the region to rank 0 in a canonical order (the nodes by
+      their input index, the cells by their sorted nodes: `remesh_3d.gather_mesh`), remeshes it there and creates the
+      new mesh from rank 0's arrays; a failure is raised on every rank; a gathered region over `_MAX_IMAGE_TETS` is
+      refused. The serial path takes the same canonical arrays, so a parallel run builds the same mesh as a serial
+      one. The transfer gathers both meshes' nodes and cells to rank 0 by global index and sends each rank its
+      owned and ghost values. The ALE driver's sliver check now reduces over the ranks (a collective), so every rank
+      takes the same remesh decision.
+  - **#181:** item 1 (a tetrahedral supermesh) was done by ADR 016; items 2 (the domain mismatch: the boundary-layer
+    correction, option (c)) and 3 (boundedness: ADR 016's per-field rule, consistent unless it would go negative)
+    are built here. Its acceptance, by default: linear fields exact and the total kept to round-off with no correction
+    on coinciding domains, the interior untouched and a non-negative field non-negative (to `1e-12`) on a remeshed
+    ball (`test_backend_ale_3d.py`); the 3D furrow's correction confined to the boundary layer (below). It can close
+    when this merges.
+  - **Measured:**
+    - **The slivers' mass** (the consistent projection's raw total is the overlap's mass exactly, so its uncorrected
+      change is the old-only slivers' mass): forced every third step at h = 1, 1.55e-3, 4.7e-4, 1.06e-3 (analytic) and
+      2.31e-3, 1.07e-3, 1.06e-3 (voxel-0.5 image), every total kept to 1e-12, every remesh by the local path. The
+      largest node change: 2.8–5.2 % (analytic) and 3.5–7.3 % (image) of the field's maximum, at the slivers; the
+      largest increment 3.1–9.3 % and 5.1–7.9 % of the field around the receiving node (asserted ≤ 25 %); the layer
+      factor changed every layer node by 0.1–0.2 %. On a ball with its boundary moved in on one cap only, the
+      local correction leaves every node away from the cap unchanged to round-off, the layer factor changes all of
+      them (`test_backend_ale_3d.py`). (The interpolation it replaces changed
+      the total by 4e-4 – 1.4e-3 with no account of where, #181.) The lumped variant fills the slivers by its
+      normalization, so its uncorrected change is smaller (5e-6 – 1.4e-4) but not a sliver mass.
+    - **Accuracy:** the consistent projection's error on a smooth Gaussian across a remesh is 3.6e-2 against the
+      lumped one's 5.4e-2 relative L2 at h = 0.15 (the reviewer's measurement; `test_backend_ale_3d.py` asserts the
+      consistent one smaller by 20 %).
+    - **The layer:** 76–83 % of the nodes at h = 1, 60–66 % at h = 0.5–0.645. The 3D remesh multiplies the node count
+      6.7–8.7× (1,347 → 9,907 at h = 0.645; 2,261 → 19,738 at h = 0.5), its surface coming from SurfaceNets at half
+      the lattice spacing: boundary nodes are 58–74 % of the new nodes (the reviewer's measurement). That is why the
+      layer would be most of the mesh had the layer factor been kept, and a cost of its own (recorded, not changed).
+    - **Cost**, with one supermesh per remesh: building it 0.62 s for 4,874 → 41,031 tetrahedra at h = 0.645 (the
+      remesh: 4.0 s) and 1.30 s for 8,732 → 89,213 at h = 0.5, of which the local correction's maps (the nearest
+      boundary nodes, the neighbourhoods) 0.11 s and 0.27 s; then 0.02 s or less per field; peak memory up 223–243 MB.
+    - **The 3D twin** (the furrow's ball off the lattice, voxels 2h, h, h/2 at h = 1, to t = 2 past a remesh): volume
+      within 47 %, 10 %, 3.9 % against the analytic run's own 1.3 % from h to h/2 (the bound not met, recorded as in
+      2D: the realization's smoothing at ≈ h); centroid 0.07, 0.03, 0.008 voxel, a half-voxel shift 0.52; Dex's L2
+      0.23, 0.13, 0.13 (the analytic run at h/2: 0.12, so set by the mesh, not the image).
+    - **MPI:** the 3D furrow, analytic and image (voxel 1), on two ranks through its rank-0 remesh: the region split
+      across both ranks, the fields as on one rank to ≈ 2e-15 at every output, every total kept.
+  - **Next:** VCell's side (I9).
 
 - **2026-12-10** — **ADR 026 accepted: the front update damps its odd–even mode** (the rear-edge spike's remedy 3).
   - **Found** (spike, branch `spike/rear-edge`, not for merge): E4-ZV's rear sawtooth is the front discretization's.
