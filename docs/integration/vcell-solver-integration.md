@@ -433,6 +433,36 @@ subvolumes meet. Design: [ADR 012](../decisions/012-image-geometry-realization.m
 
 Newest first. One entry per landed step or notable finding.
 
+- **2026-12-11** — **ADR 028 accepted: the moving partition in 3D** (Jim's option (a); reviewed twice).
+  - **Found:** an analytic 3D partition runs only to its first tangle (`can_remesh` is 2D and serial): a sphere
+    rotating in a box, species on both sides and on the membrane, h = 0.15, stopped at t = 0.3 with "the moving
+    partition failed … the motion has tangled the mesh". A 3D image partition is refused before realization here
+    (`_refuse_a_3d_image_partition`) and in VCell (`FenicsSolver.threeDImageRefusal`).
+  - **Probed:** a moved 3D partition's own skeleton (every membrane and box triangle) refilled by
+    `realize._netgen_from_surfaces` keeps every triangle and every region's volume to 15–16 digits (47k → 43k
+    tetrahedra in 1.6 s, 87k → 97k in 4.0 s), so libsupermesh's per-compartment projection keeps totals to 2e-16 and
+    linear fields to 5e-13. Netgen refilled skeletons with membrane triangle quality down to 0.26, failed (caught) on
+    a badly tangled one, and **aborted the process** ("more elements on face") on a kinked one.
+  - **First draft** (superseded by the reviews below): a refill from the skeleton with a 3D slide, and the image
+    refusal lifted once built.
+  - **Reviewed independently** (7 major, 2 minor; none disputed). The central finding: the refill never renews the
+    moving membrane's triangles, and the furrow front degrades them (quality 0.08 at h = 1 and 0.054 at h = 0.5 by
+    t = 12, earlier at a finer h); a fixed-connectivity slide, probed here, does not hold them either. **Revised to
+    two increments:** (1) the refill with exact transfers, a membrane shape-and-size stop, a dihedral trigger
+    relative to the fresh mesh only, Netgen in a freshly spawned interpreter, the rank-0 gather; (2) a remesh of the
+    moving membrane with a conservative surface transfer and the per-compartment sliver transfer. The 3D image
+    refusal stays until increment 2 passes on an image skeleton. A manufactured outside solution replaces the
+    "exact" uniform fields; the kink abort reproduced (its membrane folds back, cos −1, which the fold check catches).
+  - **Reviewed a second time** (4 major, 4 minor; none disputed): increment 1's membrane size stop fires early (the
+    furrow at t ≈ 2.4 of 12 at h = 1, an expanding sphere at 1.46 R₀), so it serves 3D analytic cells that move nearly
+    rigidly; the membrane thresholds made relative to the as-built membrane (image membranes); a space-varying Robin
+    coefficient for the manufactured outside solution; increment 2's surface transfer questions (measure, unprojected
+    triangles, area kept) left to S5 explicitly; the Netgen child under `$TMPDIR` with `SOLVER-RELEASE.md` amended.
+  - **Decided** (Jim, 2026-12-11): decisions 1–8 as recommended; order (a): the spikes S1–S5 first, then increment 1
+    (shipped on its own: 3D analytic cells that move nearly rigidly), then increment 2 (the moving membrane remeshed;
+    required before the 3D image refusal is lifted here and in VCell).
+  - **Next:** the spikes S1–S5.
+
 - **2026-12-11** — **E3's ZV area test compared where it has settled.** vcell-core D129 (#193, commit 61dc073)
   changed ZV's front law to `v₀a₀/a − k(a − a₀)` and its exact area at t = 1 to 4.3463. Its transient decays at
   ≈ 14.2 per unit time (26.7 before) and is still 2e-7 of the area at t = 1, so
