@@ -79,6 +79,11 @@ the native solver and compare to the same recorded `u*`:
 .pixi/envs/dev/bin/python mms/runner.py mms/cases/<case>.yaml # one case
 ```
 
+The command line runs every applicable vcell-fenics solver of a case. `run_case(path, solvers=[...])` runs only
+the named ones; the order-regression gate (`tests/test_mms_suite.py`, one test per case and solver) uses it, so
+each test sweeps its own solver only. The verdict (`order(L∞) ≥ expected_order_h − 0.5` over `resolutions_h`)
+is the same either way.
+
 ## Case format (`cases/*.yaml`)
 
 ```yaml
