@@ -18,6 +18,7 @@ from __future__ import annotations
 import math
 import re
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -396,10 +397,25 @@ def _order(errs: list[float], hs: list[float]) -> float | None:
     return math.log(fine[0][0] / fine[-1][0]) / math.log(fine[0][1] / fine[-1][1])
 
 
-def run_case(path: Path) -> dict[str, Any]:
+def run_case(path: Path, solvers: Sequence[str] | None = None) -> dict[str, Any]:
+    """Run a case's h-sweep for its applicable vcell-fenics solvers and judge each one's order.
+
+    `solvers` restricts the run to the named solvers (each must be one of the case's applicable fenics
+    solvers); None, the default, runs them all, as the command line does. The order-regression gate
+    (`tests/test_mms_suite.py`) passes the one solver a test checks, so a `-be` test does not also pay for the
+    method-of-lines sweep, or the reverse. Each solver's sweep and verdict are independent of the others, so
+    the filter changes which solvers run, not what is checked.
+    """
     case = yaml.safe_load(path.read_text())
     print(f"\n=== {case['name']} ===\n{case['description'].strip()}\n")
-    solvers = [s for s in case["applicable_solvers"] if s.startswith("fenics")]
+    applicable = [s for s in case["applicable_solvers"] if s.startswith("fenics")]
+    if solvers is None:
+        solvers = applicable
+    else:
+        unknown = [s for s in solvers if s not in applicable]
+        if unknown:
+            raise ValueError(f"{case['name']}: {unknown} not among its applicable fenics solvers {applicable}")
+        solvers = [s for s in applicable if s in solvers]
     if not solvers:  # e.g. an fv/mb-only case (no `resolutions_h`) — checked by its own runner, skip here
         print("  (no vcell-fenics solver applies — checked by runner_fv.py / runner_mb.py)")
         return {"name": case["name"], "results": {}}
