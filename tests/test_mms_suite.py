@@ -43,9 +43,14 @@ _FAST = {"box_static_diffusion", "static_bulk_diffusion", "membrane_static_diffu
 
 
 @functools.cache
-def _run_case(path_str: str) -> dict[str, Any]:
-    """Run a case's full h-sweep once (both fenics solvers); cached so the two per-solver params share it."""
-    return runner.run_case(Path(path_str))
+def _run_case(path_str: str, solver: str) -> dict[str, Any]:
+    """Run one solver's h-sweep for a case, cached per (case, solver).
+
+    Only the solver the test checks runs: a `-be` test does not also pay for the method-of-lines sweep
+    (~88 % of a moving case's time), and a case whose `-be` and `-mol` tests land on different xdist
+    workers no longer runs every sweep twice. The verdict is the runner's, unchanged.
+    """
+    return runner.run_case(Path(path_str), solvers=[solver])
 
 
 def _params() -> list[Any]:
@@ -62,5 +67,5 @@ def _params() -> list[Any]:
 
 @pytest.mark.parametrize(("path_str", "solver"), _params())
 def test_mms_case_holds_its_order(path_str: str, solver: str) -> None:
-    result = _run_case(path_str)["results"][solver]
+    result = _run_case(path_str, solver)["results"][solver]
     assert result["ok"], f"{Path(path_str).stem} [{solver}]: order {result['order']} below its expected_order_h"

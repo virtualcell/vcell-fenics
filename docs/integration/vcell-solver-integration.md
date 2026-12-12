@@ -433,6 +433,21 @@ subvolumes meet. Design: [ADR 012](../decisions/012-image-geometry-realization.m
 
 Newest first. One entry per landed step or notable finding.
 
+- **2026-12-11** — **The MMS order gate runs only the solver each test checks** (Jim's request).
+  - **Found:** `tests/test_mms_suite.py` called `mms/runner.py::run_case`, which sweeps every applicable fenics
+    solver of a case, cached per worker. Each `[<case>-fenics-be]` test also paid for the method-of-lines sweep
+    (most of a moving case's time), and when a case's `-be` and `-mol` tests landed on different xdist workers,
+    both sweeps ran twice.
+  - **Changed:** `run_case(path, solvers=None)` takes an optional filter (default all, so the command line is
+    unchanged); the test passes its one solver and caches per (case, solver). The verdict (`order(L∞) ≥
+    expected_order_h − 0.5`, same levels and dt rules) is untouched.
+  - **Checked:** old (all solvers, one process) against new (one solver per fresh process).
+    `box_static_diffusion` (BE) and `bulk_static_reaction_timedep_static_box` (BE, MOL): every L∞, L2, order
+    and verdict bit-identical. `bulk_translation_diffusion_box`: BE bit-identical; MOL orders identical, one
+    level's L∞/L2 differing at 3e-13 / 5e-13 relative (round-off; a process that ran BE first, not inspected
+    further). Wall times on a shared, loaded machine: the moving case 2069 s for all solvers against 213 s
+    (BE) and 1858 s (MOL); the static reaction case 43 s against 35 s (BE) and 7 s (MOL).
+
 - **2026-12-11** — **ADR 028 accepted: the moving partition in 3D** (Jim's option (a); reviewed twice).
   - **Found:** an analytic 3D partition runs only to its first tangle (`can_remesh` is 2D and serial): a sphere
     rotating in a box, species on both sides and on the membrane, h = 0.15, stopped at t = 0.3 with "the moving
