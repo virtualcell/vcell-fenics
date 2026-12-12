@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-11, revised twice on 2026-12-11 after independent reviews (first round 7 major and 2 minor
 findings, second round 4 major and 4 minor; both addressed below)
-**Status:** Accepted (Jim, 2026-12-11): decisions 1–8 as recommended, with the order (a): run every spike first (S1–S5, S5 deciding increment 2's surface transfer), then build increment 1 as the foundation and ship it, then increment 2. Reviewed twice. **Amendment 1 (spikes S1–S5) proposed 2026-12-12, not yet reviewed** (A1–A7, below the Review section): it changes nothing above until accepted. Asked for by Jim on 2026-12-11 (option (a): remesh the whole 3D partition, so
+**Status:** Accepted (Jim, 2026-12-11): decisions 1–8 as recommended, with the order (a): run every spike first (S1–S5, S5 deciding increment 2's surface transfer), then build increment 1 as the foundation and ship it, then increment 2. Reviewed twice. **Amendment 1 (spikes S1–S5) proposed 2026-12-12, reviewed once** (A1–A7, below the Review section): it changes nothing above until accepted. Asked for by Jim on 2026-12-11 (option (a): remesh the whole 3D partition, so
 that 3D moving-boundary models with species on both sides of the moving membrane, or on it, run past the point
 where the mesh degrades, on analytic and image geometries).
 
@@ -583,7 +583,7 @@ no-flux condition. Each finding was checked here before it was acted on; none is
 
 ## Amendment 1 (spikes S1–S5), proposed 2026-12-12
 
-**Status:** proposed, not yet reviewed. Asked for by Jim (2026-12-12): record what the spikes settled. Decisions 1–8
+**Status:** proposed, reviewed once (2026-12-12; its Review below). Asked for by Jim (2026-12-12): record what the spikes settled. Decisions 1–8
 above stay as accepted; each decision below says which one it amends, and none takes effect until it is accepted.
 
 **The evidence.** Branch `spike/028-3d-partition` at `d114fc0` (not for merge), from `main` at `bb220f0`: the spike
@@ -619,70 +619,106 @@ source read for this amendment.
 second half-move … unchanged") *and, for the partition, the forward-Euler pending half of ADR 027 decision 4.* (Decision
 5 cites that rule as "ADR 027 decision 6"; it is decision 4, `027-*.md` 267–273, *checked*.)
 
-- **Found (measured in spike S1, `out/s1_h015.log`, `out/s1_h01.log`, the `membrane_rxy_max` field of each remesh
-  line).** The membrane's largest x–y radius grew 0.5 → 0.5225 by t = 2 at h = 0.15 (+4.5 %) and 0.5 → 0.5124 at
-  h = 0.1 (+2.5 %). Remeshes that left a pending half-move (the log's "the stride's second half-move follows on the
-  new mesh"): 8 of 9 at h = 0.15, 4 of 8 at h = 0.1. At h = 0.1 the radius grew by 0.0015–0.0030 over the intervals
-  after the pending ones and by ≤ 2e-4 over the last two intervals, where none was pending; the match is not one to one
-  (the interval after the t = 0.45 remesh, not pending, also grew 0.0015), and the logged radius is the largest over
-  the membrane's nodes. Averaged, 0.0028 per pending remesh at h = 0.15 (0.0225 over 8). Decision 8's
-  assertion, radius within 1e-2 relative, **fails at both h**. (`NOTE.md` § S1 says it passes at h = 0.1 "by luck of
-  the trigger"; its own +2.5 % says otherwise.)
-- **Why** (*inferred*, matching the measured steps; not confirmed by a corrected run). The pending half is made on the
-  new mesh by forward Euler from the midpoint, `(Δt/2)·F(x^{n+½}, t^{n+½})` (`multi_compartment.py` 1199–1206,
-  *checked*), so that stride is `(I + (Δt/2)A)²` for a rotation `A`, whose modulus is `≈ 1 + θ²/4`, θ = ωΔt = 0.15:
-  +0.56 % of r per pending remesh, against 0.3–0.6 % measured (0.56 % averaged at h = 0.15). The midpoint rule's own error is `√(1 + θ⁴/4)` per
-  stride (decision 8), about 6e-5. ADR 027 decision 4 calls the mismatch `O(Δt²)` "once"; with a remesh every four to
-  five strides it recurs at a rate set by the remesh interval, a first-order error that accumulates.
+- **What the log's radius is** (*checked* on the spike branch): `membrane_rxy_max`, the membrane's largest x–y radius,
+  is computed in `remesh_partition_3d` (`partition_remesh_3d.py` 233–237) on the geometry as it stands at the remesh.
+  The trigger for a pending remesh is checked after the stride's integration, before `D₂` is made
+  (`multi_compartment.py` 1258–1273 on `main`), so at a pending remesh the reading is taken at the **midpoint**
+  `x̃^{n+½}`, after the first half-move `D₁ = (Δt/2)F₁`, a forward-Euler half that inflates a rotation's radius by
+  `θ²/8` (≈ +0.0014 at r = 0.5, θ = ωΔt = 0.15). At a non-pending remesh it is taken at a stride end.
+- **Found (measured in spike S1, `out/s1_h015.log`, `out/s1_h01.log`).** Remeshes that left a pending half-move (the
+  log's "the stride's second half-move follows on the new mesh"): 8 of 9 at h = 0.15, 4 of 8 at h = 0.1. At h = 0.1 the
+  readings are 0.5015 (pending), 0.5031, 0.5046 (pending), 0.5076 (pending), 0.5106 (pending), 0.5121, 0.5123, 0.5124.
+  With the midpoint readings corrected by −0.0014, every interval fits +0.0028–0.0030 per pending remesh and about
+  1e-4 otherwise (*derived* here): e.g. 0.5031 (a stride end, after one pending remesh) + 0.0014 (the midpoint
+  transient) ≈ 0.5046, the next, pending, reading. The last three readings are stride ends: **0.5124 at h = 0.1,
+  +2.5 %**. At h = 0.15 the last reading, 0.5225 at t = 2, is a midpoint one (pending); the radius after it is about
+  0.5225 − 0.0014 + 0.0028 ≈ 0.524, **about +4.8 %** (*inferred* from the same correction). Decision 8's assertion,
+  radius within 1e-2 relative, **fails at both h**. (`NOTE.md` § S1 says it passes at h = 0.1 "by luck of the
+  trigger"; +2.5 % says otherwise.)
+- **Why** (*inferred*, matching the corrected steps; not confirmed by a corrected run). The pending half is made on the
+  new mesh by forward Euler from the midpoint, `(Δt/2)·F(x̃^{n+½}, t^{n+½})` (`multi_compartment.py` 1199–1206,
+  *checked*), so that stride is `(I + (Δt/2)A)²` for a rotation `A`, whose modulus is `≈ 1 + θ²/4`: +0.0028 at
+  r = 0.5 per pending remesh, as measured. The midpoint rule's own error is `√(1 + θ⁴/4)` per stride (decision 8),
+  about 6e-5. ADR 027 decision 4 calls the mismatch `O(Δt²)` "once"; with a remesh every four to five strides it
+  recurs at a rate set by the remesh interval, a first-order error that accumulates.
 - **What makes the fix possible in increment 1** (measured in spike S1: 0 added surface points at every remesh, the
   membrane matched by coordinate to 1.6e-16 per `NOTE.md` § S1). The membrane's nodes are the same before and after
-  the refill, so `F₁` (the stride's first evaluation, `membrane_velocity` on the membrane's P1 vector space,
-  `moving_partition.py` 421, *checked*) is defined on the new membrane by node identity, the map decision 3 (a)
-  already builds.
+  the refill, so anything the stride computed on the membrane's nodes (`membrane_velocity` and
+  `membrane_mesh_velocity` live on the membrane's P1 vector space, `moving_partition.py` 421, 426, *checked*) is
+  defined on the new membrane by node identity, the map decision 3 (a) already builds.
+- **What the pending stride keeps, whichever option** (*checked*: every mesh move, the pending one included, goes
+  through `carry`, which keeps each species' nodal moments through the move, `multi_compartment.py` 1017–1063). So the
+  totals across the pending move are kept to the mass solve's tolerance whatever `D₂` is. What is not exact is the
+  **consistency** of the stride (*inferred*): the species were integrated over the stride on the old mesh with
+  `w = (D₁ + D₂,old)/Δt`, where `D₂,old` was prepared there; on the new mesh the move's interior is a fresh extension of the membrane's
+  displacement, so `D₂,new ≠ D₂,old` away from the membrane even when the membrane part agrees, and the bulk field after
+  the move differs from the one the integration assumed by a local `O(|D₂,new − D₂,old|)` term (the compartment
+  volumes agree, since the membrane and box parts agree). On the membrane, carrying the prepared membrane displacement
+  makes it exact.
 - **Options.**
-  - **(a) Carry `F₁` across the remesh** with the pending move (`pending_move` gains the array, mapped by decision 3 (a)'s
-    identity), and make the pending half as the stride would have: `prepare(…, midpoint_of=F₁, t_front=t^{n+½})`,
-    i.e. `(Δt/2)(2F₂ − F₁)`. Increment 1 exactly. In increment 2, where the membrane is renewed, `F₁` is interpolated
-    onto the new vertices from the old triangles they lie on (A6's (c2) places them there), an `O(h²)` change
-    (*inferred*); forward Euler as a fallback only if that fails, logged.
+  - **(a) Carry `F₁`** with the pending move and re-evaluate: `prepare(…, midpoint_of=F₁, t_front=t^{n+½})`, i.e.
+    `(Δt/2)(2F₂ − F₁)`. For a prescribed front, `F₂` re-evaluated at identical nodes and time equals the stride's;
+    for a front that reads a species, `F₂` would read `mⁿ⁺¹` instead of the predictor's `m^{n+½}` (ADR 024 decision
+    2 (b)): not the stride's move.
+  - **(a′) Carry the prepared membrane displacement `D₂,Γ`** (equivalently the prepared `2F₂ − F₁` on the membrane) by
+    node identity and make exactly that move on the membrane, the interior by the new mesh's extension. The membrane's
+    move, `w_Γ` and the membrane species' stride are then exactly the ones integrated, for every front law; the bulk
+    keeps the interior-extension residual above. Needs `prepare`/`advance` to accept a given membrane displacement.
   - **(b) Keep forward Euler and loosen decision 8's tolerance** to cover the drift: it hides a first-order error that
     grows with the number of remeshes, and finer h remeshes more.
   - **(c) Remesh only at stride boundaries:** when the second half-move cannot be made, undo the first and the
     stride's integration and redo the stride on the new mesh, as the single domain does (ADR 027 decision 4, last
-    item). No pending half at all, any increment, but each remesh then repeats a stride's integration (measured in
-    spike S4: 57.7 s a stride after the refill at 457k tetrahedra, `out/s4_h045.log`), and the state at `xⁿ` must be
-    kept.
-- *Recommendation: (a)*, in increment 1, with increment 2's interpolation decided and tested there. **Untested**
-  (*inferred*). The test that would show it: S1's rotating sphere at h = 0.15 and 0.1, Δt = 0.05, to t = 2 — the
-  radius at each remesh with no step at the pending ones, and the drift by t = 2 at the no-remesh level
-  `(√(1 + θ⁴/4))^{40} − 1 ≈ 2.5e-3` (decision 8), within a factor of two; decision 8's 1e-2 assertion then stands as
-  written. The same pending-half rule exists in 2D (`multi_compartment.py` 1258–1273 is dimension-free, *checked*) and
-  the 2D remesh keeps its front's vertices too (ADR 016 decision 1), so the 2D partition has the same drift
-  (*inferred*, not measured); (a) applies there unchanged and the rotating-disk test (`test_moving_partition_remesh.py`)
-  gains the same radius assertion.
+    item). No pending half and no residual, any increment, but each remesh then repeats a stride's integration
+    (measured in spike S4: 57.7 s a stride after the refill at 457k tetrahedra, `out/s4_h045.log`), and the state at
+    `xⁿ` must be kept.
+- *Recommendation: (a′)* in increment 1. In increment 2, where the membrane is renewed, `D₂,Γ` is interpolated onto the
+  new vertices at their **closest points on the old membrane's triangles** (P1 barycentric there): A6's (c2) places
+  them on the old triangles, but its volume-restoring normal offset (0.002–0.023 h, A6) then moves them off, so the
+  interpolation is at the projection, not at the vertex; an `O(h²)` plus `O(offset)` change (*inferred*); forward
+  Euler as a fallback only if that fails, logged. **Untested** (*inferred*). The test that would show it: S1's rotating
+  sphere at h = 0.15 and 0.1, Δt = 0.05, to t = 2,
+  - **the radius measured at stride ends and output times, never at a remesh** (a reading at a pending remesh is at
+    the midpoint and shows the `+θ²/8` transient even when fixed): no step at the pending remeshes, and the drift by
+    t = 2 at the no-remesh level `(√(1 + θ⁴/4))^{40} − 1 ≈ 2.5e-3` (decision 8), within a factor of two, against
+    2.5 % and about 4.8 % now; decision 8's 1e-2 assertion then stands as written;
+  - **each compartment's and the membrane's total across the pending move itself** (before and after `D₂` on the new
+    mesh), not only across the transfer, which is all S1 compared: to the mass solve's tolerance; and the bulk residual
+    measured as the difference between a stride completed on the new mesh and the same stride with no remesh (one
+    stride, an unmoved-skeleton remesh forced at its midpoint).
+  The same pending-half rule exists in 2D (`multi_compartment.py` 1258–1273 is dimension-free, *checked*) and the 2D
+  remesh keeps its front's vertices too (ADR 016 decision 1), so the 2D partition has the same drift (*inferred*, not
+  measured); (a′) applies there unchanged and the rotating-disk test (`test_moving_partition_remesh.py`) gains the
+  same radius assertion, at stride ends.
 
 **A2. The refill's size grading.** *Amends decision 1 (a)* (its table's "Nodes: as realized").
 
 - **Found (measured in spike S4, `out/s4_h045.log`):** the furrow partition realized by the CSG route at h = 0.45 has
   188k tetrahedra; its first refill has 457k, 2.4× (1.8× at h = 1, `NOTE.md` § S4), and a stride costs 22.4 s before
-  and 57.7 s after, 2.6×.
+  and 57.7 s after, 2.6×. The same shows in S1 and S2's logs: the rotating sphere 24,954 → 43.6k–48.0k at h = 0.1
+  (`out/s1_h01.log`; 7,393 → 8.3k–8.6k at h = 0.15, `out/s1_h015.log`), the furrow 24,679 → 44,511 at h = 1
+  (`out/s2_furrow_h1.log`). So S1's trigger behaviour (remesh interval, fresh dihedral series) was measured on refills
+  finer than the realization, and must be re-measured after A2.
 - **Why** (*checked* in the source, the effect *inferred*): the CSG route meshes the box surface at `maxh = h` and fills
   with `merged.GenerateVolumeMesh()`, **no `maxh`** (`realize.py` 1158, 1166), so Netgen grades the interior from the
   surface's own sizes; the label route (`realize.py` 1469) and the spike's child (`netgen_child.py` 34) fill with
   `maxh = h`, uniformly. Image partitions are realized by the label route, so for them "as realized" holds already
   (*inferred*; S4 measured only the CSG route).
 - **Options.**
-  - **(a) Fill as the realization did:** the child is told which route realized the partition and calls
-    `GenerateVolumeMesh()` without `maxh` for the CSG route, `maxh = h` for the label route. Smallest change.
+  - **(a) Fill as the realization did, with a cap:** the child is told which route realized the partition and calls
+    `GenerateVolumeMesh(maxh = 2h)` for the CSG route (the realization passes none, `realize.py` 1166), `maxh = h` for
+    the label route. The cap because, with none, the tetrahedra follow the skeleton's triangles, and the moving
+    membrane's edges may grow to 2× as built before A3 stops the run, and deep in the outside compartment nothing
+    bounds them (*inferred*). The cap's factor is a judgement for the measurement to confirm.
   - **(b) Grade from the skeleton:** restrict Netgen's local mesh size at each skeleton vertex to its mean incident edge
     length, with Netgen's grading toward the interior (the API, e.g. a local-h restriction on `netgen.meshing.Mesh`,
     is *not checked*). Same for both routes; image partitions would coarsen too.
   - **(c) Cap the count:** raise `maxh` until the refill has no more tetrahedra than the as-built mesh. Iterative,
     several Netgen fills per remesh.
   - **(d) Accept** and record the 2–2.6× cost.
-- *Recommendation: (a)* in increment 1, (b) left as a measured follow-up for image partitions. **Measure:** the refill's
-  tetrahedra against the as-built at h = 1 and 0.45 (target within 1.2×), the stride time after against before, and
-  that the S1 properties hold unchanged (no added surface point, totals to round-off, no remesh loop, the fresh
+- *Recommendation: (a)* in increment 1, (b) left as a measured follow-up for image partitions. **Measure:** the
+  tetrahedra of an **unmoved remesh and of the first refill** against the as-built at h = 1 and 0.45 (target within
+  1.2×; later refills legitimately differ as the front moves), the stride time after against before, and that the S1
+  properties hold (no added surface point, totals to round-off, no remesh loop, the fresh
   dihedral series); a graded interior has larger tetrahedra beside the box, so decision 5's volume ratio is re-checked
   on the rotating sphere.
 
@@ -695,12 +731,14 @@ second half-move … unchanged") *and, for the partition, the forward-Euler pend
   - Longest edge past 2× its as-built: t = 4.55 / 2.25 (CSG h = 1 / 0.5), 5.4 (label), 5.25–9.1 (image h = 1), 2.5
     (image h = 0.5). Quality below 0.5× its as-built smallest: 3.45 / 2.2 (CSG), 11.8 (label), 5.7, 10.9, never
     (image h = 1, voxels 1, 0.5, 2), 5.65 (image h = 0.5). Shortest below 0.5×: 11.3 / 7.75 (CSG), 11.5 (image
-    h = 0.5), never otherwise. The edge-ratio test at 2× fired at the same time as the longest-edge test or later in
-    all seven runs, at 4× later still or never.
+    h = 0.5), never otherwise. The edge-ratio test at 2× fired with or after the longest-edge test in six of the seven
+    runs; on CSG h = 1 it fired before it (4.05 against 4.55), but after the quality test (3.45); it was never first
+    of the three. At 4× it fired later still or never.
   - **With all three recommended criteria, the first to fire is** (*derived* from S2's table): CSG h = 1 at **t = 3.45**
     and CSG h = 0.5 at **t = 2.2**, both by the quality test; image h = 1 (voxel 1) at 5.5 and image h = 0.5 at 2.5,
     by the longest edge. `NOTE.md` § S2's "the furrow stops at t = 4.55 (h = 1) and 2.25 (h = 0.5)" counts the edge
-    tests only. Either way later than the accepted Context's 2.4 and 1.3 (absolute `2h`).
+    tests only. Either way later than the absolute `2h` test: the accepted Context's 2.4 and 1.3 (the second reviewer's
+    probe), 2.4 and 1.25 in S2's table.
   - The fold test fires first of all (cos < 0.5 by t = 0.45–0.9): the groove creases the membrane early; as a trigger
     it would stop every furrow at once. As a pre-check it refused the furrow's skeleton by name at t = 6.65, after three
     volume-ratio remeshes (measured in spike S2, `out/s2_furrow_h1.log`; no tangle, no Netgen abort).
@@ -709,11 +747,13 @@ second half-move … unchanged") *and, for the partition, the forward-Euler pend
     rotation. With decision 5's relative trigger (a quarter of the fresh), a 3.6° fresh mesh re-triggers at 0.9°.
 - **Options for the factors:** (a) longest > 2×, shortest < 0.5×, quality < 0.5× its as-built smallest with an absolute
   floor of 0.1, the edge-ratio test dropped; (b) the same with the longest at 1.46× (the first draft's `2h` on the CSG
-  sphere): stops at 2.85 / 1.4 (CSG), earlier than needed; (c) keep the edge-ratio test as well: it never fired first.
+  sphere): stops at 2.85 / 1.4 (CSG), earlier than needed; (c) keep the edge-ratio test as well: it was never the first of the three to fire.
 - **Options for the dihedral baseline:** (a) as accepted, no floor, the fresh value logged; (b) a named stop when a
   refill's fresh smallest dihedral falls below a fraction (a quarter) of the **as-realized** mesh's fresh smallest
   dihedral ("the refilled mesh is already poor at t = …: the moving membrane has degraded"), relative so that a
-  realization with small angles of its own does not stop at once; (c) an absolute floor on the fresh value (the 1° that
+  realization with small angles of its own does not stop at once. The as-realized value is measured and logged at
+  the run's start: it comes from a different mesher route (the CSG or label realization, not the refill) and was not
+  logged for the furrow; (c) an absolute floor on the fresh value (the 1° that
   decision 5 removed for the reason it gives).
 - *Recommendation: factors (a); dihedral baseline (b).* Factors (a) let an image membrane run and stop the CSG furrow
   at 3.45 (h = 1) and 2.2 (h = 0.5), before the furrow's third refill (t = 4.0, h = 1) whose fresh angle was 3.6°; so
@@ -745,7 +785,7 @@ second half-move … unchanged") *and, for the partition, the forward-Euler pend
   - The child: the signal varies between runs (6, 10, 11); every abort became a named stop with Netgen's last lines.
     Under `mpiexec -n 2` (rank 0 spawns, rank 1 waits on the broadcast) both ranks stayed alive with the outcome and
     exited 0; with `TMPDIR` a fresh directory it worked and the temporary directory was removed. Startup 0.16–0.21 s a
-    remesh (`netgen.meshing` import 0.062–0.067 s; measured in spike S1 too, `out/s1_h01.log`'s `child_import`), array
+    remesh (`netgen.meshing` import 0.062–0.067 s in S3, 0.063–0.070 s in spike S1's `out/s1_h01.log`, its `child_import`), array
     I/O 2 ms at 45k tetrahedra, 7 ms at 457k (`out/s4_h045.log`).
 - **Options:** (a) orientation, collapsed, fold, in that order, the fold with one orientation per surface, each a named
   stop before the child; (b) the fold check alone, as decision 1.1 (a) and the probe suggested: misses twist 3.0, whose
@@ -768,13 +808,18 @@ estimates.*
   to three times over. Not profiled.
 - **Options.**
   - **(a) A size limit:** refuse by name above a gathered size, as `_MAX_IMAGE_TETS` does for realization.
-  - **(b) A memory guard:** estimate the transfer's peak from the tetrahedron counts (about 7 kB per new tetrahedron
-    here, *inferred* from one point) and stop by name before starting if it exceeds the memory available.
+  - **(b) A memory guard:** estimate the transfer's peak from the tetrahedron counts (about 6.5 kB per new
+    tetrahedron here, (4.29 − 1.31) GB / 457k, *inferred* from one point) and stop by name before starting if it exceeds the memory available.
   - **(c) Reduce the transfer's memory:** call the kernel on blocks of new cells and sum the partial CSR matrices, or
     accumulate per new cell; the result is identical.
   - **(d) Accept** and record it.
-- *Recommendation: (c) before increment 1 ships, then (a)* with the limit set from the re-measured peak. (c) is local to
-  `core/supermesh.py` and also serves the 2D partition and `Transfer3D`; (b) needs a reliable memory figure inside a
+- *Recommendation: re-measure the peak after A2, then decide (c); then (a)* with the limit set from the re-measured
+  peak. At 6.5 kB per new tetrahedron the transfer adds about 0.3–0.7 GB at 45k–100k tetrahedra, and A2 should cut
+  the 457k case by about 2.4× (*inferred*). (c) is needed before increment 1 ships if the re-measured peak at the
+  largest size decision 8 records (about 500k tetrahedra) exceeds a job-memory budget stated with it; the budget is not
+  set here (VCell's per-job memory request for this solver is unchecked). If it is needed, blocked assembly over new
+  cells is the first fix (`core/supermesh.py` 88–130, 225–231, *checked*): local to that file, the result identical,
+  and it also serves the 2D partition and `Transfer3D`; (b) needs a reliable memory figure inside a
   Slurm or Apptainer job, which is unchecked. The solver rebuild is left as measured; it does not dominate at scale
   (4.7 s of 39 s at 457k). Per run, the furrow's eight remeshes at that size are about 5 minutes (*extrapolated* in
   `NOTE.md` § S4), against the Context's 8 minutes.
@@ -805,7 +850,7 @@ decision 3 (b)'s three open questions, which decision 1 and the spike plan's S5 
   `Σ_j B_ji = ∫ φ_i dA_old` and the total is kept with no other correction.
   - Totals kept to ≤ 6e-16 in every transfer measured: sphere, ellipsoid, furrow CSG and image, folded necks included.
   - Second order on smooth surfaces: L2 error 2.50e-2, 6.83e-3, 1.58e-3, 4.13e-4 at h = 0.2 … 0.025 on the unit sphere,
-    1.18–1.21× the interpolant's; on the ellipsoid (1, 0.7, 0.5) 1.6–1.7×. `A_new/A_old − 1` and a constant's spread
+    1.15–1.21× the interpolant's (4.13e-4 / 3.60e-4 at h = 0.025); on the ellipsoid (1, 0.7, 0.5) 1.6–1.7×. `A_new/A_old − 1` and a constant's spread
     are `O(h²)` (+9.9e-4 at h = 0.2 to +1.5e-5 at 0.025).
   - **This settles decision 3 (b)'s first two questions:** the measure is the old triangle's own plane, with no
     separate local correction needed for the total; a new triangle that projects onto no old one takes a value through
@@ -816,11 +861,14 @@ decision 3 (b)'s three open questions, which decision 1 and the spike plan's S5 
   and −4.6 % to −6.5 % at h = 1; adapted (c2) at ε = 0.025 h −0.59 % (CSG, t = 1.4) and −0.78 % (image, t = 1.6), −0.51 %
   and −0.63 % after the volume restore (`out/s5_furrow_early.log`), and −0.52 %, −0.35 % at ε = 0.01 h and 0.003 h
   (`NOTE.md` § S5's table, no log); (c1) −3.4 % to +0.15 %. A conservative transfer turns that into a local density
-  change (a constant field becomes 0.77–2.03 unadapted, 0.79–1.58 adapted; L2 2.2–15 %); a density-keeping (consistent)
+  change (a constant field becomes 0.67–2.23 unadapted, 0.79–1.58 adapted; L2 2.2–15 %); a density-keeping (consistent)
   transfer is accurate (L2 2.2e-3 to 1.2e-2) and changes the total by about the area change (0.6–6.3 % logged).
   - **Restoring the area** by a uniform normal offset changes the enclosed volume by +0.8 % to +10 % (offsets
     0.03–0.18 h): rejected. **Restoring the volume** (offsets 0.002–0.023 h) moves the area by 0.05–0.8 % toward the
     old.
+  - **The global ratio hides the local effect:** adapted image (c2) at h = 0.5 changed the area by only −0.78 %, yet a
+    constant field went to [0.79, 1.58] and `w_j/m_j` reached 1.30 (`out/s5_furrow_early.log`; adapted CSG: 1.23,
+    [0.92, 1.38]; unadapted at h = 0.5: 1.29–1.66, `out/s5_furrow_early.log`, `out/s5_furrow.log`). The groove's local area change averages out in `A_new/A_old`.
   - (`NOTE.md`'s draft amendment gives the adapted range as −0.35 % to −0.93 %; −0.93 % is in no log or table found
     here, so this amendment uses the logged values.)
 - **The per-compartment sliver transfer** (decision 2 (b); measured in spike S5, `out/s5_bulk.log`, CSG h = 1, the
@@ -832,25 +880,38 @@ decision 3 (b)'s three open questions, which decision 1 and the spike plan's S5 
 - **Options for the remesher:** (a) (c2), adapted, then the enclosed volume restored by a uniform normal offset;
   (b) (c1); (c) (c2) with a Phong lift; (d) MMG's `mmgs`, built and packaged here.
 - **Options for the area:** (a) log `A_new/A_old` and the range of `w_j/m_j` at every membrane remesh, and stop by
-  name if `|A_new/A_old − 1| > 1e-2`; (b) restore the area (rejected above: volume); (c) switch to the consistent
-  transfer where the area changed (accurate, not conservative); (d) no bound.
-- *Recommendation: remesher (a), area (a), the transfer as measured, and decision 2 (b) as written.* Adapted (c2) is the
-  only option that is close to the old surface, has good triangles, leaves no node uncovered and keeps a positive field
-  positive; (c1)'s volume exactness does not pay for its triangles. The 1e-2 bound is a judgement that the logged
-  adapted cases pass (−0.51 % to −0.78 %) and unadapted ones at h = 0.5 and every case at h = 1 fail. **Consequence for
-  decision 8's increment-2 test (*inferred*):** at h = 1 the furrow's groove is narrower than h, adapted (c2) was not
-  measured there, and unadapted (c2) changed the area by 4.6–6.5 %; the test at "h and h/2" with h = 1 may stop by this
-  bound, and should start at h = 0.5. **Open:** whether the groove's local concentration converges once h resolves it
-  (h ≤ 0.25, not run); increment 2's refinement study decides whether 1e-2 is the right bound. Adapted (c2) at later
-  furrow times (t = 2.25, 4 at h = 0.5) was not measured.
+  name if `|A_new/A_old − 1| > 1e-2`: misses the concentrating cases above; (a′) the same, and also stop by name if
+  the local quantity `max_j |w_j/m_j − 1|` (the local area ratio a conservative transfer turns into a density change,
+  equivalently a constant field's image) exceeds a bound `τ`; (b) restore the area (rejected above: volume); (c) switch
+  to the consistent transfer where the area changed (accurate, not conservative); (d) no bound.
+- *Recommendation: remesher (a), area (a′), the transfer as measured, and decision 2 (b) as written.* Adapted (c2) is
+  the only option that is close to the old surface, has good triangles, leaves no node uncovered and keeps a positive
+  field positive; (c1)'s volume exactness does not pay for its triangles. The global 1e-2 bound is a judgement that the
+  logged adapted cases pass (−0.51 % to −0.78 %) and unadapted ones at h = 0.5 and every case at h = 1 fail. **`τ` is
+  not set here:** every furrow remesh measured at h = 0.5 has `max |w_j/m_j − 1|` of 0.23–0.66 (0.23–0.30 adapted), against ≤ 3e-3 on the
+  smooth sphere at h = 0.2 (`out/s5_sphere.log`), so any `τ` that bounds the concentration would stop the furrow at its
+  first membrane remesh at h = 0.5; `τ` comes from the convergence test below, before increment 2's code.
+  - **The convergence test (an S5 follow-up, before increment 2's code):** one front state (the CSG furrow membrane
+    realized at h, moved to t = 1.4 and to t = 4), remeshed by adapted (c2) at the same h, for h = 0.5, 0.25, 0.125;
+    measured per remesh: `max |c_const − 1|` (a constant field's image under the conservative transfer),
+    `max |w_j/m_j − 1|`, `A_new/A_old − 1`, and the L2 error of the smooth field `2 + 0.2x + sin(y/2)cos(0.4z)` for
+    the conservative and consistent variants. **Expected** (*inferred*): once h resolves the groove (0.5 wide: two
+    cells at h = 0.25), the local quantities fall as on the smooth sphere, about 4× per halving (`O(h²)`); if they
+    stay `O(1)`, the crease itself concentrates at every remesh whatever h, and option (c) near creases, or another
+    remedy, is needed. The groove narrows as the furrow pinches, so the later state may need a finer h than the earlier.
+  - **Consequence for decision 8's increment-2 test:** adapted (c2) was measured only at t = 1.4 (CSG) and 1.6 (image)
+    at h = 0.5, and not at h = 1; unadapted (c2) already fails the global bound at h = 0.5 (−1.1 % to −2.6 %) and h = 1.
+    Which h, if any, carries the furrow to t = 12 under these bounds is unknown; the convergence test decides the
+    test's h, and "h and h/2" may have to be 0.25 and 0.125 (*inferred*).
 
 **A7. What remains unknown, and what increment 1 measures first.** *Amends the Spike plan (it is done) and decision 8
 (what increment 1 adds to its tests).*
 
 - **Increment 1 measures first, before its other tests:**
-  1. **The radius drift with A1** on the rotating sphere (A1's test).
-  2. **The grading** (A2's measurements).
-  3. **Rank 0's memory** after A5 (c), at about 460k tetrahedra, with the per-remesh times, recorded in the tracker as
+  1. **The radius drift with A1** on the rotating sphere, at stride ends, and the totals across the pending move
+     itself and the bulk residual of a pending stride (A1's test).
+  2. **The grading** (A2's measurements), then S1's trigger behaviour re-measured on graded refills.
+  3. **Rank 0's memory** after A2 (and A5 (c) if needed), at about 500k tetrahedra, with the per-remesh times, recorded in the tracker as
      decision 8 already requires.
   4. **The MPI solver loop:** the spike ran the refill's child under `mpiexec -n 2` (S3) but never the solver loop with
      a remesh under MPI; decision 6 (b)'s gather, `_mesh_on_rank0`'s distribution and the gathered transfer are
@@ -871,19 +932,31 @@ decision 3 (b)'s three open questions, which decision 1 and the spike plan's S5 
 
 ### What this amendment would change, if accepted
 
-- Decision 5: the pending half-move completed by the midpoint rule (A1); the membrane criteria's factors (A3); the
+- Decision 5: the pending half-move completed by the stride's own prepared membrane displacement (A1 (a′)); the membrane criteria's factors (A3); the
   fresh-dihedral named stop (A3 (b)).
-- Decision 1 (a): the refill fills as the realization did (A2). Decision 1.1: the pre-checks' order and fold rule (A4).
-- Decision 6: the transfer's memory reduced and a size limit (A5).
-- Decisions 1 (c), 2 (b), 3 (b): increment 2's remesher, transfer and area bound (A6).
-- Decision 8: A1's radius test; A6's furrow test starting at h = 0.5; A7's measurements first.
+- Decision 1 (a): the refill fills as the realization did, capped at `maxh = 2h` (A2). Decision 1.1: the pre-checks' order and fold rule (A4).
+- Decision 6: the transfer's peak re-measured after A2, reduced if over a stated budget, and a size limit (A5).
+- Decisions 1 (c), 2 (b), 3 (b): increment 2's remesher, transfer, global and local area bounds, and the convergence test that sets the local one (A6).
+- Decision 8: A1's radius test (at stride ends) and pending-move totals; A6's furrow test at the h the convergence test
+  sets; A7's measurements first.
 - The accepted Context's "the 3D furrow at about t = 2.4 of 12 at h = 1 and t = 1.3 at h = 0.5" (Status and decision 1's
   table) becomes 3.45 and 2.2 with A3's factors.
 
 ### Review
 
-Not yet reviewed. Per the working agreements, an independent reviewer that has not seen these conclusions reads this
-amendment, `spike/028/NOTE.md`, the logs and the spike code before it goes to Jim.
+An independent reviewer, who had not seen the author's conclusions, read the first version of this amendment
+(`4f9962e`), `spike/028/NOTE.md`, the logs and the spike code (2026-12-12). It verified nearly every number against the
+logs and the source. Each finding was checked here before it was acted on.
+
+| # | Severity | Finding | Done |
+|---|---|---|---|
+| 1 | major | A1's "not one to one" caveat is a logging artefact: `membrane_rxy_max` is read at the remesh, which for a pending remesh is the midpoint, inflated by `θ²/8` (≈ +0.0014); corrected, every interval fits +0.0028–0.0030 per pending remesh; h = 0.15's 0.5225 is a midpoint reading too. The test must read the radius at stride ends. | Confirmed (`partition_remesh_3d.py` 233–237 on the spike branch; the trigger after the integration, `multi_compartment.py` 1258–1273; the readings re-derived, e.g. 0.5031 + 0.0014 ≈ 0.5046). Caveat removed; h = 0.15's drift now about +4.8 % after the correction (*inferred*); A1's test reads the radius at stride ends and outputs only. |
+| 2 | major | A1 (a) does not make the pending stride exact: the species were integrated with `w = (D₁ + D₂,old)/Δt`; `D₂,new`'s interior is a fresh extension, so bulk totals across the pending move are not exact; a species-reading front's re-evaluated `F₂` reads `mⁿ⁺¹`, not the predictor. Carry the prepared `D₂,Γ` instead; measure totals across the pending move. | Partly disputed, partly adopted. **Totals are kept:** every move goes through `carry`, which keeps each species' nodal moments (`multi_compartment.py` 1017–1063, *checked*), so the residual is a local consistency error, not a total; A1 says so. The predictor point is right: (a′) carrying `D₂,Γ` by identity added and recommended. A1's test and A7 measure the totals across the pending move and the bulk residual of one forced pending stride. |
+| 3 | major | A6's global area stop misses the concentrating cases: adapted image (c2) at h = 0.5 changes the area −0.78 % yet a constant goes to [0.79, 1.58], `w/m` to 1.30. Bound the local quantity; make the convergence question a test with an expected rate; "start at h = 0.5" rests on t = 1.4/1.6 only. | Confirmed (`out/s5_furrow_early.log`). Option (a′) adds a stop on `max |w_j/m_j − 1| > τ`, recommended, with `τ` set by a specified convergence test (h = 0.5, 0.25, 0.125, one front state at t = 1.4 and 4, expected `O(h²)` once the groove is resolved); "start at h = 0.5" replaced by "the convergence test decides the h". Noted that every measured furrow remesh at h = 0.5 has `max |w/m − 1|` 0.23–0.66. |
+| 4 | minor–major | A2 (a) with no `maxh` lets tetrahedra grow without bound beside a stretched membrane and deep outside; cap it (e.g. 2h). Define the 1.2× target on an unmoved remesh or the first refill. S1 and S2's refills are also ~2× (24,954 → 43.6k–48k; 24,679 → 44,511), so S1's trigger behaviour must be re-measured after A2. | Confirmed (`realize.py` 1166; the logs' cell counts; at h = 0.15 the ratio is only 1.1–1.2×). A2 (a) now caps at `maxh = 2h`; the target defined on an unmoved remesh and the first refill; the re-measurement added to A2 and A7. |
+| 5 | minor | A3 (b): log the as-realized fresh dihedral (another mesher route; not logged for the furrow). "The edge ratio at 2× fired with or after the longest edge in all seven runs" is false for CSG h = 1 (4.05 against 4.55). | Confirmed against `NOTE.md` § S2's table. Both fixed: the as-realized value measured and logged at the start; the edge ratio fired before the longest edge on CSG h = 1, but after the quality test, so never first. |
+| 6 | minor | A5: make (c) conditional on the peak re-measured after A2 against a stated job-memory budget (about 6.5 kB per new tetrahedron, 0.3–0.7 GB at 45k–100k; A2 cuts the 457k by about 2.4×); blocked assembly stays the right first fix. | Agreed ((4.29 − 1.31) GB / 457k = 6.5 kB). A5 recommends re-measuring after A2, then (c) if the peak at about 500k exceeds a budget stated with it; the budget is left unset (VCell's job memory request unchecked). |
+| 7 | minor | Numbers: unadapted constant range 0.67–2.23; the sphere's error 1.15–1.21× the interpolant; `child_import` 0.063–0.070 s; the absolute-`2h` time at h = 0.5 is 1.25 in S2's table; increment 2's interpolation "on the old triangles" fails after the volume offset. | All confirmed in the logs and fixed; the interpolation is at the closest points on the old triangles. |
 
 ### References for Amendment 1
 

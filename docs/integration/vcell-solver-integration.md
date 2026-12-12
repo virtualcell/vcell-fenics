@@ -433,24 +433,32 @@ subvolumes meet. Design: [ADR 012](../decisions/012-image-geometry-realization.m
 
 Newest first. One entry per landed step or notable finding.
 
-- **2026-12-12** — **ADR 028 Amendment 1 proposed: what spikes S1–S5 settled** (Jim's request; not yet reviewed,
-  nothing accepted changes). Evidence: branch `spike/028-3d-partition` (`d114fc0`, not for merge), its
+- **2026-12-12** — **ADR 028 Amendment 1 proposed: what spikes S1–S5 settled** (Jim's request; reviewed once;
+  nothing changes until Jim accepts it). Evidence: branch `spike/028-3d-partition` (`d114fc0`, not for merge), its
   `spike/028/NOTE.md` and logs.
   - **Worked as accepted:** the 3D refill from the skeleton, Netgen in a spawned child, the exact transfers and the
     relative dihedral trigger carried the rotating sphere to t = 2 at h = 0.15 and 0.1 (it tangles at t = 0.3 on
     `main`): 8–9 remeshes, no remesh loop, totals to ≤ 1.1e-14, no surface point added.
-  - **Proposed (A1–A7):** A1 complete the midpoint rule after a remesh by carrying `F₁` across it (forward Euler's
-    pending half drifted the radius 2.5–4.5 % by t = 2, failing decision 8's 1e-2; untested fix); A2 the refill fills
-    as the realization did (the CSG route fills without `maxh`; the refill's uniform `maxh = h` gave 2.4× the
-    tetrahedra, a stride 2.6× slower); A3 membrane factors longest > 2×, shortest < 0.5×, quality < 0.5× as built
-    (floor 0.1), edge ratio dropped, and a named stop when a refill's fresh dihedral falls below a quarter of the
-    as-realized one (the CSG furrow then stops at t = 3.45, h = 1, and 2.2, h = 0.5; image membranes do not stop at
-    t = 0); A4 pre-checks in the order orientation (divergence theorem), collapsed, fold with one orientation per
-    surface; A5 reduce the supermesh kernel's memory (rank 0 peaked at 4.3–4.5 GB at 457k tetrahedra), then a size
-    limit; A6 increment 2 remeshes the membrane by local operations (c2), curvature-sized, the volume restored, with a
-    per-old-triangle planar surface supermesh (totals to 6e-16, second order on smooth surfaces) and a named stop if
-    the area changes by more than 1e-2 (the furrow's groove, narrower than h, is the open accuracy question); A7
-    increment 1 measures A1's drift, the grading, memory, the MPI solver loop and nested-membrane clearance first.
+  - **Proposed (A1–A7):**
+    - A1: complete a pending stride by carrying its prepared membrane displacement across the remesh by node
+      identity. Forward Euler's pending half drifted the radius about 2.5 % (h = 0.1) and 4.8 % (h = 0.15) by t = 2,
+      failing decision 8's 1e-2; the fix is untested, its test reads the radius at stride ends.
+    - A2: the refill fills as the realization did, capped at `maxh = 2h` (the CSG route fills without `maxh`; the
+      refill's uniform `maxh = h` gave 2.4× the tetrahedra and a stride 2.6× slower).
+    - A3: membrane factors longest > 2×, shortest < 0.5×, quality < 0.5× as built (floor 0.1), edge ratio dropped,
+      and a named stop when a refill's fresh dihedral falls below a quarter of the as-realized one. The CSG furrow
+      then stops at t = 3.45 (h = 1) and 2.2 (h = 0.5); image membranes do not stop at t = 0.
+    - A4: pre-checks in the order orientation (divergence theorem), collapsed, fold with one orientation per surface.
+    - A5: re-measure rank 0's peak after A2 (4.3–4.5 GB at 457k tetrahedra, from the transfer); reduce the supermesh
+      kernel's memory if over a stated budget; then a size limit.
+    - A6: increment 2 remeshes the membrane by local operations (c2), curvature-sized, the volume restored, with a
+      per-old-triangle planar surface supermesh (totals to 6e-16, second order on smooth surfaces) and named stops on
+      the global area change (1e-2) and the local area ratio, whose bound a convergence test at h = 0.5, 0.25, 0.125
+      sets (the furrow's groove, narrower than h, is the open accuracy question).
+    - A7: increment 1 measures first A1's drift and pending-move totals, the grading, memory, the MPI solver loop and
+      nested-membrane clearance.
+  - **Reviewed once** (3 major, 1 minor–major, 3 minor): one disputed in part (a pending move's totals are kept by the
+    moment carry; the residual is local), the rest adopted.
 
 - **2026-12-11** — **The MMS order gate runs only the solver each test checks** (Jim's request).
   - **Found:** `tests/test_mms_suite.py` called `mms/runner.py::run_case`, which sweeps every applicable fenics
