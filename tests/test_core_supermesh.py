@@ -73,3 +73,15 @@ def test_meshes_of_different_dimension_are_refused() -> None:
     x3, c3 = _mesh(3, 20, seed=11)
     with pytest.raises(ValueError, match="differ in dimension"):
         mixed_mass_matrix(x2, c2, x3, c3)
+
+
+@pytest.mark.parametrize("d", [2, 3])
+def test_blocks_of_new_cells_give_the_same_matrix(d: int) -> None:
+    # vcell-fenics ADR 028 A5: the kernel called on blocks of new cells, the partial matrices summed, bounds its
+    # memory; the matrix is the same up to the order of an entry's floating-point sums
+    old_x, old_cells = _mesh(d, 300, seed=1)
+    new_x, new_cells = _mesh(d, 280, seed=2)
+    whole, covered_whole = mixed_mass_matrix(old_x, old_cells, new_x, new_cells, block=None)
+    blocked, covered_blocked = mixed_mass_matrix(old_x, old_cells, new_x, new_cells, block=37)
+    assert abs(whole - blocked).max() <= 1e-14 * abs(whole).max()
+    assert covered_blocked == pytest.approx(covered_whole, rel=1e-13)
