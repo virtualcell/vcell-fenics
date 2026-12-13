@@ -22,6 +22,7 @@ from dolfinx import fem
 from mpi4py import MPI
 
 from vcell_fenics.backend import cahn_hilliard_free_energy, solve_cahn_hilliard
+from vcell_fenics.backend.solver_checks import SolveFailed
 
 
 def _total(phi: fem.Function) -> float:
@@ -56,7 +57,7 @@ def test_cahn_hilliard_free_energy_decreases_monotonically(separation) -> None: 
 
 def test_convex_splitting_is_unconditionally_energy_stable() -> None:
     # The convex-splitting default (A = well_height, Eyre) makes the free energy decrease for *any* dt.
-    # At a large dt the plain fully-implicit scheme (stabilization=0) instead lets the energy bump UP —
+    # At a large dt the plain fully-implicit scheme (stabilization=0) instead lets the energy bump UP (and then fails) —
     # it is only conditionally stable. Same mesh + IC, so the difference is purely the scheme.
     mesh = dolfinx.mesh.create_unit_square(MPI.COMM_WORLD, 48, 48)
     space = fem.functionspace(mesh, ("Lagrange", 1))
@@ -67,7 +68,12 @@ def test_convex_splitting_is_unconditionally_energy_stable() -> None:
     )
 
     dt, n_steps, eps = 1e-3, 40, 0.08  # dt deliberately large for this interface width
-    _, e_plain = solve_cahn_hilliard(mesh, initial=ic, dt=dt, n_steps=n_steps, epsilon=eps, stabilization=0.0)
+    # The plain scheme's first step converges and already raises the energy. Its Newton solve then fails at the
+    # second step: before every solve was checked (`backend/solver_checks.py`), the run went on silently from the
+    # unconverged iterate, and this test measured its energy rise over all 40 steps.
+    _, e_plain = solve_cahn_hilliard(mesh, initial=ic, dt=dt, n_steps=1, epsilon=eps, stabilization=0.0)
+    with pytest.raises(SolveFailed, match="Newton"):
+        solve_cahn_hilliard(mesh, initial=ic, dt=dt, n_steps=n_steps, epsilon=eps, stabilization=0.0)
     _, e_convex = solve_cahn_hilliard(mesh, initial=ic, dt=dt, n_steps=n_steps, epsilon=eps)  # default convex split
 
     def max_rise(e: list[float]) -> float:

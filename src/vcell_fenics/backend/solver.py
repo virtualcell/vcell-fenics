@@ -24,6 +24,7 @@ from vcell_fenics.backend.diagnostics import SolveError, linear_step_failure_mes
 from vcell_fenics.backend.discrete import DiscreteProblem
 from vcell_fenics.backend.geometry import Geometry
 from vcell_fenics.backend.reaction_diffusion import integrate_discrete_problem
+from vcell_fenics.backend.solver_checks import SolveFailed
 from vcell_fenics.formalism.schema import MathDescription
 
 
@@ -63,7 +64,7 @@ def run(md: MathDescription, geometry: Geometry, config: SolverConfiguration) ->
             problem.set_time(time)  # advance g(t) etc. to the step's time, then solve
             try:
                 problem.step()  # MeshQualityError (a clear message already) propagates; PETSc failures translate
-            except PETSc.Error as original:
+            except (PETSc.Error, SolveFailed) as original:
                 raise SolveError(linear_step_failure_message(time)) from original
     else:
         raise ValueError(

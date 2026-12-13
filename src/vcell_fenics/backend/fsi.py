@@ -66,7 +66,9 @@ from scipy.spatial import cKDTree
 
 from vcell_fenics.backend._typing import UflExpr
 from vcell_fenics.backend.discrete import _HarmonicExtension
+from vcell_fenics.backend.linear_solvers import direct_lu
 from vcell_fenics.backend.multiphase import solve_two_phase_stokes_surface_tension
+from vcell_fenics.backend.solver_checks import solve_checked
 from vcell_fenics.backend.stokes import solve_incompressible_stokes_surface_tension
 from vcell_fenics.backend.stokes_hdiv import solve_incompressible_stokes_hdiv_slip
 
@@ -240,14 +242,15 @@ def _transport_co_moving_species(
         rhs = rhs + source * q * dx
 
     updated = fem.Function(space)
-    LinearProblem(
+    problem = LinearProblem(
         a,
         rhs,
         u=updated,
         bcs=list(bcs),
         petsc_options_prefix=f"vcellfenics_fsispecies_{id(updated):x}_",
-        petsc_options={"ksp_type": "preonly", "pc_type": "lu"},
-    ).solve()
+        petsc_options=direct_lu(updated.function_space.mesh.comm),
+    )
+    solve_checked(problem, "the FSI species step")
     species.x.array[:] = updated.x.array  # in place: the new step becomes next step's previous
     _apply_displacement(mesh, displacement)
 
@@ -373,13 +376,14 @@ def step_two_phase_fsi_with_reacting_species(
     residual = integrand * dx
 
     updated = fem.Function(space)
-    LinearProblem(
+    problem = LinearProblem(
         ufl.lhs(residual),
         ufl.rhs(residual),
         u=updated,
         petsc_options_prefix=f"vcellfenics_fsireact_{id(updated):x}_",
-        petsc_options={"ksp_type": "preonly", "pc_type": "lu"},
-    ).solve()
+        petsc_options=direct_lu(updated.function_space.mesh.comm),
+    )
+    solve_checked(problem, "the FSI reacting-species step")
     species.x.array[:] = updated.x.array
     _apply_displacement(mesh, displacement)
     return v_n, v_s, p
@@ -460,14 +464,10 @@ def step_two_phase_fsi_with_nonlinear_species(
             "snes_type": "newtonls",
             "snes_rtol": newton_rtol,
             "snes_atol": 1.0e-12,
-            "ksp_type": "preonly",
-            "pc_type": "lu",
+            **direct_lu(species.function_space.mesh.comm),
         },
     )
-    problem.solve()  # modifies `species` in place
-    reason = problem.solver.getConvergedReason()
-    if reason <= 0:  # type: ignore[operator]  # petsc4py stubs ConvergedReason without comparison
-        raise RuntimeError(f"Newton (SNES) did not converge: reason {reason}")
+    solve_checked(problem, "the FSI nonlinear-species step")  # modifies `species` in place
     _apply_displacement(mesh, displacement)
     return v_n, v_s, p
 

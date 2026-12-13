@@ -36,6 +36,8 @@ from petsc4py import PETSc
 from vcell_fenics.backend._typing import UflExpr
 from vcell_fenics.backend.compiler import CompileContext, compile_expression
 from vcell_fenics.backend.geometry import Geometry, cross_validate
+from vcell_fenics.backend.linear_solvers import direct_lu
+from vcell_fenics.backend.solver_checks import solve_checked
 from vcell_fenics.formalism.parser import parse
 from vcell_fenics.formalism.schema import (
     MathDescription,
@@ -58,7 +60,7 @@ class WeakFormProblem:
     _problem: LinearProblem
 
     def step(self) -> None:
-        self._problem.solve()
+        solve_checked(self._problem, f"the weak-form step of {self.variable!r}")
         if self.previous is not None:
             self.previous.x.array[:] = self.solution.x.array
 
@@ -128,7 +130,7 @@ def assemble_weak_form(md: MathDescription, geometry: Geometry, *, dt: float, fe
         u=solution,
         bcs=[],
         petsc_options_prefix=f"vcellfenics_weak_{id(eq):x}_",
-        petsc_options={"ksp_type": "preonly", "pc_type": "lu"},
+        petsc_options=direct_lu(solution.function_space.mesh.comm),
     )
 
     if time_dependent and eq.initial_condition is not None:

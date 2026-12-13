@@ -909,24 +909,48 @@ def test_force_balance_tension_smoothing_damps_the_leading_edge_spike() -> None:
     # Laplace–Beltrami force that lurches one membrane node out and kinks the front — the leading-edge
     # instability. The surface-Helmholtz tension filter removes the sub-mesh-scale forcing and keeps the
     # membrane smooth; area correction is on in both runs so the comparison isolates the roughness.
+    #
+    # Without the filter the lurching node inverts parent cells within a few steps (the third, on this mesh), and
+    # `advance` stops there with a `MeshQualityError`: that inversion is the blow-up. Before the tangle check, the
+    # run went on moving a tangled mesh until a cell's area reached exactly zero (~step 46), the harmonic extension
+    # returned NaN and the next Stokes solve failed, both silently; the old assertion `roughness > 0.1` after 50
+    # steps then read a NaN roughness and failed about one run in eight (MUMPS's OpenMP tree parallelism varied
+    # the last bits from run to run, now off: `linear_solvers.MUMPS_REPRODUCIBLE`).
+    from vcell_fenics.backend.discrete import MeshQualityError
     from vcell_fenics.backend.interface_coupled import ForceBalanceMeshMotion
 
-    def run(smoothing: float) -> float:
+    def motion_with_spike(smoothing: float):  # type: ignore[no-untyped-def]
         geom = _geom(h=0.07)
         motion = ForceBalanceMeshMotion(geom, tension=0.5, dt=0.02, tension_smoothing=smoothing, area_correction=True)
         coords = motion.tension.function_space.tabulate_dof_coordinates()
         lead = int(np.argmin(np.linalg.norm(coords[:, :2] - np.array([0.5, 0.0]), axis=1)))  # leading-edge dof
         spike = np.full(coords.shape[0], 0.5)
         spike[lead] = 6.0  # a single-dof (node-scale) tension spike
-        for _ in range(50):
-            motion.tension.x.array[:] = spike  # re-force it each step
-            motion.advance()
-        return _membrane_roughness(geom)
+        return geom, motion, spike
 
-    rough_raw = run(0.0)
-    rough_smoothed = run(0.21)  # smoothing length 3·h
-    assert rough_raw > 0.1  # without the filter the spike genuinely blows up — a node lurches off the front
-    assert rough_smoothed < 0.01  # with it the membrane stays smooth (the spike is damped before it loads)
+    def step(geom, motion, spike: np.ndarray) -> None:  # type: ignore[no-untyped-def]
+        motion.tension.x.array[:] = spike  # re-force it each step
+        motion.advance()
+        for name, values in (
+            ("tension", motion.tension.x.array),
+            ("membrane velocity", motion.membrane_velocity.x.array),
+            ("parent displacement", motion.parent_displacement.x.array),
+            ("membrane coordinates", geom.membrane_mesh.geometry.x),
+            ("parent coordinates", geom.parent_mesh.geometry.x),
+        ):
+            assert np.isfinite(values).all(), name
+
+    # without the filter: every step finite until the motion tangles the mesh, within 10 steps
+    geom, motion, spike = motion_with_spike(0.0)
+    with pytest.raises(MeshQualityError, match="tangled the mesh"):
+        for _ in range(10):
+            step(geom, motion, spike)
+
+    # with it (smoothing length 3·h): 50 steps, the horizon the spike once took to blow up, all finite and smooth
+    geom, motion, spike = motion_with_spike(0.21)
+    for _ in range(50):
+        step(geom, motion, spike)
+        assert _membrane_roughness(geom) < 0.01  # the spike is damped before it loads (about 1e-3 here)
 
 
 def _centroid(geom) -> tuple[float, float]:  # type: ignore[no-untyped-def]

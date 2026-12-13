@@ -49,6 +49,8 @@ from dolfinx.fem.petsc import LinearProblem
 from dolfinx.mesh import Mesh, exterior_facet_indices
 
 from vcell_fenics.backend._typing import UflExpr
+from vcell_fenics.backend.linear_solvers import DIRECT_MUMPS
+from vcell_fenics.backend.solver_checks import solve_checked
 
 
 def solve_incompressible_stokes(
@@ -96,15 +98,16 @@ def solve_incompressible_stokes(
     bc_pressure = fem.dirichletbc(fem.Function(W), pin)
 
     solution = fem.Function(W)
-    LinearProblem(
+    problem = LinearProblem(
         a,
         rhs,
         bcs=[bc_velocity, bc_pressure],
         u=solution,
         petsc_options_prefix=f"vcellfenics_stokes_{id(solution):x}_",
         # Saddle-point system is indefinite ⇒ a pivoting direct factorisation (MUMPS).
-        petsc_options={"ksp_type": "preonly", "pc_type": "lu", "pc_factor_mat_solver_type": "mumps"},
-    ).solve()
+        petsc_options=dict(DIRECT_MUMPS),
+    )
+    solve_checked(problem, "the Stokes solve")
     return solution.sub(0).collapse(), solution.sub(1).collapse()
 
 
@@ -168,14 +171,15 @@ def solve_incompressible_stokes_slip(
     bc_pressure = fem.dirichletbc(fem.Function(W), np.array([pressure_to_mixed[0]], dtype=np.int32))
 
     solution = fem.Function(W)
-    LinearProblem(
+    problem = LinearProblem(
         a,
         rhs,
         bcs=[bc_pressure],
         u=solution,
         petsc_options_prefix=f"vcellfenics_stokesslip_{id(solution):x}_",
-        petsc_options={"ksp_type": "preonly", "pc_type": "lu", "pc_factor_mat_solver_type": "mumps"},
-    ).solve()
+        petsc_options=dict(DIRECT_MUMPS),
+    )
+    solve_checked(problem, "the Stokes solve (normal slip)")
     return solution.sub(0).collapse(), solution.sub(1).collapse()
 
 
@@ -225,13 +229,14 @@ def solve_incompressible_stokes_traction(
         rhs += ufl.inner(forcing, v) * dx
 
     solution = fem.Function(W)
-    LinearProblem(
+    problem = LinearProblem(
         a,
         rhs,
         u=solution,
         petsc_options_prefix=f"vcellfenics_stokestraction_{id(solution):x}_",
-        petsc_options={"ksp_type": "preonly", "pc_type": "lu", "pc_factor_mat_solver_type": "mumps"},
-    ).solve()
+        petsc_options=dict(DIRECT_MUMPS),
+    )
+    solve_checked(problem, "the Stokes solve (traction)")
     return solution.sub(0).collapse(), solution.sub(1).collapse()
 
 
@@ -287,11 +292,12 @@ def solve_incompressible_stokes_surface_tension(
     rhs = -tension * ufl.inner(surface_projection, ufl.grad(v)) * ds  # −γ ∮ ∇_Γ·v ds
 
     solution = fem.Function(W)
-    LinearProblem(
+    problem = LinearProblem(
         a,
         rhs,
         u=solution,
         petsc_options_prefix=f"vcellfenics_stokestension_{id(solution):x}_",
-        petsc_options={"ksp_type": "preonly", "pc_type": "lu", "pc_factor_mat_solver_type": "mumps"},
-    ).solve()
+        petsc_options=dict(DIRECT_MUMPS),
+    )
+    solve_checked(problem, "the Stokes solve (surface tension)")
     return solution.sub(0).collapse(), solution.sub(1).collapse()

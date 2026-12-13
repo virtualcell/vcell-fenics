@@ -42,6 +42,8 @@ from ufl.algorithms.check_arities import ArityMismatch, check_form_arity
 from vcell_fenics.backend import front_step
 from vcell_fenics.backend._typing import UflExpr
 from vcell_fenics.backend.diagnostics import NonlinearTermError, nonlinear_backward_euler_message
+from vcell_fenics.backend.linear_solvers import direct_lu
+from vcell_fenics.backend.solver_checks import check_ksp, solve_checked
 
 # The messages of UFL's `lhs`/`rhs` split (`ufl.algorithms.formtransformations`) when an argument sits where a
 # linear form cannot hold it: inside a nonlinear operator or a denominator, or in a sum whose terms carry
@@ -380,9 +382,11 @@ class _HarmonicExtension:
                     u=self._solution,
                     bcs=[self._bc],
                     petsc_options_prefix=f"vcellfenics_ale_lu_{id(self):x}_",
-                    petsc_options={"ksp_type": "preonly", "pc_type": "lu"},
+                    petsc_options=direct_lu(self._solution.function_space.mesh.comm),
                 )
-            self._direct.solve()
+            solve_checked(self._direct, "the mesh motion's harmonic extension (LU)")
+        else:
+            check_ksp(self._problem.solver, self._problem.x, "the mesh motion's harmonic extension")
         self._solution.x.array[self._boundary_entries] = self._boundary.x.array[self._boundary_entries]
         displacement.x.array[:] = self._solution.x.array
 
@@ -789,7 +793,7 @@ class DiscreteProblem:
                 u=self.unknown,
                 bcs=self.bcs,
                 petsc_options_prefix=f"vcellfenics_dp_{id(self):x}_",
-                petsc_options={"ksp_type": "preonly", "pc_type": "lu"},
+                petsc_options=direct_lu(self.unknown.function_space.mesh.comm),
             )
         return self._problem
 
@@ -866,7 +870,7 @@ class DiscreteProblem:
             if t_end is not None and self.time is not None:
                 self.set_time(t_end)  # the Dirichlet values at tⁿ⁺¹, on the moved mesh
                 self.time.value = t_end - 0.5 * float(self.dt.value)  # the forms at t^{n+½}, without a refresh
-            self._backward_euler_problem().solve()
+            solve_checked(self._backward_euler_problem(), "the backward-Euler step")
         finally:
             if t_end is not None and self.time is not None:
                 self.time.value = t_end  # the outputs and the next step's first evaluation read tⁿ⁺¹

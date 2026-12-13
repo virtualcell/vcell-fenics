@@ -60,10 +60,12 @@ from ufl.algorithms.check_arities import ArityMismatch, check_form_arity
 from vcell_fenics.backend._typing import UflExpr
 from vcell_fenics.backend.compiler import CompileContext, compile_expression, region_size_symbol
 from vcell_fenics.backend.diagnostics import NonlinearTermError
+from vcell_fenics.backend.discrete import CellOrientation
 from vcell_fenics.backend.equations import as_field_equation
 from vcell_fenics.backend.geometry import InterfaceCoupledGeometry, membrane_trace
-from vcell_fenics.backend.linear_solvers import set_preconditioner
+from vcell_fenics.backend.linear_solvers import direct_lu, set_preconditioner
 from vcell_fenics.backend.output_times import OutputMonitor
+from vcell_fenics.backend.solver_checks import check_ksp, solve_checked
 from vcell_fenics.backend.stokes import solve_incompressible_stokes_surface_tension
 from vcell_fenics.backend.tolerances import SpeciesScales, ToleranceControl, ToleranceScaling, blocked_layout
 from vcell_fenics.formalism.parser import parse
@@ -351,7 +353,7 @@ class MembraneCoupledMeshMotion:
                 fem.dirichletbc(fem.Function(space), exterior_dofs),
             ],
             petsc_options_prefix=f"vcellfenics_membrane_motion_{id(self):x}_",
-            petsc_options={"ksp_type": "preonly", "pc_type": "lu"},
+            petsc_options=direct_lu(self._disp.function_space.mesh.comm),
         )
         # The parent + both bulk submeshes move by the harmonic displacement. The node→dof permutation
         # (cKDTree match of each mesh's nodes to the displacement dofs; coincident submesh nodes match
@@ -398,7 +400,7 @@ class MembraneCoupledMeshMotion:
     def advance(self) -> None:
         self._swept.capture()
         self._interface_disp.interpolate(self._interface_expr)
-        self._problem.solve()
+        solve_checked(self._problem, "the membrane-coupled mesh motion's harmonic extension")
         disp = self._disp.x.array.reshape((-1, self._gdim))
         for mesh, perm in zip(self._bulk_meshes, self._perms, strict=True):
             mesh.geometry.x[:, : self._gdim] += disp[perm]
@@ -487,7 +489,7 @@ class ForceBalanceMeshMotion:
                 fem.dirichletbc(fem.Function(space), exterior_dofs),
             ],
             petsc_options_prefix=f"vcellfenics_force_balance_{id(self):x}_",
-            petsc_options={"ksp_type": "preonly", "pc_type": "lu"},
+            petsc_options=direct_lu(self._disp.function_space.mesh.comm),
         )
 
         # The boundary velocity as a P1 Function on the membrane mesh — feeds the surface dilution.
@@ -508,6 +510,11 @@ class ForceBalanceMeshMotion:
         # ALE forms — refreshed each `advance` by bracketing the move.
         self._dt_value = float(dt)
         self._swept = _SweptMeasures({"in": cyto, "out": geometry.outer_mesh, "mem": membrane})
+        # Every parent cell keeps its orientation and a non-zero area through each move, or `advance` stops with a
+        # `MeshQualityError`: the force balance is solved on the moved mesh, and on a tangled one it returns garbage
+        # or, once a cell's area reaches exactly zero, NaN (the bulk submeshes share the parent's nodes, so checking
+        # the parent covers them).
+        self._orientation = CellOrientation(parent)
         # Membrane (scalar P1) dofs → cyto tension dofs, for transferring a surface species onto the tension.
         mem_scalar = fem.functionspace(membrane, ("Lagrange", 1))
         self._mem_to_tension = cKDTree(self._tension_space.tabulate_dof_coordinates()).query(
@@ -535,7 +542,7 @@ class ForceBalanceMeshMotion:
                 self._gamma_raw * te * ufl.dx,
                 u=self._gamma_smooth,
                 petsc_options_prefix=f"vcellfenics_tension_filter_{id(self):x}_",
-                petsc_options={"ksp_type": "preonly", "pc_type": "lu"},
+                petsc_options=direct_lu(self._gamma_smooth.function_space.mesh.comm),
             )
 
         # Area conservation (default off) — a divergence-free re-projection of the velocity, applied at the
@@ -580,6 +587,10 @@ class ForceBalanceMeshMotion:
         self._tension.x.array[self._mem_to_tension] = base + sensitivity * receptor.x.array
 
     def advance(self) -> None:
+        """Solve the force balance on the current configuration and move every mesh by it. Raises `SolveFailed` when
+        a solve fails (a non-positive reason or a non-finite solution) and `MeshQualityError` when the move inverts
+        or collapses a parent cell; the meshes are then left as moved, so the motion cannot continue."""
+
         self._swept.capture()
         # Regularize the tension first (if enabled): smooth its boundary trace along the membrane so a
         # node-scale signaling spike cannot drive the leading-edge curvature instability. Read the current
@@ -587,7 +598,7 @@ class ForceBalanceMeshMotion:
         # interior cyto γ dofs are unused by the (ds-only) Stokes load, so they need not be touched.
         if self._tension_smoothing > 0.0:
             self._gamma_raw.x.array[:] = self._tension.x.array[self._mem_to_tension]
-            self._filter_problem.solve()
+            solve_checked(self._filter_problem, "the force balance's tension filter")
             self._tension.x.array[self._mem_to_tension] = self._gamma_smooth.x.array
         # Solve the surface-tension force balance on the (current) cyto; sample the velocity on P1.
         velocity, _ = solve_incompressible_stokes_surface_tension(
@@ -614,7 +625,7 @@ class ForceBalanceMeshMotion:
 
         # Harmonic-extend the (corrected) boundary velocity over the parent, then move parent + bulk submeshes.
         self._interface_disp.x.array.reshape((-1, self._gdim))[self._idofs] = self._dt * cyto_v[self._iface_to_cyto]
-        self._problem.solve()
+        solve_checked(self._problem, "the force balance's harmonic extension")
         disp = self._disp.x.array.reshape((-1, self._gdim))
         for mesh, perm in zip(self._bulk_meshes, self._perms, strict=True):
             mesh.geometry.x[:, : self._gdim] += disp[perm]
@@ -623,6 +634,7 @@ class ForceBalanceMeshMotion:
         self._membrane.geometry.x[:, : self._gdim] += (
             self._dt * self.membrane_velocity.x.array.reshape((-1, self._gdim))[self._mem_perm]
         )
+        self._orientation.check("the force balance's mesh motion")
         self._swept.update(self._dt_value)
 
 
@@ -865,6 +877,7 @@ def assemble_interface_coupled(
             mf.set_base(state_vec, rate_vec, 0.0)
             resid_vec.scale(-1.0)
             ksp.solve(resid_vec, delta)
+            check_ksp(ksp, delta, "the interface-coupled Newton update")
             state_vec.axpy(1.0, delta)
             residual(state_vec, rate_vec, resid_vec)
         unpack(state_vec)
@@ -1599,6 +1612,7 @@ def assemble_membrane_coupled(
             rhs.axpy(1.0, dilution_b)
             dilution_b.destroy()
         ksp.solve(rhs, solution)
+        check_ksp(ksp, solution, "the membrane-coupled backward-Euler step")
         values = solution.array_r
         u_in_fn.x.array[:n_in] = values[:n_in]
         u_out_fn.x.array[:n_out] = values[n_in : n_in + n_out]

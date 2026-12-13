@@ -64,6 +64,8 @@ from vcell_fenics.backend._typing import UflExpr
 from vcell_fenics.backend.assemble import _compile_context
 from vcell_fenics.backend.compiler import CompileContext, compile_expression
 from vcell_fenics.backend.geometry import Geometry, cross_validate
+from vcell_fenics.backend.linear_solvers import direct_lu
+from vcell_fenics.backend.solver_checks import solve_checked
 from vcell_fenics.formalism.parser import parse
 from vcell_fenics.formalism.schema import MathDescription, TemplateEquation
 from vcell_fenics.formalism.validator import FormalismValidationError, validate_or_raise
@@ -190,12 +192,12 @@ def _step_cahn_hilliard(
         residual,
         solution,
         petsc_options_prefix=f"vcellfenics_cahnhilliard_{id(solution):x}_",
-        petsc_options={"snes_type": "newtonls", "snes_rtol": 1.0e-9, "ksp_type": "preonly", "pc_type": "lu"},
+        petsc_options={"snes_type": "newtonls", "snes_rtol": 1.0e-9, **direct_lu(solution.function_space.mesh.comm)},
     )
 
     yield solution.sub(0).collapse()  # the initial state
     for _ in range(n_steps):
-        problem.solve()
+        solve_checked(problem, "the Cahn-Hilliard step")
         previous.x.array[:] = solution.x.array
         yield solution.sub(0).collapse()
 
