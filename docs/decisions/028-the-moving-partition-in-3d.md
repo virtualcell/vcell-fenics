@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-11, revised twice on 2026-12-11 after independent reviews (first round 7 major and 2 minor
 findings, second round 4 major and 4 minor; both addressed below)
-**Status:** Accepted (Jim, 2026-12-11): decisions 1–8 as recommended, with the order (a): run every spike first (S1–S5, S5 deciding increment 2's surface transfer), then build increment 1 as the foundation and ship it, then increment 2. Reviewed twice. **Amendment 1 (spikes S1–S5) proposed 2026-12-12, reviewed once** (A1–A7, below the Review section): it changes nothing above until accepted. Asked for by Jim on 2026-12-11 (option (a): remesh the whole 3D partition, so
+**Status:** Accepted (Jim, 2026-12-11): decisions 1–8 as recommended, with the order (a): run every spike first (S1–S5, S5 deciding increment 2's surface transfer), then build increment 1 as the foundation and ship it, then increment 2. Reviewed twice. **Amendment 1 (spikes S1–S5) accepted 2026-12-12 (Jim): A1–A7 as recommended.** Asked for by Jim on 2026-12-11 (option (a): remesh the whole 3D partition, so
 that 3D moving-boundary models with species on both sides of the moving membrane, or on it, run past the point
 where the mesh degrades, on analytic and image geometries).
 
@@ -583,7 +583,7 @@ no-flux condition. Each finding was checked here before it was acted on; none is
 
 ## Amendment 1 (spikes S1–S5), proposed 2026-12-12
 
-**Status:** proposed, reviewed once (2026-12-12; its Review below). Asked for by Jim (2026-12-12): record what the spikes settled. Decisions 1–8
+**Status:** accepted (Jim, 2026-12-12): A1–A7 as recommended — A1 (a′), the prepared membrane displacement carried across a pending remesh; A2 (a), the refill as realized, capped at maxh = 2h; A3, the relative membrane limits and the fresh-dihedral stop; A4 (a), the pre-check order; A5, memory re-measured after A2, blocked assembly only past a job budget; A6 (a′), local edge operations + volume restore, the planar surface supermesh, the global 1e-2 and local max|w/m − 1| > τ stops, τ set by the convergence test; A7, the measurement order. Reviewed once (its Review below). Asked for by Jim (2026-12-12): record what the spikes settled. Decisions 1–8
 above stay as accepted; each decision below says which one it amends, and none takes effect until it is accepted.
 
 **The evidence.** Branch `spike/028-3d-partition` at `d114fc0` (not for merge), from `main` at `bb220f0`: the spike

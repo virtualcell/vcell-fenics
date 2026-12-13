@@ -433,7 +433,7 @@ subvolumes meet. Design: [ADR 012](../decisions/012-image-geometry-realization.m
 
 Newest first. One entry per landed step or notable finding.
 
-- **2026-12-12** — **ADR 028 Amendment 1 proposed: what spikes S1–S5 settled** (Jim's request; reviewed once;
+- **2026-12-12** — **ADR 028 Amendment 1 accepted: what spikes S1–S5 settled** (Jim's request; reviewed once;
   nothing changes until Jim accepts it). Evidence: branch `spike/028-3d-partition` (`d114fc0`, not for merge), its
   `spike/028/NOTE.md` and logs.
   - **Worked as accepted:** the 3D refill from the skeleton, Netgen in a spawned child, the exact transfers and the
@@ -460,6 +460,8 @@ Newest first. One entry per landed step or notable finding.
   - **Reviewed once** (3 major, 1 minor–major, 3 minor): one disputed in part (a pending move's totals are kept by the
     moment carry; the residual is local), the rest adopted.
 
+  - **Decided** (Jim, 2026-12-12): A1–A7 as recommended.
+  - **Next:** increment 1's implementation (A7's measurement order first).
 - **2026-12-11** — **The MMS order gate runs only the solver each test checks** (Jim's request).
   - **Found:** `tests/test_mms_suite.py` called `mms/runner.py::run_case`, which sweeps every applicable fenics
     solver of a case, cached per worker. Each `[<case>-fenics-be]` test also paid for the method-of-lines sweep
