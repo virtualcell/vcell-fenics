@@ -127,6 +127,19 @@ class FrontContact(MeshQualityError):
     A remesh keeps every region's topology, so it cannot carry a run past contact: the run stops."""
 
 
+def _min_dihedral(mesh: dmesh.Mesh, cells: np.ndarray | None) -> float:
+    """The smallest dihedral angle (degrees) of the owned cells of ``mesh`` selected by the mask ``cells`` (all if
+    None), over every rank: `ale._min_dihedral_degrees` on a subset (collective)."""
+
+    from vcell_fenics.backend.partition_front_3d import tetrahedra_min_dihedral
+
+    n_cells = mesh.topology.index_map(3).size_local
+    chosen = np.arange(n_cells) if cells is None else np.flatnonzero(cells[:n_cells])
+    x = np.asarray(mesh.geometry.x, dtype=np.float64)
+    local = tetrahedra_min_dihedral(x, np.asarray(mesh.geometry.dofmap, dtype=np.int64)[chosen])
+    return float(mesh.comm.allreduce(local, op=MPI.MIN))
+
+
 class PendingMoveLost(MeshQualityError):
     """A pending move's membrane nodes are not on the remeshed membrane (ADR 028 A1 (a′)): a 3D node with no twin, or
     a 2D node off the membrane where the move was prepared. The remesh would have changed a region, which its own
@@ -576,6 +589,20 @@ class MovingPartition:
         ).astype(np.int32)
         front_dofs = fem.locate_dofs_topological(V_p, tdim - 1, front_facets)
         fixed_dofs = np.setdiff1d(fem.locate_dofs_topological(V_p, tdim - 1, fixed_facets), front_dofs)
+        # 3D: the regions no moving surface bounds are static (Jim, 2026-12-13, option (b)): every node of their cells
+        # is held, so they move by exactly nothing and a remesh can keep them; the triggers read only the others
+        cell_map = parent.topology.index_map(tdim)
+        region_of_cell = np.zeros(cell_map.size_local + cell_map.num_ghosts, dtype=np.int64)
+        region_of_cell[geometry.cell_tags.indices] = geometry.cell_tags.values
+        moving_tags = [geometry.region_tags[part.inside], geometry.region_tags[part.outside]]
+        self._moving_cells: np.ndarray | None = None
+        self._held: tuple[np.ndarray, np.ndarray] | None = None
+        if gdim == 3:
+            self._moving_cells = np.isin(region_of_cell, moving_tags)
+            static_cells = np.flatnonzero(~self._moving_cells).astype(np.int32)
+            static_dofs = fem.locate_dofs_topological(V_p, tdim, static_cells)
+            fixed_dofs = np.union1d(fixed_dofs, np.setdiff1d(static_dofs, front_dofs))
+            self._held = (np.asarray(front_dofs, dtype=np.int64), np.asarray(fixed_dofs, dtype=np.int64))
         # Under MPI a front node may have no membrane twin on this rank (a ghost, or an owned node whose front facets
         # are another rank's): `_NodeCopy` fills each from whichever rank holds its twin
         self._front_value = fem.Function(V_p)
@@ -674,7 +701,6 @@ class MovingPartition:
     ) -> None:
         """The 3D front's gather, contact check and baseline (collective)."""
 
-        from vcell_fenics.backend.ale import _min_dihedral_degrees
         from vcell_fenics.backend.partition_front_3d import ContactCheck3D, FrontBaseline
 
         comm = self._comm
@@ -693,7 +719,7 @@ class MovingPartition:
         comm.Allreduce(parent_xyz.min(axis=0) if parent_xyz.size else np.full(3, np.inf), lo, op=MPI.MIN)
         comm.Allreduce(parent_xyz.max(axis=0) if parent_xyz.size else np.full(3, -np.inf), hi, op=MPI.MAX)
         x = self._surface.gather(V_m.tabulate_dof_coordinates())
-        self._fresh_dihedral = _min_dihedral_degrees(geometry.parent_mesh)
+        self._fresh_dihedral = _min_dihedral(geometry.parent_mesh, self._moving_cells)
         measures = self.membrane_measures()
         baseline = geometry.front_baseline
         if baseline is not None and baseline.membrane != membrane:
@@ -761,6 +787,8 @@ class MovingPartition:
         `last_trigger` says which fired."""
         current = np.abs(signed_cell_volumes(self._geometry.parent_mesh))
         ratio = current / np.where(self._built_volume > 0.0, self._built_volume, 1.0)
+        if self._moving_cells is not None:  # 3D: the refilled regions only (the static ones do not move)
+            ratio = ratio[self._moving_cells[: len(ratio)]]
         local = float(ratio.min()) if ratio.size else 1.0
         smallest = float(self._geometry.parent_mesh.comm.allreduce(local, op=MPI.MIN))
         if smallest < REMESH_SHRINK:
@@ -770,10 +798,9 @@ class MovingPartition:
         if self._fresh_dihedral is not None:
             # 3D (ADR 028 decision 5): the smallest dihedral angle under a quarter of this mesh's own when fresh, no
             # absolute floor (a refill keeps small skeleton triangles, whose small angles a floor would re-trigger)
-            from vcell_fenics.backend.ale import _min_dihedral_degrees
             from vcell_fenics.backend.partition_front_3d import DIHEDRAL_TRIGGER
 
-            now = _min_dihedral_degrees(self._geometry.parent_mesh)
+            now = _min_dihedral(self._geometry.parent_mesh, self._moving_cells)
             if now < DIHEDRAL_TRIGGER * self._fresh_dihedral:
                 self.last_trigger = (
                     f"the smallest dihedral angle {now:.3g} degrees, under {DIHEDRAL_TRIGGER:g} times the fresh mesh's "
@@ -844,6 +871,12 @@ class MovingPartition:
         self._front_copy.copy(self._front_value, displacement)
         solve_checked(self._extension, "the moving partition's harmonic extension")
         parent_displacement = self._displacement.x.array.reshape((-1, gdim))
+        if self._held is not None:
+            # 3D: the iterative solve meets its Dirichlet values only to its tolerance (static nodes drifted by about
+            # 6e-14 a move, measured); the held nodes take them exactly, the front its own displacement exactly
+            front, fixed = self._held
+            parent_displacement[fixed] = 0.0
+            parent_displacement[front] = self._front_value.x.array.reshape((-1, gdim))[front]
         self.parent_velocity.x.array[:] = parent_displacement.ravel() / h
         self._prepared = (t_end, parent_displacement.copy(), moved_front)
         return self._prepared[1].ravel().copy()

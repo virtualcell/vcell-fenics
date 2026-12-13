@@ -129,6 +129,7 @@ class RemeshReport:
     smallest_area: float = 0.0
     maxh: float = 0.0
     refill_tets: int = 0
+    kept_tets: int = 0  # the tetrahedra of the regions no moving surface bounds, kept exactly
     fresh_min_dihedral: float = 180.0
     fresh_min_dihedral_at: tuple[float, float, float] = (0.0, 0.0, 0.0)
     seconds: dict[str, float] = field(default_factory=dict)
@@ -138,7 +139,9 @@ class RemeshReport:
         x, y, z = self.fresh_min_dihedral_at
         timing = ", ".join(f"{name} {value:.2f} s" for name, value in self.seconds.items())
         return (
-            f"{self.gathered_tets} → {self.refill_tets} tetrahedra (maxh {self.maxh:g}); skeleton "
+            f"{self.gathered_tets} → {self.refill_tets} tetrahedra refilled (maxh {self.maxh:g})"
+            + (f", {self.kept_tets} kept" if self.kept_tets else "")
+            + "; skeleton "
             f"{self.skeleton_triangles} triangles ({self.membrane_triangles} between regions), sharpest fold cos "
             f"{self.fold_cos:.3f}; fresh smallest dihedral {self.fresh_min_dihedral:.3g}° at "
             f"({x:.3g}, {y:.3g}, {z:.3g}); {timing}"
@@ -175,6 +178,21 @@ def gather_partition(geometry: MultiCompartmentGeometry) -> tuple[Floats, Ints, 
     regions = np.concatenate([p[3] for p in pieces])
     order = np.lexsort(np.sort(all_cells, axis=1).T[::-1])
     return points, all_cells[order].astype(np.int64), regions[order].astype(np.int64)
+
+
+def refilled_regions(description: GeometryDescription, moving: Collection[str]) -> set[int]:
+    """The regions (subvolume indices) a remesh refills (Jim, 2026-12-13, option (b)): those bounded by at least one
+    moving surface, the two sides of each membrane in ``moving``; every other region is kept exactly. No moving
+    surface named: every region."""
+
+    if not moving:
+        return set(range(len(description.subvolumes)))
+    index = {sv.name: k for k, sv in enumerate(description.subvolumes)}
+    out: set[int] = set()
+    for surface in description.surfaces:
+        if surface.name in moving:
+            out |= {index[surface.inside], index[surface.outside]}
+    return out
 
 
 # -- 2. the skeleton -----------------------------------------------------------------------------------------
@@ -425,13 +443,19 @@ def remesh_partition_3d(
     compartments: Collection[str] | None = None,
     realized_min_dihedral: float | None = None,
     child_timeout: float = 3600.0,
+    moving: Collection[str] = (),
     comm: MPI.Comm = MPI.COMM_WORLD,
 ) -> tuple[MultiCompartmentGeometry, RemeshReport]:
     """A fresh mesh of the moved 3D partition from its own skeleton (the module docstring, items 1–5): every region
     and membrane kept exactly, the tetrahedra renewed. ``realized_min_dihedral`` is the realized mesh's smallest
     dihedral angle (A3 (b)'s baseline; no check without it). ``child_timeout`` bounds Netgen's child (seconds), for
     which the other ranks wait (`refill_in_child`). Compartments as for `realize_multi_compartment` (default: those
-    ``geometry`` has). Collective; a failure raises the same named error on every rank."""
+    ``geometry`` has). Collective; a failure raises the same named error on every rank.
+
+    ``moving`` names the moving membranes: only the regions they bound are refilled (`refilled_regions`); every other
+    region keeps its tetrahedra and coordinates exactly, its surfaces fixed walls for Netgen, and the two are stitched
+    on their shared nodes, which are bit for bit the same (Jim, 2026-12-13, option (b)). The whole stitched
+    skeleton, region pairs included, is then checked against the old one."""
 
     report = RemeshReport()
     start = time.perf_counter()
@@ -448,18 +472,27 @@ def remesh_partition_3d(
                 "may remesh (vcell-fenics ADR 028 decision 6): use a coarser h"
             )
         clock = time.perf_counter()
-        boundary = skeleton(x, cells, region)
+        refill = np.isin(region, sorted(refilled))
+        report.kept_tets = int(np.count_nonzero(~refill))
+        whole = skeleton(x, cells, region)
+        # the refilled regions' own skeleton: a face against a kept region is a wall, its far side "outside" (−1)
+        boundary = skeleton(x, cells[refill], region[refill])
         report.skeleton_triangles = len(boundary.elements)
         report.membrane_triangles = int(np.count_nonzero((boundary.pairs >= 0).all(axis=1)))
         report.seconds["skeleton"] = time.perf_counter() - clock
         clock = time.perf_counter()
-        report.smallest_area, report.fold_cos = precheck(boundary, region, tetrahedron_volumes(x, cells), h)
+        report.smallest_area, report.fold_cos = precheck(
+            boundary, region[refill], tetrahedron_volumes(x, cells[refill]), h
+        )
         report.seconds["pre-checks"] = time.perf_counter() - clock
         points, new_cells, material = refill_in_child(boundary, maxh, timeout=child_timeout, seconds=report.seconds)
         clock = time.perf_counter()
         check_skeleton_kept(boundary, points, new_cells, material)
         report.refill_tets = len(new_cells)
-        dihedral, at = _smallest_dihedral(points, new_cells)
+        dihedral, at = _smallest_dihedral(points, new_cells)  # the refilled tetrahedra only
+        if report.kept_tets:
+            points, new_cells, material = _stitch(x, cells[~refill], region[~refill], points, new_cells, material)
+            check_skeleton_kept(whole, points, new_cells, material)
         report.fresh_min_dihedral, report.fresh_min_dihedral_at = dihedral, at
         report.seconds["fill checks"] = time.perf_counter() - clock
         if realized_min_dihedral is not None and dihedral < FRESH_DIHEDRAL_FRACTION * realized_min_dihedral:
@@ -471,6 +504,7 @@ def remesh_partition_3d(
             )
         return points, new_cells, material
 
+    refilled = refilled_regions(description, moving)
     clock = time.perf_counter()
     parent, material_tags = _mesh_on_rank0(comm, build, cell="tetrahedron", gdim=3)
     report.seconds["refill and distribute"] = time.perf_counter() - clock
@@ -488,6 +522,24 @@ def remesh_partition_3d(
     shared: RemeshReport = comm.bcast(report if comm.rank == 0 else None, root=0)
     shared.seconds["tags and submeshes"] = tags_seconds
     return new, shared
+
+
+def _stitch(
+    x: Floats, kept_cells: Ints, kept_region: Ints, points: Floats, cells: Ints, material: NDArray[np.int32]
+) -> tuple[Floats, Ints, NDArray[np.int32]]:
+    """The kept tetrahedra (on the old points ``x``) and the refill ``(points, cells, material)`` as one mesh, their
+    shared nodes merged by coordinate. The refill's skeleton points were given back the old coordinates bit for bit
+    (`check_skeleton_kept`), so shared nodes coincide exactly."""
+
+    used = np.unique(kept_cells)
+    combined = np.vstack([x[used], points])
+    unique, inverse = np.unique(combined, axis=0, return_inverse=True)
+    inverse = np.asarray(inverse).ravel()
+    position = -np.ones(len(x), dtype=np.int64)
+    position[used] = np.arange(len(used))
+    all_cells = np.vstack([inverse[position[kept_cells]], inverse[len(used) + cells]]).astype(np.int64)
+    all_material = np.concatenate([(kept_region + 1).astype(np.int32), material]).astype(np.int32)
+    return np.ascontiguousarray(unique), all_cells, all_material
 
 
 def _smallest_dihedral(x: Floats, cells: Ints) -> tuple[float, tuple[float, float, float]]:
@@ -580,7 +632,9 @@ def _gather_p1(V: fem.FunctionSpace, values: list[Floats]) -> tuple[Floats, Ints
 
 def transfer_membrane_3d(fields: Mapping[str, fem.Function], V_new: fem.FunctionSpace) -> dict[str, fem.Function]:
     """Every species of one membrane onto ``V_new`` by identity (the module docstring, item 6): each new node takes
-    its coincident old node's value; a new node with none is `SkeletonChanged`; each total is checked. Collective."""
+    its coincident old node's value; a new node with none is `SkeletonChanged`; each total is checked. Collective.
+    Also a kept compartment's species (Jim, 2026-12-13, option (b)): its tetrahedra are the old ones, so its values
+    are copied bit for bit."""
 
     if not fields:
         return {}
@@ -629,7 +683,12 @@ def _identity(
             f"a remeshed membrane node lies {float(distance.max()):.3g} from every old node: the refill added a "
             "surface point (vcell-fenics ADR 028 decision 3 (a))"
         )
-    old_mass, new_mass = _triangle_mass(old_x, old_tris), _triangle_mass(new_x, new_tris)
+    if old_tris.shape[1] == 4:  # a kept compartment's tetrahedra
+        from vcell_fenics.core.supermesh import mass_matrix
+
+        old_mass, new_mass = mass_matrix(old_x, old_tris), mass_matrix(new_x, new_tris)
+    else:
+        old_mass, new_mass = _triangle_mass(old_x, old_tris), _triangle_mass(new_x, new_tris)
     out = []
     for name, c_old in zip(names, old_values, strict=True):
         c_new = c_old[np.asarray(twin)]
@@ -673,10 +732,12 @@ def remesh_moving_partition(
     *,
     h: float,
     compartments: Collection[str] | None = None,
+    moving: Collection[str] = (),
     comm: MPI.Comm = MPI.COMM_WORLD,
 ) -> PartitionRemesh:
     """Remesh the moved partition and transfer every species (``fields``: per subdomain, its species by name): ADR
-    016's 2D remesh (serial) or this module's 3D one. Collective."""
+    016's 2D remesh (serial) or this module's 3D one. In 3D ``moving`` names the moving membranes: a compartment no
+    moving surface bounds is kept exactly and its species copied (`refilled_regions`). Collective."""
 
     from vcell_fenics.backend.partition_remesh import remesh_partition, transfer_compartment, transfer_membrane
 
@@ -689,19 +750,28 @@ def remesh_moving_partition(
             h=h,
             compartments=compartments,
             realized_min_dihedral=baseline.realized_min_dihedral if baseline is not None else None,
+            moving=moving,
             comm=comm,
         )
     else:
         new = remesh_partition(geometry, description, h=h, compartments=compartments, comm=comm)
         new.route = geometry.route
     peak_after_refill = peak_memory_gb()
+    kept_compartments: set[str] = set()
+    if description.dim == 3:
+        refilled = refilled_regions(description, moving)
+        kept_compartments = {sv.name for k, sv in enumerate(description.subvolumes) if k not in refilled}
     start = time.perf_counter()
     moved: dict[str, fem.Function] = {}
     kinds: dict[str, str] = {}
     for subdomain, species in fields.items():
         if not species:
             continue
-        if subdomain in new.compartments:
+        if subdomain in new.compartments and subdomain in kept_compartments:  # kept exactly: copied
+            V = fem.functionspace(new.compartments[subdomain].mesh, ("Lagrange", 1))
+            moved |= transfer_membrane_3d(species, V)
+            kinds |= dict.fromkeys(species, "kept")
+        elif subdomain in new.compartments:
             V = fem.functionspace(new.compartments[subdomain].mesh, ("Lagrange", 1))
             out, kind = (
                 transfer_compartment_3d(species, V) if description.dim == 3 else transfer_compartment(species, V)
@@ -742,6 +812,7 @@ __all__ = [
     "peak_memory_gb",
     "precheck",
     "refill_in_child",
+    "refilled_regions",
     "remesh_moving_partition",
     "remesh_partition_3d",
     "skeleton",

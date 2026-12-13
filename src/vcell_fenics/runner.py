@@ -178,6 +178,7 @@ def run_model(
             "mesh move remaps the species, so every stride restarts its integrator (ADR 024 decision 5); it is ignored"
         )
     moving = [] if force_balance is not None else _moving_subdomains(model)
+    _refuse_a_3d_normal_law_with_membrane_species(model, moving)
     # a moving membrane with equations on more than one subdomain (its species, both sides' species): the
     # multi-compartment solver moves the whole partition (ADR 014); one subdomain is the moving path's (ADR 013)
     moving_partition = _moving_partition_membrane(model, moving)
@@ -834,6 +835,35 @@ def _run_moving(
     return cells, state.steps if mol else steps, dt_max, state.remesh_count, steps
 
 
+def _refuse_a_3d_normal_law_with_membrane_species(model: ModelInput, moving: list[str]) -> None:
+    """A 3D moving membrane whose prescribed velocity reads `geom.normal` while species live on it is refused
+    (Jim, 2026-12-13, E (b)), on every path (the partition and the single-domain one). Moving the nodes by the discrete
+    vertex normal (`BoundaryNormal`, area-weighted, normalized) makes each node's dilution rate wrong by O(1): on a
+    sphere's realized meshes its largest error was 0.44, 0.09 and 0.34 of 2a/R at h = 0.2, 0.1 and 0.05, not falling
+    with h, and a manufactured membrane species' max error stalled near 5e-3; with the exact smooth velocity evaluated
+    at the nodes both converge at second order (2026-12-13 study). Native models only, as decided: a VCell front is
+    left to run, although one that calls `normalX()`/`normalY()`/`normalZ()` is imported as `geom.normal[i]`
+    (`pyvcell_bridge`, `tests/test_simtask.py`) and has the same limitation in 3D (a question for Jim). 2D fronts are
+    not affected (ADR 026)."""
+
+    if model.geometry.dim != 3 or model.source != "native":
+        return
+    from vcell_fenics.backend.front_update import mentions_normal
+    from vcell_fenics.backend.geometry import prescribed_velocity
+
+    carried = {v.subdomain for v in model.math.variables}
+    for sub in model.math.subdomains:
+        velocity = prescribed_velocity(sub) if sub.name in moving else None
+        if sub.kind == "surface" and velocity is not None and mentions_normal(velocity) and sub.name in carried:
+            raise RunError(
+                f"the moving membrane {sub.name!r} carries species and its velocity reads geom.normal in 3D, which is "
+                "not run: the 3D discrete normal is accurate only to first order, so the species' dilution "
+                "(ρ ∇_Γ·v) would be wrong by O(1) at some nodes, whatever the mesh size (vcell-fenics issue to come, "
+                "Jim 2026-12-13). Write the velocity as an expression of position instead (e.g. a radial field "
+                "s * [geom.x[0], geom.x[1], geom.x[2]] / r), as VCell's moving boundaries do"
+            )
+
+
 def _refuse_a_3d_image_partition(model: ModelInput) -> None:
     """A moving partition on a 3D image geometry (species outside the cell or on its membrane) is refused here,
     before anything is realized or written, whichever loader the model came through. The 3D partition remeshes its
@@ -1223,6 +1253,7 @@ def _run_moving_partition(
                 {subdomain: {name: result.fields[name] for name in names} for subdomain, names in variables.items()},
                 h=options.h,
                 compartments=compartments,
+                moving=[motion_membrane],  # a compartment no moving surface bounds is kept exactly (3D)
                 comm=comm,
             )
         except (PartitionRemeshError, TransferError) as error:

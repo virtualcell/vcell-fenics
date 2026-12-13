@@ -291,62 +291,89 @@ def _sorted(points: np.ndarray, *values: np.ndarray) -> tuple[np.ndarray, ...]:
     return (points[order], *(v[order] for v in values))
 
 
+def _tets(mesh: Any) -> np.ndarray:
+    """A tetrahedral mesh's cells as their corner coordinates, each cell's corners sorted and the cells sorted: equal
+    arrays are the same tetrahedra at the same coordinates, bit for bit, whatever the numbering."""
+    n = mesh.topology.index_map(3).size_local
+    corners = np.asarray(mesh.geometry.x)[np.asarray(mesh.geometry.dofmap)[:n]]
+    keyed = np.array([c[np.lexsort(c.T[::-1])].ravel() for c in corners])
+    return keyed[np.lexsort(keyed.T[::-1])]
+
+
 @pytest.mark.integration
 def test_a_nested_static_compartment_is_kept_bit_for_bit_until_the_cell_reaches_it() -> None:
+    # Jim, 2026-12-13, option (b): a compartment no moving surface bounds (the nucleus) is held by the mesh motion and
+    # kept by every remesh: its tetrahedra and coordinates bit for bit across moves and remeshes, its species and its
+    # membrane's copied bit for bit at each remesh. The run stops by name on contact with it (decision 4).
     md, h = _nested_math(0.5), 0.15
     geometry = realize_multi_compartment(_NESTED_GEOMETRY, h=h)
     variables = {"nuc": ["n"], "cyto": ["u"], "ext": ["w"], "nm": ["m"], "pm": ["rho"]}
     t, initial, pending, remeshes = 0.0, None, None, 0
     ends = [_DT * k for k in range(1, 41)]
+    nucleus = _tets(geometry.mesh_of("nuc"))
     with pytest.raises(FrontContact, match="membrane 'nm'"):
         while True:
-            result = integrate_multi_compartment(
-                md,
-                geometry,
-                t_final=ends[-1],
-                motion_membrane="pm",
-                stride_ends=[e for e in ends if e > t + 1e-12] or [ends[-1]],
-                t_start=t,
-                initial=initial,
-                pending_move=pending,
-                stop_for_remesh=True,
-            )
+            try:
+                result = integrate_multi_compartment(
+                    md,
+                    geometry,
+                    t_final=ends[-1],
+                    motion_membrane="pm",
+                    stride_ends=[e for e in ends if e > t + 1e-12] or [ends[-1]],
+                    t_start=t,
+                    initial=initial,
+                    pending_move=pending,
+                    stop_for_remesh=True,
+                )
+            finally:  # across the moves, the stopping one included
+                assert np.array_equal(_tets(geometry.mesh_of("nuc")), nucleus)
             assert result.needs_remesh, "the cell never reached the nucleus"
             t, pending = result.final_time, result.pending_move
             fields = {sub: {name: result.fields[name] for name in names} for sub, names in variables.items()}
-            remeshed = remesh_moving_partition(geometry, _NESTED_GEOMETRY, fields, h=h)
+            remeshed = remesh_moving_partition(geometry, _NESTED_GEOMETRY, fields, h=h, moving=["pm"])
             remeshes += 1
-            # the static membrane and its species, bit for bit
+            report = remeshed.report
+            assert report is not None and report.kept_tets == len(nucleus)
+            # the nucleus: its tetrahedra, its membrane, and both species, bit for bit
+            assert np.array_equal(_tets(remeshed.geometry.mesh_of("nuc")), nucleus)
             old_x, new_x = geometry.mesh_of("nm").geometry.x, remeshed.geometry.mesh_of("nm").geometry.x
             assert np.array_equal(_sorted(old_x)[0], _sorted(new_x)[0])
-            old_m, new_m = result.fields["m"], remeshed.fields["m"]
-            _, twin = cKDTree(old_m.function_space.tabulate_dof_coordinates()).query(
-                new_m.function_space.tabulate_dof_coordinates()
-            )
-            assert np.array_equal(new_m.x.array, old_m.x.array[twin])
-            # the nucleus's species: its compartment is refilled too, so kept to round-off (bit for bit only if Netgen
-            # filled it alike, reported)
-            old_n, new_n = result.fields["n"], remeshed.fields["n"]
-            distance, twin = cKDTree(old_n.function_space.tabulate_dof_coordinates()).query(
-                new_n.function_space.tabulate_dof_coordinates()
-            )
-            same_nodes = len(new_n.x.array) == len(old_n.x.array) and float(distance.max()) < 1e-12
-            change = float(np.abs(new_n.x.array - old_n.x.array[twin]).max()) if same_nodes else float("nan")
-            print(
-                f"remesh {remeshes} at t = {t:g}: nucleus nodes {'kept' if same_nodes else 'renewed'}, largest "
-                f"change of its species {change:.2e}; total {_total(old_n):.15g} → {_total(new_n):.15g}"
-            )
-            assert _total(new_n) == pytest.approx(_total(old_n), rel=1e-12)
+            for name in ("m", "n"):
+                old, new = result.fields[name], remeshed.fields[name]
+                _, twin = cKDTree(old.function_space.tabulate_dof_coordinates()).query(
+                    new.function_space.tabulate_dof_coordinates()
+                )
+                assert np.array_equal(new.x.array, old.x.array[twin]), name
+            assert remeshed.kinds["n"] == "kept"
+            print(f"remesh {remeshes} at t = {t:g}: {report.refill_tets} tetrahedra refilled, {report.kept_tets} kept")
             geometry, initial = remeshed.geometry, remeshed.fields
     assert remeshes >= 1
     print(f"stopped by contact with the nucleus at t ≈ {t:g} after {remeshes} remesh(es)")
 
 
-# --- the manufactured solution on both sides (decision 8, second review) ----------------------------------------
+# --- the manufactured solution on both sides (decision 8, second review; Jim, 2026-12-13, D (a)) ---------------
+#
+# The membrane moves by a smooth, non-uniform radial field given as an expression of x, v = s(θ) x/|x| with
+# s = a (1 + ε cos θ), cos θ = z/|x|: each point keeps its ray, r(θ, t) = R₀ + s(θ) t, so the nodes stay on the exact
+# surface. (Not `a * geom.normal`: the discrete vertex normal's O(h) error makes each node's dilution rate O(1) wrong,
+# so ρ's max error stalled near 5e-3 at h = 0.1 and 0.05; recorded by `test_partition_remesh_3d`'s limitation test.)
+# On that surface, with N = √(r² + (aεt)² sin²θ), the outward normal is n = α e_r + β e_θ, α = r/N, β = aεt sinθ/N, and
+# the surface divergence of v (any extension: ∇·v − n·(∇v)n, ∇·v = 2s/r) is
+#   ∇_Γ·v = [2s + (aε)² t r sin²θ/N² − (aεt)² s sin²θ/N²] / r,
+# which the membrane's source carries, ρ = 1 + t² being uniform.
 
-_A, _D, _D_OUT, _DG, _PI = 0.2, 0.5, 0.3, 0.1, math.pi
-_R = f"(0.5 + {_A} * sim.t)"
+_A, _EPS, _D, _D_OUT, _DG, _PI = 0.2, 0.5, 0.5, 0.3, 0.1, math.pi
 _S = "(geom.x[0]**2 + geom.x[1]**2 + geom.x[2]**2)"
+_RR = f"sqrt({_S})"  # r = |x|
+_SIN2 = f"((geom.x[0]**2 + geom.x[1]**2) / {_S})"  # sin²θ
+_SPEED = f"({_A} * (1 + {_EPS} * geom.x[2] / {_RR}))"  # s(θ)
+_VELOCITY = f"[{_SPEED} * geom.x[0] / {_RR}, {_SPEED} * geom.x[1] / {_RR}, {_SPEED} * geom.x[2] / {_RR}]"
+_N2 = f"({_S} + ({_A} * {_EPS} * sim.t)**2 * {_SIN2})"  # N²
+_ALPHA = f"({_RR} / sqrt({_N2}))"
+_DIV_GAMMA = (
+    f"((2 * {_SPEED} + ({_A} * {_EPS})**2 * sim.t * {_RR} * {_SIN2} / {_N2}"
+    f" - ({_A} * {_EPS} * sim.t)**2 * {_SPEED} * {_SIN2} / {_N2}) / {_RR})"
+)
 _CCC = "(cos(3.141592653589793 * geom.x[0]) * cos(3.141592653589793 * geom.x[1]) * cos(3.141592653589793 * geom.x[2]))"
 _PIS = "3.141592653589793"
 # u = e^{-t} (2 + cos(π r²)) inside: F = ∂_t u − D Δu, Δ cos(π s) = −4π² s cos(π s) − 6π sin(π s) in 3D
@@ -356,18 +383,27 @@ _SOURCE_IN = (
 )
 # w = e^{-t} (2 + cos πx cos πy cos πz) outside: Δ(ccc) = −3π² ccc; ∂ₙw = 0 on every box face
 _SOURCE_OUT = f"exp(-sim.t) * (-(2 + {_CCC}) + 3 * {_D_OUT} * {_PIS}**2 * {_CCC})"
-# the inside's Robin coefficient, D u_r / u + a at r = R(t) (as in 2D)
-_C_IN = f"({_D} * (-2 * {_PIS} * {_R} * sin({_PIS} * {_R}**2)) / (2 + cos({_PIS} * {_R}**2)) + {_A})"
-# the outside's, space-varying: (D ∂ₙw + (v·n) w) / w with n into the cell (−x/R), v·n = −a
-_GRAD_DOT_X = (
-    f"({_PIS} * (geom.x[0] * sin({_PIS} * geom.x[0]) * cos({_PIS} * geom.x[1]) * cos({_PIS} * geom.x[2])"
-    f" + geom.x[1] * cos({_PIS} * geom.x[0]) * sin({_PIS} * geom.x[1]) * cos({_PIS} * geom.x[2])"
-    f" + geom.x[2] * cos({_PIS} * geom.x[0]) * cos({_PIS} * geom.x[1]) * sin({_PIS} * geom.x[2])))"
+# the inside's Robin coefficient (D ∂ₙu + (v·n) u)/u, u radial: ∂ₙu = α u_r, v·n = α s
+_C_IN = (
+    f"({_ALPHA} * ({_D} * (-2 * {_PIS} * {_RR} * sin({_PIS} * {_S})) + {_SPEED} * (2 + cos({_PIS} * {_S})))"
+    f" / (2 + cos({_PIS} * {_S})))"
 )
-_C_OUT = f"(({_D_OUT} * {_GRAD_DOT_X} / sqrt({_S}) - {_A} * (2 + {_CCC})) / (2 + {_CCC}))"
+# the outside's, n_out = −n: (−D ∇w·n − α s w)/w with ∇w·n = α ∇w·e_r + β ∇w·e_θ and
+# β e_θ = (aεt/N)(z x/r², z y/r², −(x² + y²)/r²); ∇w = −π e^{-t}(sin πx cos πy cos πz, …)
+_GRAD = [
+    f"(-{_PIS} * sin({_PIS} * geom.x[0]) * cos({_PIS} * geom.x[1]) * cos({_PIS} * geom.x[2]))",
+    f"(-{_PIS} * cos({_PIS} * geom.x[0]) * sin({_PIS} * geom.x[1]) * cos({_PIS} * geom.x[2]))",
+    f"(-{_PIS} * cos({_PIS} * geom.x[0]) * cos({_PIS} * geom.x[1]) * sin({_PIS} * geom.x[2]))",
+]
+_GRAD_N = (
+    f"({_ALPHA} * (geom.x[0] * {_GRAD[0]} + geom.x[1] * {_GRAD[1]} + geom.x[2] * {_GRAD[2]}) / {_RR}"
+    f" + {_A} * {_EPS} * sim.t / sqrt({_N2}) * (geom.x[2] * geom.x[0] * {_GRAD[0]} + geom.x[2] * geom.x[1] * {_GRAD[1]}"
+    f" - (geom.x[0]**2 + geom.x[1]**2) * {_GRAD[2]}) / {_S})"
+)  # ∇w·n / e^{-t}
+_C_OUT = f"((-{_D_OUT} * {_GRAD_N} - {_ALPHA} * {_SPEED} * (2 + {_CCC})) / (2 + {_CCC}))"
 _RHO_SOURCE = (
-    f"2 * sim.t + (1 + sim.t**2) * 2 * {_A} / {_R}"
-    f" - {_C_IN} * trace(u) + {_C_IN} * exp(-sim.t) * (2 + cos({_PIS} * {_R}**2))"
+    f"2 * sim.t + (1 + sim.t**2) * {_DIV_GAMMA}"
+    f" - {_C_IN} * trace(u) + {_C_IN} * exp(-sim.t) * (2 + cos({_PIS} * {_S}))"
     f" - {_C_OUT} * trace(w) + {_C_OUT} * exp(-sim.t) * (2 + {_CCC})"
 )
 
@@ -378,7 +414,7 @@ def _manufactured() -> MathDescription:
         subdomains=[
             Subdomain(name="cyto", kind="volume"),
             Subdomain(name="ext", kind="volume"),
-            Subdomain(name="pm", kind="surface", motion=MotionPrescribedVelocity(velocity=f"{_A} * geom.normal")),
+            Subdomain(name="pm", kind="surface", motion=MotionPrescribedVelocity(velocity=_VELOCITY)),
         ],
         variables=[
             Variable(name="u", subdomain="cyto"),
@@ -454,25 +490,34 @@ def _manufactured_run(
         t = stop
         if stop < t_final:
             fields = {sub: {name: result.fields[name]} for name, sub in (("u", "cyto"), ("w", "ext"), ("rho", "pm"))}
-            remeshed = remesh_moving_partition(geometry, _cell(), fields, h=h)
+            remeshed = remesh_moving_partition(geometry, _cell(), fields, h=h, moving=["pm"])
             geometry, initial = remeshed.geometry, remeshed.fields
+    rho = result.fields["rho"]
+    exact_rho = 1.0 + t_final**2
+    rho_l2 = math.sqrt(float(np.real(fem.assemble_scalar(fem.form((rho - exact_rho) ** 2 * ufl.dx))))) / (
+        exact_rho
+        * math.sqrt(float(np.real(fem.assemble_scalar(fem.form(fem.Constant(rho.function_space.mesh, 1.0) * ufl.dx)))))
+    )
     return {
         "u": _relative_l2(result.fields["u"], _exact("u", t_final)),
         "w": _relative_l2(result.fields["w"], _exact("w", t_final)),
-        "rho": float(np.abs(result.fields["rho"].x.array - (1.0 + t_final**2)).max()),
+        "rho max": float(np.abs(rho.x.array - exact_rho).max()),
+        "rho L2": rho_l2,
     }
 
 
 @pytest.mark.integration
 def test_a_manufactured_solution_on_both_sides_converges_through_remeshes() -> None:
     # h halved with the strides quadrupled (the 2D twin's study), one forced remesh at t = 0.25 at each h; t ≤ 0.5
-    # keeps the expanding sphere inside increment 1's size limit (R/R₀ = 1.2)
+    # keeps the membrane inside increment 1's size limit (r/R₀ ≤ 1.3 at the pole)
     coarse, fine = _manufactured_run(0.2, 4), _manufactured_run(0.1, 16)
     rates = {name: math.log2(coarse[name] / fine[name]) for name in coarse}
     print("manufactured, h = 0.2 / 0.1:", {k: f"{coarse[k]:.2e} → {fine[k]:.2e} (rate {rates[k]:.2f})" for k in coarse})
-    assert rates["u"] > 1.8 and rates["rho"] > 1.8, rates
-    # the outside's rate is an open question (measured 1.27; the 2D twin's inside u ~1.25 at the same pair of h;
-    # under investigation, a third level not yet run): only bounded away from first order's floor here
+    assert rates["u"] > 1.8 and rates["rho max"] > 1.8 and rates["rho L2"] > 1.8, rates
+    # The outside's rate is the meshes', not the solver's: the realized CSG meshes are graded with no maxh (the
+    # outside's longest edge 0.54 → 0.41 → 0.21 at h = 0.2, 0.1, 0.05), so w's P1 interpolant itself converges at only
+    # 1.39 then 1.56 on them (1.64 then 1.93 on uniformly refined meshes), and the solver tracks it at a steady 1.3–1.45
+    # times (2026-12-13 study; the remesh adds 2–5 %). Bounded away from first order here.
     assert rates["w"] > 1.0, rates
 
 
@@ -540,7 +585,7 @@ math_description:
   subdomains:
     - { name: cyto, kind: volume }
     - { name: ext, kind: volume }
-    - { name: pm, kind: surface, motion: { kind: prescribed, velocity: "0.5 * geom.normal" } }
+    - { name: pm, kind: surface, motion: { kind: prescribed, velocity: "RADIAL" } }
   variables:
     - { name: w, subdomain: ext }
     - { name: rho, subdomain: pm }
@@ -557,7 +602,10 @@ def test_an_expanding_sphere_stops_by_the_size_criterion(tmp_path: Path, capsys:
     # its triangles keep their shape while its edges grow as R/R₀: the longest edge passes twice its as built near
     # R = 2 R₀ (A3), before the sphere reaches the box
     geometry = _GEOMETRY.replace("< 0.25", "< 0.09")  # R₀ = 0.3
-    argv = _argv(tmp_path, _EXPANDING, geometry, "--h", "0.2", "--dt", "0.05", "--t-final", "1.2", "--output-dt", "0.1")
+    r = "sqrt(geom.x[0]**2 + geom.x[1]**2 + geom.x[2]**2)"
+    # radially at 0.5, as an expression of position (a 3D `0.5 * geom.normal` with a membrane species is refused)
+    expanding = _EXPANDING.replace("RADIAL", f"[0.5 * geom.x[0] / {r}, 0.5 * geom.x[1] / {r}, 0.5 * geom.x[2] / {r}]")
+    argv = _argv(tmp_path, expanding, geometry, "--h", "0.2", "--dt", "0.05", "--t-final", "1.2", "--output-dt", "0.1")
     assert main([*argv, "--out", str(tmp_path / "out")]) != 0
     log = capsys.readouterr().err
     stop = re.search(r"at t = ([0-9.]+): the moving membrane 'pm''s surface mesh has degraded \(([^)]*)", log)
@@ -656,3 +704,20 @@ def test_the_netgen_child_aborting_under_mpi_stops_both_ranks_by_name(tmp_path: 
     assert result.returncode == 0, (result.stdout + result.stderr)[-3000:]
     for rank in (0, 1):
         assert f"rank {rank}: NetgenChildFailed: Netgen's refill of the moved partition ended with" in result.stdout
+
+
+def test_a_native_3d_front_reading_the_normal_with_membrane_species_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Jim, 2026-12-13, E (b): the discrete normal's dilution is wrong by O(1) at some nodes in 3D (see
+    # test_partition_remesh_3d's known-limitation test); refused by name before anything is realized
+    math_text = _ROTATING.replace('"3.0 * [-geom.x[1], geom.x[0], 0.0]"', '"0.2 * geom.normal"')
+    argv = _argv(tmp_path, math_text, _GEOMETRY, "--h", "0.3", "--dt", "0.05", "--t-final", "0.1")
+    assert main([*argv, "--out", str(tmp_path / "out")]) != 0
+    assert "carries species and its velocity reads geom.normal in 3D" in capsys.readouterr().err
+
+
+def test_a_3d_front_given_as_an_expression_of_position_still_runs(tmp_path: Path) -> None:
+    # the same membrane species on a front that does not read geom.normal (as VCell's are written) runs
+    argv = _argv(tmp_path, _ROTATING, _GEOMETRY, "--h", "0.3", "--dt", "0.05", "--t-final", "0.1")
+    assert main([*argv, "--out", str(tmp_path / "out")]) == 0

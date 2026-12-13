@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import math
 import os
+from typing import Any
 
 import numpy as np
 import pytest
@@ -309,3 +310,118 @@ def test_the_orientation_check_holds_far_from_the_origin() -> None:
     x, cells, region = _kinked(0.3, kink=1.0)
     x = x + 1.0e6
     p3.check_orientation(p3.skeleton(x, cells, region), region, p3.tetrahedron_volumes(x, cells))
+
+
+def _two_nuclei() -> GeometryDescription:
+    ball = "(geom.x[0] {} 0.25)**2 + geom.x[1]**2 + geom.x[2]**2 < 0.0225"
+    return GeometryDescription(
+        name="cell",
+        dim=3,
+        extent=(2.0, 2.0, 2.0),
+        origin=(-1.0, -1.0, -1.0),
+        subvolumes=(
+            SubVolume(name="n1", type="analytic", expression=ball.format("-")),
+            SubVolume(name="n2", type="analytic", expression=ball.format("+")),
+            SubVolume(name="cyto", type="analytic", expression="geom.x[0]**2 + geom.x[1]**2 + geom.x[2]**2 < 0.36"),
+            SubVolume(name="ext", type="analytic", expression="1.0"),
+        ),
+        surfaces=(
+            SurfaceClass(name="m1", inside="n1", outside="cyto"),
+            SurfaceClass(name="m2", inside="n2", outside="cyto"),
+            SurfaceClass(name="pm", inside="cyto", outside="ext"),
+        ),
+    )
+
+
+def _cells_by_coordinates(mesh: Any) -> np.ndarray:
+    """A tetrahedral mesh's cells as sorted corner coordinates, sorted: equal arrays are the same tetrahedra."""
+    n = mesh.topology.index_map(3).size_local
+    corners = np.asarray(mesh.geometry.x)[np.asarray(mesh.geometry.dofmap)[:n]]
+    keyed = np.array([c[np.lexsort(c.T[::-1])].ravel() for c in corners])
+    return keyed[np.lexsort(keyed.T[::-1])]
+
+
+def test_compartments_no_moving_surface_bounds_are_kept_exactly() -> None:
+    # Jim, 2026-12-13, option (b): with pm moving, cyto and ext are refilled; the two nuclei keep their tetrahedra,
+    # coordinates and species values bit for bit; the stitched skeleton is the old one, region pairs included
+    description = _two_nuclei()
+    geometry = realize_multi_compartment(description, h=0.15)
+    fields: dict[str, dict[str, fem.Function]] = {}
+    for name in ("n1", "n2", "cyto"):
+        f = fem.Function(fem.functionspace(geometry.mesh_of(name), ("Lagrange", 1)), name=f"c_{name}")
+        f.interpolate(_linear)
+        fields[name] = {f"c_{name}": f}
+    assert p3.refilled_regions(description, ["pm"]) == {2, 3}
+    remeshed = p3.remesh_moving_partition(geometry, description, fields, h=0.15, moving=["pm"])
+    report = remeshed.report
+    assert report is not None
+    kept = sum(int(geometry.mesh_of(n).topology.index_map(3).size_global) for n in ("n1", "n2"))
+    assert report.kept_tets == kept
+    print(f"two nuclei: {report.kept_tets} tetrahedra kept, {report.refill_tets} refilled")
+    for name in ("n1", "n2"):
+        assert np.array_equal(
+            _cells_by_coordinates(remeshed.geometry.mesh_of(name)), _cells_by_coordinates(geometry.mesh_of(name))
+        )
+        old, new = fields[name][f"c_{name}"], remeshed.fields[f"c_{name}"]
+        _, twin = cKDTree(old.function_space.tabulate_dof_coordinates()).query(
+            new.function_space.tabulate_dof_coordinates()
+        )
+        assert np.array_equal(new.x.array, old.x.array[twin])
+        assert remeshed.kinds[f"c_{name}"] == "kept"
+    assert remeshed.kinds["c_cyto"] in ("projection", "lumped")
+
+
+def _dilution_rate_errors(h: float, velocity: str) -> tuple[float, float]:
+    """Each membrane node's dilution rate under one tiny move by ``velocity`` (as `MovingPartition` prepares it) and
+    the moment carry (ρ = 1 before, M_new ρ_new = M_old 1 after), against the exact 2a/R on the realized ball: the
+    largest and the L2 (by node mass) relative error. No time-stepping."""
+
+    from dataclasses import replace
+
+    from scipy.sparse.linalg import spsolve
+
+    from vcell_fenics.formalism.schema import MotionPrescribedVelocity
+
+    a, dt = 0.2, 1.0e-6
+    geometry = realize_multi_compartment(_ball_in_box(), h=h)
+    md = _rotating()
+    md = replace(
+        md,
+        subdomains=[
+            replace(s, motion=MotionPrescribedVelocity(velocity=velocity)) if s.name == "pm" else s
+            for s in md.subdomains
+        ],
+    )
+    motion = MovingPartition(md, geometry, "pm", traces={})
+    motion.prepare(dt, dt)
+    space = motion.membrane_mesh_velocity.function_space
+    shift = dt * motion.membrane_mesh_velocity.x.array.reshape((-1, 3))
+    mesh = geometry.mesh_of("pm")
+    n = mesh.topology.index_map(2).size_local
+    x = np.asarray(mesh.geometry.x, dtype=np.float64)
+    triangles = np.asarray(mesh.geometry.dofmap, dtype=np.int64)[:n]
+    _, dof_of_node = cKDTree(space.tabulate_dof_coordinates()).query(x)
+    moved = x + shift[dof_of_node]
+    m_old, m_new = p3._triangle_mass(x, triangles), p3._triangle_mass(moved, triangles)
+    rho = spsolve(m_new.tocsc(), m_old @ np.ones(len(x)))
+    exact = 2.0 * a / 0.5
+    error = ((1.0 - rho) / dt - exact) / exact
+    weights = np.asarray(m_old.sum(axis=1)).ravel()
+    return float(np.abs(error).max()), float(np.sqrt(np.sum(weights * error**2) / weights.sum()))
+
+
+def test_a_known_limitation_the_discrete_normal_makes_the_3d_dilution_locally_inconsistent() -> None:
+    # Recorded, not a fix (Jim, 2026-12-13, E (b)): moving the membrane's nodes by a·(discrete vertex normal) gives
+    # each node a dilution rate wrong by O(1) relative, its largest error not falling with h (measured 0.44, 0.09,
+    # 0.34 at h = 0.2, 0.1, 0.05; Dziuk–Elliott: the normal is only first order at the nodes, its surface divergence
+    # zeroth). The same move by the smooth field a·x/|x| evaluated at the nodes is exact here (6e-7: the Δt only).
+    # So a native 3D front reading geom.normal with species on its membrane is refused by the runner.
+    r = "sqrt(geom.x[0]**2 + geom.x[1]**2 + geom.x[2]**2)"
+    radial = f"[0.2 * geom.x[0] / {r}, 0.2 * geom.x[1] / {r}, 0.2 * geom.x[2] / {r}]"
+    largest = {h: _dilution_rate_errors(h, "0.2 * geom.normal")[0] for h in (0.2, 0.1, 0.05)}
+    print("the discrete normal's largest dilution-rate error:", {h: f"{e:.3f}" for h, e in largest.items()})
+    assert min(largest.values()) > 0.05  # an O(1) relative error at every h
+    assert largest[0.05] > 0.5 * largest[0.2]  # not converging
+    smooth, _ = _dilution_rate_errors(0.1, radial)
+    print(f"the smooth radial field's: {smooth:.1e}")
+    assert smooth < 1e-5

@@ -282,6 +282,21 @@ def oriented(x: Floats, triangles: Ints, normals: Floats) -> Ints:
     return out
 
 
+def tetrahedra_min_dihedral(x: Floats, cells: Ints) -> float:
+    """The smallest dihedral angle (degrees) of the tetrahedra ``(x, cells)``; 180 for none."""
+
+    if not len(cells):
+        return 180.0
+    corners = x[cells]
+    normals = []
+    for face in ((1, 2, 3), (0, 2, 3), (0, 1, 3), (0, 1, 2)):
+        a, b, c = (corners[:, k] for k in face)
+        n = np.cross(b - a, c - a)
+        normals.append(n / np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-300))
+    cosines = [np.abs(np.einsum("ij,ij->i", normals[i], normals[j])) for i in range(4) for j in range(i + 1, 4)]
+    return float(np.degrees(np.arccos(np.clip(np.max(cosines), -1.0, 1.0))))
+
+
 __all__ = [
     "DIHEDRAL_TRIGGER",
     "FRESH_DIHEDRAL_FRACTION",
@@ -296,6 +311,7 @@ __all__ = [
     "check_membrane",
     "membrane_measures",
     "oriented",
+    "tetrahedra_min_dihedral",
     "triangle_quality",
     "vertex_normals",
 ]
