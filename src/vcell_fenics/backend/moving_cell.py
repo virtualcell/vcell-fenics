@@ -407,7 +407,11 @@ def integrate_moving_cell(
     ends. With ``stop_for_remesh`` it returns early, ``needs_remesh`` set; a ``pending_move`` is then made first on
     the next geometry, by forward Euler from a fresh solve."""
 
-    from vcell_fenics.backend.multi_compartment import MultiCompartmentGeometry, integrate_multi_compartment
+    from vcell_fenics.backend.multi_compartment import (
+        MultiCompartmentGeometry,
+        _half_move,
+        integrate_multi_compartment,
+    )
 
     assert isinstance(geometry, MultiCompartmentGeometry)
     ends = [float(e) for e in stride_ends]
@@ -434,7 +438,7 @@ def integrate_moving_cell(
         result.strides,
         result.solves,
         needs_remesh=result.needs_remesh,
-        pending_move=result.pending_move,
+        pending_move=_half_move(result.pending_move),
     )
 
 

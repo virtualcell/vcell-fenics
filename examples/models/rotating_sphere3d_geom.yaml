@@ -1,0 +1,18 @@
+# Native geometry description (docs/modeling/geometric-formalism.md): a ball of radius 0.5 (cyto) in the box
+# [-1, 1]³ (ext), the membrane pm between them. Paired with rotating_sphere3d_math.yaml.
+#
+# The 3D moving partition's smoke model (vcell-fenics ADR 028 increment 1): run long enough to remesh, it exercises
+# the Netgen child under $TMPDIR (ADR 028 decision 1.1), as CI's Apptainer smoke tests (c) and (d) do:
+#   vcell-fenics --math /opt/vcell-fenics/examples/rotating_sphere3d_math.yaml \
+#       --geometry /opt/vcell-fenics/examples/rotating_sphere3d_geom.yaml \
+#       --h 0.3 --dt 0.05 --t-final 0.4 --out /work/out
+geometry_description:
+  name: cell
+  dim: 3
+  extent: [2.0, 2.0, 2.0]
+  origin: [-1.0, -1.0, -1.0]
+  subvolumes:
+    - { name: cyto, type: analytic, expression: "geom.x[0]**2 + geom.x[1]**2 + geom.x[2]**2 < 0.25" }
+    - { name: ext, type: analytic, expression: "1.0" }
+  surfaces:
+    - { name: pm, inside: cyto, outside: ext }

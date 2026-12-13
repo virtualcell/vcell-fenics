@@ -1,11 +1,11 @@
 """Moving boundaries on 3D image geometries (ADR 025, part 2).
 
 A 3D image with its species inside a prescribed front runs on the single-domain ALE path, remeshed by
-`remesh_3d.remesh_region_3d` (decision 3 (b)); a 3D image on the moving partition is refused, since the partition
-does not remesh in 3D. The remesh's transfer is libsupermesh's projection over the old and new regions' overlap,
-with the slivers between them corrected on the boundary layer only (decision 3.2), and under MPI the region is
-gathered to rank 0 and remeshed there (decision 3.1 (b)). A region thinner than the remesh can carry is refused at
-t = 0 (decision 2 in 3D).
+`remesh_3d.remesh_region_3d` (decision 3 (b)); a 3D image on the moving partition is refused, since the 3D partition
+does not yet renew its moving membrane (ADR 028 decision 7). The remesh's transfer is libsupermesh's projection over
+the old and new regions' overlap, with the slivers between them corrected on the boundary layer only (decision 3.2),
+and under MPI the region is gathered to rank 0 and remeshed there (decision 3.1 (b)). A region thinner than the
+remesh can carry is refused at t = 0 (decision 2 in 3D).
 
 The document is the repository's 3D furrow (``furrow3d_SimID_516481304``: a ball pinched by an axisymmetric ring,
 the species Dex bleached in a central square), its ball moved off the image lattice and rasterized at a chosen voxel

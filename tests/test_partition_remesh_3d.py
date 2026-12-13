@@ -1,0 +1,294 @@
+"""The 3D partition's refill from its own skeleton, piece by piece (vcell-fenics ADR 028 increment 1; Amendment 1 A2,
+A3, A4): the skeleton and its pre-checks, Netgen in a spawned child whose abort is a named stop, an unmoved remesh
+that reproduces every field, the refill's size, and the moving membrane's limits and contact stop.
+
+The kinked skeleton is the spike's (`spike/028/skel3d.py 0.1 1.0 0 1.6`): a ball of radius 0.5 in [-1, 1]³ meshed by
+Netgen's CSG at h = 0.1, its x stretched 1.6× on the upper half near the membrane, which inverts cells and folds the
+membrane flat back on itself; Netgen aborts the process on it ("more elements on face", then a signal)."""
+
+from __future__ import annotations
+
+import math
+import os
+
+import numpy as np
+import pytest
+from dolfinx import fem
+from scipy.spatial import cKDTree
+
+from vcell_fenics.backend import partition_front_3d as front
+from vcell_fenics.backend import partition_remesh_3d as p3
+from vcell_fenics.backend.moving_partition import MovingPartition
+from vcell_fenics.backend.multi_compartment import MultiCompartmentGeometry, realize_multi_compartment
+from vcell_fenics.formalism.geometry_schema import (
+    GeometryDescription,
+    GeometryImage,
+    PixelClass,
+    SubVolume,
+    SurfaceClass,
+)
+from vcell_fenics.formalism.schema import (
+    MathDescription,
+    MotionPrescribedVelocity,
+    Subdomain,
+    TemplateEquation,
+    Variable,
+)
+
+_BALL = "geom.x[0]**2 + geom.x[1]**2 + geom.x[2]**2 < 0.25"
+
+
+def _ball_in_box() -> GeometryDescription:
+    return GeometryDescription(
+        name="cell",
+        dim=3,
+        extent=(2.0, 2.0, 2.0),
+        origin=(-1.0, -1.0, -1.0),
+        subvolumes=(
+            SubVolume(name="cyto", type="analytic", expression=_BALL),
+            SubVolume(name="ext", type="analytic", expression="1.0"),
+        ),
+        surfaces=(SurfaceClass(name="pm", inside="cyto", outside="ext"),),
+    )
+
+
+def _image_ball(n: int = 41) -> GeometryDescription:
+    """The same ball as a segmented image, ``n``³ voxels over the box (realized by the label route)."""
+
+    c = np.linspace(-1.0, 1.0, n)
+    xx, yy, zz = np.meshgrid(c, c, c, indexing="ij")
+    labels = np.where(xx**2 + yy**2 + zz**2 < 0.25, 1, 2).astype(np.uint8)
+    names = ("cyto", "ext")
+    return GeometryDescription(
+        name="cell",
+        dim=3,
+        extent=(2.0, 2.0, 2.0),
+        origin=(-1.0, -1.0, -1.0),
+        subvolumes=tuple(SubVolume(name, "image", pixel_value=k + 1) for k, name in enumerate(names)),
+        surfaces=(SurfaceClass(name="pm", inside="cyto", outside="ext"),),
+        image=GeometryImage.from_voxels("seg", labels.T, tuple(PixelClass(nm, k + 1) for k, nm in enumerate(names))),
+    )
+
+
+def _rotating(omega: float = 3.0) -> MathDescription:
+    return MathDescription(
+        geometry="cell",
+        subdomains=[
+            Subdomain(name="cyto", kind="volume"),
+            Subdomain(name="ext", kind="volume"),
+            Subdomain(
+                name="pm",
+                kind="surface",
+                motion=MotionPrescribedVelocity(velocity=f"{omega} * [-geom.x[1], geom.x[0], 0.0]"),
+            ),
+        ],
+        variables=[Variable(name="u", subdomain="cyto"), Variable(name="rho", subdomain="pm")],
+        equations=[
+            TemplateEquation(
+                template="bulk_radv_diff",
+                variable="u",
+                subdomain="cyto",
+                temporality="time_dependent",
+                terms={"diffusion": "0.1"},
+                initial_condition="1.0",
+            ),
+            TemplateEquation(
+                template="surface_pde_with_dilution",
+                variable="rho",
+                subdomain="pm",
+                temporality="time_dependent",
+                terms={"diffusion": "0.1"},
+                initial_condition="1.0",
+            ),
+        ],
+    )
+
+
+def _kinked(h: float = 0.1) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The spike's kinked partition (the module docstring): points, tetrahedra, regions."""
+
+    from netgen.csg import CSGeometry, OrthoBrick, Pnt, Sphere
+
+    geo = CSGeometry()
+    ball = Sphere(Pnt(0, 0, 0), 0.5)
+    geo.Add(ball)
+    geo.Add(OrthoBrick(Pnt(-1, -1, -1), Pnt(1, 1, 1)) - ball)
+    mesh = geo.GenerateMesh(maxh=h)
+    x = np.array(mesh.Coordinates(), dtype=np.float64)  # type: ignore[attr-defined]  # stubs lag
+    elements = mesh.Elements3D().NumPy()  # type: ignore[attr-defined]
+    cells = np.array(elements["nodes"][:, :4], dtype=np.int64) - 1
+    region = np.array(elements["index"], dtype=np.int64) - 1
+    weight = np.clip(1.0 - np.abs(np.linalg.norm(x, axis=1) - 0.5) / 0.4, 0.0, 1.0)
+    x[:, 0] += 0.6 * x[:, 0] * weight * (x[:, 2] > 0.0)
+    return x, cells, region
+
+
+@pytest.fixture(scope="module")
+def kinked() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    return _kinked()
+
+
+def test_the_kinked_skeleton_is_refused_by_the_orientation_check_first(
+    kinked: tuple[np.ndarray, np.ndarray, np.ndarray],
+) -> None:
+    x, cells, region = kinked
+    boundary = p3.skeleton(x, cells, region)
+    with pytest.raises(p3.SkeletonInconsistent, match="encloses"):
+        p3.precheck(boundary, region, p3.tetrahedron_volumes(x, cells), 0.1)
+
+
+def test_the_fold_check_takes_one_orientation_per_surface(kinked: tuple[np.ndarray, np.ndarray, np.ndarray]) -> None:
+    # the kink folds the membrane flat back (cos −1.000): seen only when its (0, 1) and (1, 0) triangles are taken as
+    # one surface with one orientation (A4; as two groups the spike's first version read −0.25)
+    x, cells, region = kinked
+    with pytest.raises(p3.SkeletonFolded, match=r"cos -1\.00"):
+        p3.check_folds(p3.skeleton(x, cells, region))
+
+
+def test_a_collapsed_triangle_is_refused() -> None:
+    x, cells, region = _kinked(0.3)
+    boundary = p3.skeleton(x, cells, region)
+    a, b, _ = boundary.elements[0]
+    boundary.points[b] = boundary.points[a]  # one triangle collapsed onto an edge
+    with pytest.raises(p3.SkeletonCollapsed, match="collapsed triangle"):
+        p3.check_collapsed(boundary, 0.3)
+
+
+def test_netgen_aborting_in_the_child_is_a_named_stop_and_the_parent_lives_on(
+    kinked: tuple[np.ndarray, np.ndarray, np.ndarray], tmp_path: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # forced past the pre-checks, Netgen aborts on the kink ("more elements on face", a signal): in its own process
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    monkeypatch.setenv("PMI_RANK", "0")  # an MPI launcher's variable: not passed to the child
+    assert "PMI_RANK" not in p3.child_environment()
+    x, cells, region = kinked
+    with pytest.raises(p3.NetgenChildFailed, match=r"(signal \d+|exit status)[\s\S]*more elements on face"):
+        p3.refill_in_child(p3.skeleton(x, cells, region), 0.1)
+    assert not os.listdir(str(tmp_path))  # its temporary directory, under $TMPDIR, removed
+
+
+def _linear(x: np.ndarray) -> np.ndarray:
+    return np.asarray(1.0 + 0.3 * x[0] - 0.2 * x[1] + 0.5 * x[2])
+
+
+def _fields(geometry: MultiCompartmentGeometry) -> dict[str, dict[str, fem.Function]]:
+    out: dict[str, dict[str, fem.Function]] = {}
+    for name in ("cyto", "ext", "pm"):
+        f = fem.Function(fem.functionspace(geometry.mesh_of(name), ("Lagrange", 1)), name=f"c_{name}")
+        f.interpolate(_linear)
+        out[name] = {f"c_{name}": f}
+    return out
+
+
+@pytest.mark.parametrize("h", [0.3, 0.2])
+def test_an_unmoved_remesh_keeps_every_field_and_the_csg_refill_is_sized_as_realized(h: float) -> None:
+    # A2: the CSG route's refill graded as realized, capped at maxh = 2h; its tetrahedra within 1.2× of the realized
+    # mesh's. Every region and the membrane kept exactly: a linear field reproduced, each total to round-off, the
+    # membrane's values copied bit for bit.
+    geometry = realize_multi_compartment(_ball_in_box(), h=h)
+    assert geometry.route == "csg"
+    fields = _fields(geometry)
+    remeshed = p3.remesh_moving_partition(geometry, _ball_in_box(), fields, h=h)
+    report = remeshed.report
+    assert report is not None and report.maxh == pytest.approx(2.0 * h)
+    built = int(geometry.parent_mesh.topology.index_map(3).size_global)
+    print(f"h = {h}: realized {built} tetrahedra, refill {report.refill_tets} ({report.refill_tets / built:.3f}x)")
+    assert report.refill_tets <= 1.2 * built
+    for name in ("cyto", "ext", "pm"):
+        new = remeshed.fields[f"c_{name}"]
+        exact = fem.Function(new.function_space)
+        exact.interpolate(_linear)
+        assert np.abs(new.x.array - exact.x.array).max() < 1e-10, name
+        before, after = p3._totals(fields[name][f"c_{name}"]), p3._totals(new)
+        assert after[0] == pytest.approx(before[0], rel=1e-12), name
+    # the membrane's nodes, bit for bit (its mesh's own coordinates: `tabulate_dof_coordinates` evaluates the
+    # coordinate map and may differ by an ulp), and its species' values copied bit for bit
+    old_x = geometry.mesh_of("pm").geometry.x
+    new_x = remeshed.geometry.mesh_of("pm").geometry.x
+    assert np.array_equal(old_x[np.lexsort(old_x.T)], new_x[np.lexsort(new_x.T)])
+    old_pm, new_pm = fields["pm"]["c_pm"], remeshed.fields["c_pm"]
+    _, twin = cKDTree(old_pm.function_space.tabulate_dof_coordinates()).query(
+        new_pm.function_space.tabulate_dof_coordinates()
+    )
+    assert np.array_equal(new_pm.x.array, old_pm.x.array[twin])
+
+
+def test_the_membrane_limits_are_relative_to_the_membrane_as_built() -> None:
+    built = front.MembraneMeasures(longest_edge=0.3, shortest_edge=0.05, min_quality=0.25)
+    baseline = front.FrontBaseline("pm", built, 20.0, 0.1, 0.05, 0.2)
+    front.check_membrane(built, baseline, "at t = 0")  # an image-like membrane does not stop as built
+    front.check_membrane(front.MembraneMeasures(0.59, 0.026, 0.126), baseline, "at t = 1")
+    for now, what in (
+        (front.MembraneMeasures(0.61, 0.05, 0.25), "longest edge"),
+        (front.MembraneMeasures(0.3, 0.024, 0.25), "shortest edge"),
+        (front.MembraneMeasures(0.3, 0.05, 0.12), "quality"),
+    ):
+        with pytest.raises(front.MembraneDegraded, match=f"{what}[\\s\\S]*does not yet remesh its moving membrane"):
+            front.check_membrane(now, baseline, "at t = 2")
+    # the absolute floor: a membrane as built at quality 0.9 stops at 0.45; one at 0.15 stops at 0.1, not 0.075
+    with pytest.raises(front.MembraneDegraded, match="quality"):
+        front.check_membrane(front.MembraneMeasures(0.3, 0.05, 0.095), replace_quality(baseline, 0.15), "at t = 3")
+
+
+def replace_quality(baseline: front.FrontBaseline, quality: float) -> front.FrontBaseline:
+    from dataclasses import replace
+
+    return replace(baseline, as_built=replace(baseline.as_built, min_quality=quality))
+
+
+def test_an_image_membrane_does_not_stop_as_built() -> None:
+    # A3, on a 3D image partition (realized here, refused by the runner until increment 2): its SurfaceNets membrane
+    # has edges under h/4 as built, so an absolute h/4 test would stop it at t = 0; the relative limits do not
+    h = 0.2
+    geometry = realize_multi_compartment(_image_ball(21), h=h)  # voxels of h/2, as spike S2
+    assert geometry.route == "label"
+    traces = {"u": fem.Function(fem.functionspace(geometry.mesh_of("cyto"), ("Lagrange", 1)))}
+    motion = MovingPartition(_rotating(), geometry, "pm", traces=traces)
+    baseline = motion.baseline
+    assert isinstance(baseline, front.FrontBaseline) and geometry.front_baseline is baseline
+    built = baseline.as_built
+    print(
+        f"image membrane as built: edges {built.shortest_edge:.3g}–{built.longest_edge:.3g} (h = {h}), quality "
+        f"{built.min_quality:.3g}; realized smallest dihedral {baseline.realized_min_dihedral:.3g}°"
+    )
+    assert built.shortest_edge < 0.25 * h  # the absolute test would have fired at t = 0
+    front.check_membrane(motion.membrane_measures(), baseline, "at t = 0")
+    motion.advance(0.02, 0.02)  # a small rigid rotation: no limit fires
+    assert geometry.front_baseline is baseline
+
+
+def test_the_contact_check_measures_the_gap_to_another_membrane_the_box_and_itself() -> None:
+    # two unit-sphere-like octahedra 0.3 apart, in a box: the gap is exact to the triangles
+    def octahedron(centre: np.ndarray, r: float) -> tuple[np.ndarray, np.ndarray]:
+        x = centre + r * np.array([[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]], dtype=float)
+        tris = np.array(
+            [[0, 2, 4], [2, 1, 4], [1, 3, 4], [3, 0, 4], [2, 0, 5], [1, 2, 5], [3, 1, 5], [0, 3, 5]], dtype=np.int64
+        )
+        return x, tris
+
+    x, tris = octahedron(np.zeros(3), 0.5)
+    ox, otri = octahedron(np.array([1.1, 0.0, 0.0]), 0.3)
+    box = (np.full(3, -2.0), np.full(3, 2.0))
+    check = front.ContactCheck3D(x, tris, {"nm": (ox, otri)}, box, h=1.0)
+    assert check.initial_gap == pytest.approx(0.3)
+    assert check.threshold == pytest.approx(0.15)
+    gap, what = check.gap(x + np.array([0.2, 0.0, 0.0]))
+    assert what == "membrane 'nm'" and gap == pytest.approx(0.1)
+    with pytest.raises(Exception, match=r"has come within 0\.1 of membrane 'nm'"):
+        check.check(x + np.array([0.2, 0.0, 0.0]), "at t = 1", "pm")
+    assert check.gap(x + np.array([0.0, 0.0, 1.45]))[1] == "the box"
+    # a neck: the octahedron squeezed flat in z, its two apexes facing across the inside
+    flat = x.copy()
+    flat[4, 2], flat[5, 2] = 0.05, -0.05
+    gap, what = check.gap(flat)
+    # exactly to the opposite apex's faces: the plane through (0.5, 0, 0), (0, 0.5, 0), (0, 0, -0.05), at
+    # 0.025 / |(-0.025, -0.025, 0.25)| from (0, 0, 0.05)
+    assert what == "itself" and gap == pytest.approx(0.025 / math.sqrt(2 * 0.025**2 + 0.25**2), rel=1e-12)
+
+
+def test_a_partition_too_large_for_rank_0_is_refused_by_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    # decision 6 (b): the gathered parent past the realization's serial limit is not remeshed
+    geometry = realize_multi_compartment(_ball_in_box(), h=0.4)
+    monkeypatch.setattr(p3, "_MAX_IMAGE_TETS", 100)
+    with pytest.raises(p3.PartitionTooLarge, match="more than the 1e\\+02 one process may remesh"):
+        p3.remesh_partition_3d(geometry, _ball_in_box(), h=0.4)

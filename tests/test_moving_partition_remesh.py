@@ -1,7 +1,8 @@
 """A moving partition carried through remeshes (ADR 016 decisions 2, 4 and 6): a move that would tangle the mesh
 is undone bitwise; a cell shrunk below a quarter of its as-built area triggers a remesh; the solver stops for one on
 a valid mesh; a freshly remeshed mesh that tangles on its first move means the front cannot advance; and a run
-continues through remeshes in bundle segments with every species' total kept.
+continues through remeshes in bundle segments with every species' total kept and its pending half-moves made as the
+stride prepared them (ADR 028 A1).
 """
 
 from __future__ import annotations
@@ -191,3 +192,9 @@ def test_a_rotating_membrane_runs_through_remeshes_with_every_total_kept(
     for domain, variable in (("cyto", "u"), ("ext", "w"), ("pm", "rho")):
         totals = bundle.stats(domain, variable)[:, 1]
         assert np.allclose(totals, totals[0], rtol=1e-12, atol=0.0)
+    # ADR 028 A1: the pending second half-move carries the stride's prepared membrane move, so the radius read at a
+    # stride end grows only by the explicit midpoint rule's √(1 + θ⁴/4) per stride (θ = ωΔt = 0.25), 7.3e-3 by
+    # t = 0.75; forward Euler's pending half had added θ²/4 = 1.6e-2 at each pending remesh (measured 3.8e-2 here)
+    radii = [float(np.linalg.norm(bundle.coords("pm", row)[:, :2], axis=1).max()) for row in range(len(bundle.times))]
+    midpoint = (1.0 + 0.25**4 / 8.0) ** 15 - 1.0
+    assert abs(radii[-1] / radii[0] - 1.0) < 1.2 * midpoint

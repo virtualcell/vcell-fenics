@@ -210,6 +210,13 @@ jobs:
             vcell-fenics --math /opt/vcell-fenics/examples/diffusion2d_math.yaml \
               --geometry /opt/vcell-fenics/examples/diffusion2d_geom.yaml \
               --t-final 0.1 --dt 0.05 --h 0.4 --fe-degree 2 --out "$work/p2"
+          # a 3D moving partition run long enough to remesh: Netgen's refill runs in a spawned child under $TMPDIR
+          # (vcell-fenics ADR 028 decision 1.1); a second bundle segment shows the remesh ran
+          apptainer run --containall --bind "$work:$work" "$RUNNER_TEMP/vcell-fenics.sif" \
+            vcell-fenics --math /opt/vcell-fenics/examples/rotating_sphere3d_math.yaml \
+              --geometry /opt/vcell-fenics/examples/rotating_sphere3d_geom.yaml \
+              --h 0.3 --dt 0.05 --t-final 0.4 --out "$work/sphere3d"
+          test -d "$work/sphere3d/results.fenics/seg0001"
           apptainer run --containall --bind "$work:$work" "$RUNNER_TEMP/vcell-fenics.sif" \
             python -m vcell_fenics.results "$work/$BUNDLE" --require-status completed
 
@@ -235,6 +242,16 @@ jobs:
           cache="$scratch/vcell-fenics-cache-$(id -u)/fenics"
           test -d "$cache"
           echo "JIT cache in the scratch bind: $(du -sh "$cache" | cut -f1), $(find "$cache" -type f | wc -l) files"
+          # the 3D partition's Netgen child, its arrays in a temporary directory under TMPDIR=/solvertmp (ADR 028
+          # decision 1.1): the run remeshes (a second segment) and leaves no temporary directory behind
+          cp examples/models/rotating_sphere3d_*.yaml "$simdata/user/"
+          apptainer run --containall --bind "$simdata:/simdata" --bind "$scratch:/solvertmp" \
+            --env TMPDIR=/solvertmp "$sif" \
+            vcell-fenics --math /simdata/user/rotating_sphere3d_math.yaml \
+              --geometry /simdata/user/rotating_sphere3d_geom.yaml \
+              --h 0.3 --dt 0.05 --t-final 0.4 --out /simdata/user/sphere3d
+          test -d "$simdata/user/sphere3d/results.fenics/seg0001"
+          test -z "$(find "$scratch" -maxdepth 1 -name 'vcell-fenics-netgen-*')"
           apptainer run --containall --bind "$simdata:/simdata" "$sif" \
             python -m vcell_fenics.results "/simdata/user/$BUNDLE" --require-status completed
 

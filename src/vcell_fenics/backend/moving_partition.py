@@ -19,8 +19,12 @@ The multi-compartment solver keeps every compartment and membrane on one parent 
    parent, each compartment's and each membrane's submesh — then takes the same displacement at its coincident
    nodes, so the topological `EntityMap`s stay valid.
 4. **The checks.** The front must not come into contact with itself, the box or another membrane
-   (`FrontContact`, 2D: ADR 016 decision 5), and the moved parent must keep every cell's orientation
-   (`CellOrientation`): either stops the run.
+   (`FrontContact`: ADR 016 decision 5 in 2D, ADR 028 decision 4 in 3D, both on rank 0), and the moved parent must
+   keep every cell's orientation (`CellOrientation`): either stops the run. In 3D the moving membrane's own triangles
+   must also stay within limits relative to the membrane as realized (`partition_front_3d.MembraneDegraded`, ADR 028
+   decision 5 and A3), since the 3D refill never renews them.
+5. **A pending move** (ADR 028 A1 (a′)): a stride's second half-move left undone for a remesh is carried as the
+   stride prepared it (`pending`, `PendingMove`) and made on the new mesh by node identity (`advance_given`).
 
 The solver carries each species' nodal moments through every move (ADR 015) and reads `parent_velocity` (the
 mesh velocity `w` in the bulk, the transport relative to the mesh `−u (c − w)·∇q`), `membrane_velocity` (the
@@ -31,6 +35,7 @@ nodes' velocity).
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Mapping
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
@@ -94,6 +99,27 @@ def prescribed_front_scheme(md: MathDescription, membrane: str) -> str:
 
 # a node of one mesh and its twin on another coincide to round-off (the submeshes copy the parent's geometry)
 _COINCIDENT = 1.0e-9
+# a remeshed membrane node coincides with, or lies on, the membrane where a pending move was prepared, to this
+# (relative to the membrane's extent), as `partition_remesh._ON_OLD`
+_ON_MEMBRANE = 1.0e-9
+
+
+_trigger = ""  # what last made a moving partition need a remesh (for the run log)
+
+
+def record_trigger(reason: str) -> None:
+    """Note why the moving partition needs a remesh (the runner logs it with the remesh)."""
+
+    global _trigger
+    _trigger = reason
+
+
+def take_trigger() -> str:
+    """The reason last noted (`record_trigger`), forgotten."""
+
+    global _trigger
+    reason, _trigger = _trigger, ""
+    return reason
 
 
 class FrontContact(MeshQualityError):
@@ -336,6 +362,63 @@ class _FrontLoop:
         return result
 
 
+@dataclass(frozen=True)
+class PendingMove:
+    """The second half-move of a stride left undone for a remesh (ADR 027 decision 4), with the membrane's move as the
+    stride prepared it (vcell-fenics ADR 028 Amendment 1 A1 (a′)): ``points`` are the moving membrane's nodes where it
+    was prepared (the midpoint mesh), ``displacement`` the prepared ``D₂,Γ`` at each, and ``cells`` the membrane's
+    simplices on those nodes; the same arrays on every rank. A remesh keeps the membrane's nodes (3D) or adds points
+    only on its segments (2D), so the new mesh makes exactly that membrane move, by node identity (2D: linear along the
+    old segment for an added node), and the interior by its own extension: the midpoint rule completed, not the forward
+    Euler half that inflated a rotating sphere's radius by about θ²/4 per pending remesh (A1, spike S1)."""
+
+    t_end: float
+    length: float
+    points: np.ndarray
+    displacement: np.ndarray
+    cells: np.ndarray
+
+
+class _FrontSurface:
+    """The moving membrane's triangles on rank 0 (3D; ADR 028 decision 6 (b)): the connectivity gathered once, by
+    global node index, oriented by the inside compartment's outward normal; each move gathers the owned nodes'
+    coordinates to rank 0 (`gather`, collective)."""
+
+    def __init__(self, space: fem.FunctionSpace, normals: np.ndarray, comm: MPI.Comm) -> None:
+        self._comm = comm
+        index_map = space.dofmap.index_map
+        self._owned = index_map.size_local
+        n_local = index_map.size_local + index_map.num_ghosts
+        self._globals = np.asarray(index_map.local_to_global(np.arange(n_local, dtype=np.int32)), dtype=np.int64)
+        self.size = int(index_map.size_global)
+        tdim = space.mesh.topology.dim
+        n_cells = space.mesh.topology.index_map(tdim).size_local
+        triangles = self._globals[np.asarray(space.dofmap.list)[:n_cells]]
+        xyz = space.tabulate_dof_coordinates()[:, :3]
+        gathered = comm.gather((triangles, np.asarray(normals)[: self._owned], self._owned), root=0)
+        x = self.gather(xyz)
+        self.triangles: np.ndarray | None = None
+        if comm.rank == 0:
+            assert gathered is not None and x is not None
+            from vcell_fenics.backend.partition_front_3d import oriented
+
+            node_normals = np.zeros((self.size, 3))
+            node_normals[self._globals_on_root] = np.concatenate([g[1] for g in gathered], axis=0)
+            self.triangles = oriented(x, np.concatenate([g[0] for g in gathered], axis=0), node_normals)
+
+    def gather(self, xyz: np.ndarray) -> np.ndarray | None:
+        """The owned nodes' rows of ``xyz`` (node-major, 3 columns) on rank 0, by global index (None elsewhere)."""
+
+        pieces = self._comm.gather((self._globals[: self._owned], np.asarray(xyz)[: self._owned, :3]), root=0)
+        if self._comm.rank != 0:
+            return None
+        assert pieces is not None
+        self._globals_on_root = np.concatenate([p[0] for p in pieces])
+        out = np.zeros((self.size, 3))
+        out[self._globals_on_root] = np.concatenate([p[1] for p in pieces], axis=0)
+        return out
+
+
 class MovingPartition:
     """Moves a `MultiCompartmentGeometry` under the prescribed velocity of its membrane `membrane` (the module
     docstring). `traces` maps each bulk species the velocity may read to its P1 field on its compartment's
@@ -558,6 +641,16 @@ class MovingPartition:
             failure = comm.bcast(failure, root=0)
             if failure is not None:
                 raise RuntimeError(f"the moving membrane {membrane!r}: its front could not be set up: {failure}")
+        # The 3D front (ADR 028 decisions 4 and 5, A3): its triangles gathered on rank 0 for the contact stop, the
+        # membrane's limits and the dihedral trigger, all against the baseline measured on the realized partition and
+        # carried across every remesh (`partition_front_3d`)
+        self._surface: _FrontSurface | None = None
+        self._contact_3d: Any = None
+        self._fresh_dihedral: float | None = None
+        self.baseline: Any = None
+        self.last_trigger = ""
+        if gdim == 3:
+            self._setup_3d(geometry, membrane, mem_mesh, V_m, parent_xyz)
         # The moved parent's validity after every move: a move that tangles it, or distorts it past the hard limit,
         # is undone (`advance`), for a driver to remesh (ADR 016 decision 2) or stop.
         self._orientation = CellOrientation(parent)
@@ -568,17 +661,121 @@ class MovingPartition:
         self._prepared_step: tuple[float, float, np.ndarray | None] | None = None  # its step ratio, for `apply`
         self._capped = 0  # the prepared move's capped corner nodes
         self._built_volume = np.abs(signed_cell_volumes(parent))
+        self._prepared_here: np.ndarray | None = None  # the membrane's nodes where the last move was prepared
+
+    def _setup_3d(
+        self, geometry: Any, membrane: str, mem_mesh: dmesh.Mesh, V_m: fem.FunctionSpace, parent_xyz: np.ndarray
+    ) -> None:
+        """The 3D front's gather, contact check and baseline (collective)."""
+
+        from vcell_fenics.backend.ale import _min_dihedral_degrees
+        from vcell_fenics.backend.partition_front_3d import ContactCheck3D, FrontBaseline
+
+        comm = self._comm
+        self._inside_normal.refresh()
+        self._normal_copy.copy(self.normal, self._inside_normal.function.x.array)
+        self._surface = _FrontSurface(V_m, self.normal.x.array.reshape((-1, 3)), comm)
+        self._membrane_cells = np.asarray(V_m.dofmap.list)[: mem_mesh.topology.index_map(2).size_local]
+        local_others = {}
+        for name, m in geometry.membranes.items():
+            if name == membrane:
+                continue
+            n_cells = m.mesh.topology.index_map(m.mesh.topology.dim).size_local
+            local_others[name] = m.mesh.geometry.x[np.asarray(m.mesh.geometry.dofmap)[:n_cells]].reshape(-1, 3)
+        all_others = comm.gather(local_others, root=0)
+        lo, hi = np.empty(3), np.empty(3)
+        comm.Allreduce(parent_xyz.min(axis=0) if parent_xyz.size else np.full(3, np.inf), lo, op=MPI.MIN)
+        comm.Allreduce(parent_xyz.max(axis=0) if parent_xyz.size else np.full(3, -np.inf), hi, op=MPI.MAX)
+        x = self._surface.gather(V_m.tabulate_dof_coordinates())
+        self._fresh_dihedral = _min_dihedral_degrees(geometry.parent_mesh)
+        measures = self.membrane_measures()
+        baseline = geometry.front_baseline
+        if baseline is not None and baseline.membrane != membrane:
+            baseline = None
+        h_mesh = geometry.h
+        outcome: tuple[str, Any] = ("", None)
+        if comm.rank == 0:
+            assert all_others is not None and x is not None and self._surface.triangles is not None
+            try:
+                if h_mesh is None:  # a geometry built by hand: the membrane's own median edge stands in for h
+                    tris = self._surface.triangles
+                    h_mesh = float(np.median(np.linalg.norm(x[tris[:, 1]] - x[tris[:, 0]], axis=1)))
+                others = {}
+                for name in local_others:
+                    soup = np.concatenate([o[name] for o in all_others], axis=0)
+                    others[name] = (soup, np.arange(len(soup), dtype=np.int64).reshape(-1, 3))
+                self._contact_3d = ContactCheck3D(
+                    x,
+                    self._surface.triangles,
+                    others,
+                    (lo, hi),
+                    h_mesh,
+                    threshold=baseline.contact_threshold if baseline is not None else None,
+                    initial_gap=baseline.contact_gap if baseline is not None else None,
+                )
+                outcome = ("ok", (self._contact_3d.initial_gap, self._contact_3d.threshold, h_mesh))
+            except Exception as error:  # broadcast, so no rank is left waiting
+                outcome = ("error", f"{type(error).__name__}: {error}")
+        kind, value = comm.bcast(outcome, root=0)
+        if kind == "error":
+            raise RuntimeError(f"the moving membrane {membrane!r}: its 3D front could not be set up: {value}")
+        if baseline is None:
+            gap, threshold, h_used = value
+            baseline = FrontBaseline(membrane, measures, self._fresh_dihedral, gap, threshold, h_used)
+            geometry.front_baseline = baseline
+            built = baseline.as_built
+            front_step.note(
+                f"the moving membrane {membrane!r} as realized (vcell-fenics ADR 028 A3): edges "
+                f"{built.shortest_edge:.3g} to {built.longest_edge:.3g}, smallest triangle quality "
+                f"{built.min_quality:.3g}; the realized mesh's smallest dihedral angle "
+                f"{baseline.realized_min_dihedral:.3g} degrees; contact threshold {threshold:.3g} (narrowest gap as "
+                f"built {gap:.3g})"
+            )
+        self.baseline = baseline
+
+    def membrane_measures(self) -> Any:
+        """The moving membrane's longest and shortest edge and smallest triangle quality now, over every rank (3D;
+        collective)."""
+
+        from vcell_fenics.backend.partition_front_3d import MembraneMeasures, membrane_measures
+
+        x = self.membrane_velocity.function_space.tabulate_dof_coordinates()[:, :3]
+        local = membrane_measures(np.asarray(x, dtype=np.float64), np.asarray(self._membrane_cells, dtype=np.int64))
+        return MembraneMeasures(
+            float(self._comm.allreduce(local.longest_edge, op=MPI.MAX)),
+            float(self._comm.allreduce(local.shortest_edge, op=MPI.MIN)),
+            float(self._comm.allreduce(local.min_quality, op=MPI.MIN)),
+        )
 
     def degraded(self) -> bool:
         """Whether any cell has shrunk below `REMESH_SHRINK` of its area when this mesh was built (the original
         mesh, or the remesh that made it): the proactive remesh trigger (ADR 016 decision 2). Per cell, not the
-        global size ratio, which a geometry's own small cells would hold back until a notch cell nearly inverts."""
+        global size ratio, which a geometry's own small cells would hold back until a notch cell nearly inverts. In 3D
+        also the smallest dihedral angle below a quarter of the fresh mesh's (ADR 028 decision 5). Collective;
+        `last_trigger` says which fired."""
         current = np.abs(signed_cell_volumes(self._geometry.parent_mesh))
         ratio = current / np.where(self._built_volume > 0.0, self._built_volume, 1.0)
         local = float(ratio.min()) if ratio.size else 1.0
-        from mpi4py import MPI
+        smallest = float(self._geometry.parent_mesh.comm.allreduce(local, op=MPI.MIN))
+        if smallest < REMESH_SHRINK:
+            self.last_trigger = f"a cell at {smallest:.3g} of its volume as built"
+            record_trigger(self.last_trigger)
+            return True
+        if self._fresh_dihedral is not None:
+            # 3D (ADR 028 decision 5): the smallest dihedral angle under a quarter of this mesh's own when fresh, no
+            # absolute floor (a refill keeps small skeleton triangles, whose small angles a floor would re-trigger)
+            from vcell_fenics.backend.ale import _min_dihedral_degrees
+            from vcell_fenics.backend.partition_front_3d import DIHEDRAL_TRIGGER
 
-        return bool(self._geometry.parent_mesh.comm.allreduce(local, op=MPI.MIN) < REMESH_SHRINK)
+            now = _min_dihedral_degrees(self._geometry.parent_mesh)
+            if now < DIHEDRAL_TRIGGER * self._fresh_dihedral:
+                self.last_trigger = (
+                    f"the smallest dihedral angle {now:.3g} degrees, under {DIHEDRAL_TRIGGER:g} times the fresh mesh's "
+                    f"{self._fresh_dihedral:.3g}"
+                )
+                record_trigger(self.last_trigger)
+                return True
+        return False
 
     def advance(
         self, t_end: float, h: float, *, midpoint_of: np.ndarray | None = None, t_front: float | None = None
@@ -621,6 +818,15 @@ class MovingPartition:
             if midpoint_of is not None:
                 self.membrane_velocity.x.array[:] = 2.0 * self.membrane_velocity.x.array - midpoint_of
             displacement = h * self.membrane_velocity.x.array.reshape((-1, gdim))
+        return self._prepare_from(t_end, h, here, displacement, moved_front)
+
+    def _prepare_from(
+        self, t_end: float, h: float, here: np.ndarray, displacement: np.ndarray, moved_front: np.ndarray | None
+    ) -> np.ndarray:
+        """`prepare`'s tail: the membrane's ``displacement`` (node-major, owned and ghost) over ``h`` from ``here``,
+        its step ratio, the harmonic extension into the parent, the move stored for `apply`."""
+        gdim = self._gdim
+        self._prepared_here = np.array(here, dtype=np.float64)
         self._membrane_displacement.x.array[:] = displacement.ravel()
         self.membrane_mesh_velocity.x.array[:] = displacement.ravel() / h
         nodes = self.membrane_velocity.function_space.dofmap.index_map
@@ -635,6 +841,90 @@ class MovingPartition:
         self.parent_velocity.x.array[:] = parent_displacement.ravel() / h
         self._prepared = (t_end, parent_displacement.copy(), moved_front)
         return self._prepared[1].ravel().copy()
+
+    def pending(self, t_end: float, length: float) -> PendingMove:
+        """The prepared move, left undone for a remesh, as a `PendingMove` (ADR 028 A1 (a′)): the membrane's nodes where
+        it was prepared and its prepared displacement, gathered to every rank. Collective."""
+
+        if self._prepared_here is None:
+            raise RuntimeError("MovingPartition.pending: no move prepared")
+        gdim = self._gdim
+        space = self.membrane_velocity.function_space
+        index_map = space.dofmap.index_map
+        owned = index_map.size_local
+        n_local = owned + index_map.num_ghosts
+        globals_ = np.asarray(index_map.local_to_global(np.arange(n_local, dtype=np.int32)), dtype=np.int64)
+        tdim = space.mesh.topology.dim
+        n_cells = space.mesh.topology.index_map(tdim).size_local
+        displacement = self._membrane_displacement.x.array.reshape((-1, gdim))
+        pieces = self._comm.allgather(
+            (
+                globals_[:owned],
+                self._prepared_here[:owned],
+                np.array(displacement[:owned]),
+                globals_[np.asarray(space.dofmap.list)[:n_cells]],
+            )
+        )
+        size = int(index_map.size_global)
+        points, moved = np.zeros((size, gdim)), np.zeros((size, gdim))
+        for ids, x, d, _ in pieces:
+            points[ids], moved[ids] = x, d
+        cells = np.concatenate([p[3] for p in pieces], axis=0).astype(np.int64)
+        return PendingMove(t_end, length, points, moved, cells)
+
+    def prepare_given(self, move: PendingMove) -> np.ndarray:
+        """The move `move` carries (ADR 028 A1 (a′)), on this (remeshed) mesh: each membrane node takes the prepared
+        displacement of its twin by coordinate (2D: an added node, linear along the old segment it lies on); the
+        interior by this mesh's extension. Sets the velocities as `prepare` does, over ``move.length``."""
+
+        gdim = self._gdim
+        here = np.asarray(self.membrane_velocity.function_space.tabulate_dof_coordinates()[:, :gdim], dtype=np.float64)
+        scale = float(np.ptp(move.points, axis=0).max()) if len(move.points) else 1.0
+        tolerance = _ON_MEMBRANE * max(scale, 1e-300)
+        distance, twin = cKDTree(move.points).query(here) if len(here) else (np.zeros(0), np.zeros(0, dtype=int))
+        displacement = np.array(move.displacement[np.asarray(twin, dtype=np.int64)], dtype=np.float64)
+        added = np.asarray(distance) > tolerance
+        if added.any():
+            if gdim != 2:
+                raise RuntimeError(
+                    f"the moving membrane {self._membrane!r}: {int(added.sum())} node(s) of the remeshed membrane have "
+                    "no twin where the pending move was prepared (vcell-fenics ADR 028 A1: the 3D refill keeps every "
+                    "membrane node)"
+                )
+            a, b = move.points[move.cells[:, 0]], move.points[move.cells[:, 1]]
+            p = here[added]
+            ab = b[None, :, :] - a[None, :, :]
+            s = np.clip(
+                np.einsum("nkd,nkd->nk", p[:, None, :] - a[None, :, :], ab)
+                / np.maximum(np.einsum("nkd,nkd->nk", ab, ab), 1e-300),
+                0.0,
+                1.0,
+            )
+            off = np.linalg.norm(p[:, None, :] - a[None, :, :] - s[..., None] * ab, axis=2)
+            best = np.argmin(off, axis=1)
+            rows = np.arange(len(p))
+            if float(off[rows, best].max()) > tolerance:
+                raise RuntimeError(
+                    f"the moving membrane {self._membrane!r}: a remeshed membrane node lies "
+                    f"{float(off[rows, best].max()):.3g} off the membrane where the pending move was prepared"
+                )
+            fraction = s[rows, best][:, None]
+            segment = move.cells[best]
+            displacement[added] = (1.0 - fraction) * move.displacement[segment[:, 0]] + fraction * move.displacement[
+                segment[:, 1]
+            ]
+        self.membrane_velocity.x.array[:] = displacement.ravel() / move.length
+        moved_front: np.ndarray | None = None
+        if self._loop is not None:  # the 2D contact check reads the moved front in loop order, on rank 0
+            gathered = self._loop.gather(here + displacement)
+            moved_front = gathered[0] if gathered is not None else None
+        return self._prepare_from(move.t_end, move.length, here, displacement, moved_front)
+
+    def advance_given(self, move: PendingMove) -> None:
+        """`prepare_given` then `apply`."""
+
+        self.prepare_given(move)
+        self.apply()
 
     def _check_held(self, gdim: int) -> None:
         """A held front's `trace(v)` must be zero (ADR 026 decision 2): its classification assumed it from the
@@ -715,6 +1005,10 @@ class MovingPartition:
         except FrontContact:
             raise
         except MeshQualityError as error:
+            from vcell_fenics.backend.partition_front_3d import MembraneDegraded
+
+            if isinstance(error, MembraneDegraded):  # a stop, after the move: nothing to undo
+                raise
             for (mesh, _), x in zip(self._moves, saved, strict=True):
                 mesh.geometry.x[:] = x
             raise MeshTangled(str(error)) from error
@@ -744,12 +1038,33 @@ class MovingPartition:
                 if kind == "contact":
                     raise FrontContact(message)
                 raise RuntimeError(f"{where}: the contact check failed: {message}")
+        if self._surface is not None:  # 3D: the contact stop on rank 0 (ADR 028 decision 4), before the orientation
+            x = self._surface.gather(self.membrane_velocity.function_space.tabulate_dof_coordinates())
+            outcome = None
+            if self._comm.rank == 0:
+                assert x is not None and self._contact_3d is not None
+                try:
+                    self._contact_3d.check(x, where, self._membrane)
+                except FrontContact as error:
+                    outcome = ("contact", str(error))
+                except Exception as error:  # broadcast too, so no rank is left waiting
+                    outcome = ("error", f"{type(error).__name__}: {error}")
+            outcome = self._comm.bcast(outcome, root=0)
+            if outcome is not None:
+                kind, message = outcome
+                if kind == "contact":
+                    raise FrontContact(message)
+                raise RuntimeError(f"{where}: the contact check failed: {message}")
         self._growth = self._orientation.check(where)
         if self._growth > _MAX_CELL_RATIO_GROWTH:
             raise MeshQualityError(
                 f"{where}: the motion has distorted the mesh (cell-size ratio grown {self._growth:.3g}x since it "
                 f"was built), past the hard limit of {_MAX_CELL_RATIO_GROWTH:g}x."
             )
+        if self._surface is not None:  # 3D: the moving membrane's own limits (ADR 028 decision 5, A3)
+            from vcell_fenics.backend.partition_front_3d import check_membrane
+
+            check_membrane(self.membrane_measures(), self.baseline, where)
 
     def mesh_quality_growth(self) -> float:
         """The parent mesh's cell-size ratio growth since it was built (1.0 undistorted), as of the last stride:
