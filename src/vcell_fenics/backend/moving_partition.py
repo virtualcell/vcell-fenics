@@ -127,6 +127,12 @@ class FrontContact(MeshQualityError):
     A remesh keeps every region's topology, so it cannot carry a run past contact: the run stops."""
 
 
+class PendingMoveLost(MeshQualityError):
+    """A pending move's membrane nodes are not on the remeshed membrane (ADR 028 A1 (a′)): a 3D node with no twin, or
+    a 2D node off the membrane where the move was prepared. The remesh would have changed a region, which its own
+    checks should already have stopped; a `MeshQualityError`, so the run stops as "the moving partition failed"."""
+
+
 class FrontCannotAdvance(MeshQualityError):
     """A freshly remeshed partition tangled on its very first move (ADR 016 decision 6): the cause is the front's
     own geometry (a valley its normal motion folds into a cusp, or two parts closing), not the mesh, so another
@@ -886,7 +892,7 @@ class MovingPartition:
         added = np.asarray(distance) > tolerance
         if added.any():
             if gdim != 2:
-                raise RuntimeError(
+                raise PendingMoveLost(
                     f"the moving membrane {self._membrane!r}: {int(added.sum())} node(s) of the remeshed membrane have "
                     "no twin where the pending move was prepared (vcell-fenics ADR 028 A1: the 3D refill keeps every "
                     "membrane node)"
@@ -904,7 +910,7 @@ class MovingPartition:
             best = np.argmin(off, axis=1)
             rows = np.arange(len(p))
             if float(off[rows, best].max()) > tolerance:
-                raise RuntimeError(
+                raise PendingMoveLost(
                     f"the moving membrane {self._membrane!r}: a remeshed membrane node lies "
                     f"{float(off[rows, best].max()):.3g} off the membrane where the pending move was prepared"
                 )

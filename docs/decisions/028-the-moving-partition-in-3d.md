@@ -1006,7 +1006,24 @@ most conservative reading; the measurements are in the tracker's progress log):
   supermesh kernel now assembles blocks of 16,384 new cells and sums the partial matrices (`core.supermesh.
   BLOCK_CELLS`): 1.82 GB there. No memory guard (A5 (b)).
 - **Decision 8's manufactured test** is a test only (`tests/test_moving_partition_3d.py`): the `mms/` harnesses have
-  no moving-partition runner.
+  no moving-partition runner. Its outside field converges at 1.27 (h 0.2 → 0.1; u 2.27, ρ 2.00), asserted only above
+  1: an open question, under investigation, a third level not yet run.
+
+**Code review (2026-12-13).** An independent reviewer read increment 1's code and found no blocking defect (A1, the
+transfers, the blocked assembly, the MPI collectives and the region tagging checked sound). Its findings, and what
+was done:
+1. The skeleton check compared triangles only: it now compares each triangle with its unordered region pair, so a
+   refill that swapped two domains is `SkeletonChanged`, not a later `RemeshLostMass` (tested).
+2. The orientation check's triple products were taken about the origin: now about the skeleton's lowest corner, so a
+   box far from the origin does not lose its volume to cancellation (tested at a shift of 1e6).
+3. A pending move's unmatched node raised a bare `RuntimeError`: now `PendingMoveLost`, a `MeshQualityError`, so the
+   runner reports "the moving partition failed".
+4. The child's 3600 s timeout is a parameter of `remesh_partition_3d` (default unchanged); the docstring says the
+   other ranks wait in the broadcast meanwhile.
+5. Collect the blocks' COO triplets and convert once: not done; holding every block's triplets until the end would
+   give back part of A5's saving, and the blocked sum is tested equal to the unblocked matrix.
+6. Tests tightened: ρ across the forced pending stride below 1e-10 (measured 1.1e-12); two ranks against one below
+   1e-9 (measured ≤ 1.2e-11); the manufactured rates of u and ρ above 1.8.
 
 ## References
 

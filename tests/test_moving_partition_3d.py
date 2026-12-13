@@ -206,6 +206,7 @@ def test_a_forced_pending_stride_completes_the_midpoint_rule_on_the_new_mesh() -
     assert distance.max() < 1e-12
     rho_gap = np.abs(done.fields["rho"].x.array - reference.fields["rho"].x.array[twin]).max()
     print(f"rho against the stride with no remesh: {rho_gap:.2e}")
+    assert rho_gap < 1e-10  # the membrane species' stride is exactly the one integrated (measured 1.1e-12)
     # the bulk residual: the remeshed stride's fields against the unremeshed ones projected onto its mesh (the regions
     # coincide, the membrane being where the reference put it)
     for name, sub in (("u", "cyto"), ("w", "ext")):
@@ -469,7 +470,10 @@ def test_a_manufactured_solution_on_both_sides_converges_through_remeshes() -> N
     coarse, fine = _manufactured_run(0.2, 4), _manufactured_run(0.1, 16)
     rates = {name: math.log2(coarse[name] / fine[name]) for name in coarse}
     print("manufactured, h = 0.2 / 0.1:", {k: f"{coarse[k]:.2e} → {fine[k]:.2e} (rate {rates[k]:.2f})" for k in coarse})
-    assert all(rate > 1.0 for rate in rates.values()), rates
+    assert rates["u"] > 1.8 and rates["rho"] > 1.8, rates
+    # the outside's rate is an open question (measured 1.27; the 2D twin's inside u ~1.25 at the same pair of h;
+    # under investigation, a third level not yet run): only bounded away from first order's floor here
+    assert rates["w"] > 1.0, rates
 
 
 # --- the membrane limits -----------------------------------------------------------------------------------------
@@ -607,7 +611,7 @@ def test_the_rotating_sphere_through_a_remesh_on_two_ranks_as_on_one(tmp_path: P
         assert distance.max() < 1e-9, (domain, distance.max())
         gap = np.abs(two.field(domain, variable, last) - one.field(domain, variable, last)[twin]).max()
         print(f"{variable}: two ranks against one, node by node: {gap:.2e}")
-        assert gap < 1e-6, (variable, gap)
+        assert gap < 1e-9, (variable, gap)  # measured ≤ 1.2e-11
         totals = two.stats(domain, variable)[:, 1]
         assert np.allclose(totals, totals[0], rtol=1e-12, atol=0.0), variable
 

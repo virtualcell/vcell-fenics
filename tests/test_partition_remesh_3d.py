@@ -104,7 +104,7 @@ def _rotating(omega: float = 3.0) -> MathDescription:
     )
 
 
-def _kinked(h: float = 0.1) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def _kinked(h: float = 0.1, kink: float = 1.6) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """The spike's kinked partition (the module docstring): points, tetrahedra, regions."""
 
     from netgen.csg import CSGeometry, OrthoBrick, Pnt, Sphere
@@ -119,7 +119,7 @@ def _kinked(h: float = 0.1) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     cells = np.array(elements["nodes"][:, :4], dtype=np.int64) - 1
     region = np.array(elements["index"], dtype=np.int64) - 1
     weight = np.clip(1.0 - np.abs(np.linalg.norm(x, axis=1) - 0.5) / 0.4, 0.0, 1.0)
-    x[:, 0] += 0.6 * x[:, 0] * weight * (x[:, 2] > 0.0)
+    x[:, 0] += (kink - 1.0) * x[:, 0] * weight * (x[:, 2] > 0.0)
     return x, cells, region
 
 
@@ -292,3 +292,20 @@ def test_a_partition_too_large_for_rank_0_is_refused_by_name(monkeypatch: pytest
     monkeypatch.setattr(p3, "_MAX_IMAGE_TETS", 100)
     with pytest.raises(p3.PartitionTooLarge, match="more than the 1e\\+02 one process may remesh"):
         p3.remesh_partition_3d(geometry, _ball_in_box(), h=0.4)
+
+
+def test_a_refill_that_swaps_two_regions_is_a_changed_skeleton() -> None:
+    # the same triangles with the regions beside them exchanged: caught by the skeleton check, not by a later total
+    x, cells, region = _kinked(0.3, kink=1.0)  # unmoved
+    boundary = p3.skeleton(x, cells, region)
+    material = (region + 1).astype(np.int32)
+    p3.check_skeleton_kept(boundary, x.copy(), cells, material)
+    with pytest.raises(p3.SkeletonChanged, match="regions beside them"):
+        p3.check_skeleton_kept(boundary, x.copy(), cells, (3 - material).astype(np.int32))
+
+
+def test_the_orientation_check_holds_far_from_the_origin() -> None:
+    # the triple products are taken about the skeleton's corner: a partition shifted by 1e6 is still consistent
+    x, cells, region = _kinked(0.3, kink=1.0)
+    x = x + 1.0e6
+    p3.check_orientation(p3.skeleton(x, cells, region), region, p3.tetrahedron_volumes(x, cells))

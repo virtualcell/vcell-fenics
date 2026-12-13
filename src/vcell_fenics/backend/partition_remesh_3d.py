@@ -227,9 +227,11 @@ def skeleton(x: Floats, cells: Ints, region: Ints) -> LabelBoundary:
 
 def check_orientation(boundary: LabelBoundary, region: Ints, cell_volume: Floats) -> None:
     """Each region's oriented boundary encloses exactly its cells' volume (the divergence theorem), or
-    `SkeletonInconsistent`."""
+    `SkeletonInconsistent`. The triple products are taken about the skeleton's lowest corner, not the origin: a
+    closed boundary's enclosed volume does not depend on the point, and a box far from the origin would otherwise
+    lose the volume to cancellation."""
 
-    p, e = boundary.points, boundary.elements
+    p, e = boundary.points - boundary.points.min(axis=0), boundary.elements
     term = np.einsum("ij,ij->i", p[e[:, 0]], np.cross(p[e[:, 1]], p[e[:, 2]])) / 6.0
     total = float(cell_volume.sum())
     for r in np.unique(region):
@@ -307,8 +309,9 @@ def refill_in_child(
     boundary: LabelBoundary, maxh: float, *, timeout: float = 3600.0, seconds: dict[str, float] | None = None
 ) -> tuple[Floats, Ints, NDArray[np.int32]]:
     """Netgen's fill of ``boundary`` (``maxh ≤ 0``: graded, no limit) in a spawned interpreter: the points, the
-    tetrahedra and each one's region tag (region + 1). Any failure is `NetgenChildFailed`. ``seconds`` receives the
-    child's timings."""
+    tetrahedra and each one's region tag (region + 1). Any failure, a child running past ``timeout`` seconds included,
+    is `NetgenChildFailed`. ``seconds`` receives the child's timings. Called on rank 0 only; under MPI the other ranks
+    wait meanwhile in the broadcast of rank 0's outcome (`realize._mesh_on_rank0`), up to ``timeout``."""
 
     domains = _domains(boundary)
     number = np.zeros(max(domains) + 1, dtype=np.int32)  # region r → its Netgen domain; a box face's outside → 0
@@ -394,12 +397,19 @@ def check_skeleton_kept(boundary: LabelBoundary, points: Floats, cells: Ints, ma
             f"Netgen moved or added a surface point of the moved partition (by {float(distance.max()):.3g}): the "
             "regions are no longer the old ones (vcell-fenics ADR 028 decisions 2 (a) and 3 (a))"
         )
-    old = {tuple(sorted(t)) for t in boundary.elements.tolist()}
-    new = {tuple(sorted(t)) for t in np.asarray(twin)[fresh.elements].tolist()}
+    # each triangle with the two regions beside it, so a refill that swapped two domains is caught here too
+    old = {
+        (tuple(sorted(t)), frozenset(pair))
+        for t, pair in zip(boundary.elements.tolist(), boundary.pairs.tolist(), strict=True)
+    }
+    new = {
+        (tuple(sorted(t)), frozenset(pair))
+        for t, pair in zip(np.asarray(twin)[fresh.elements].tolist(), fresh.pairs.tolist(), strict=True)
+    }
     if old != new:
         raise SkeletonChanged(
-            f"Netgen changed {len(old ^ new)} triangle(s) of the moved partition's skeleton (vcell-fenics ADR 028 "
-            "decisions 2 (a) and 3 (a))"
+            f"Netgen changed {len(old ^ new)} triangle(s) of the moved partition's skeleton, or the regions beside "
+            "them (vcell-fenics ADR 028 decisions 2 (a) and 3 (a))"
         )
     points[vertices] = boundary.points[np.asarray(twin)]
 
@@ -414,12 +424,14 @@ def remesh_partition_3d(
     h: float,
     compartments: Collection[str] | None = None,
     realized_min_dihedral: float | None = None,
+    child_timeout: float = 3600.0,
     comm: MPI.Comm = MPI.COMM_WORLD,
 ) -> tuple[MultiCompartmentGeometry, RemeshReport]:
     """A fresh mesh of the moved 3D partition from its own skeleton (the module docstring, items 1–5): every region
     and membrane kept exactly, the tetrahedra renewed. ``realized_min_dihedral`` is the realized mesh's smallest
-    dihedral angle (A3 (b)'s baseline; no check without it). Compartments as for `realize_multi_compartment`
-    (default: those ``geometry`` has). Collective; a failure raises the same named error on every rank."""
+    dihedral angle (A3 (b)'s baseline; no check without it). ``child_timeout`` bounds Netgen's child (seconds), for
+    which the other ranks wait (`refill_in_child`). Compartments as for `realize_multi_compartment` (default: those
+    ``geometry`` has). Collective; a failure raises the same named error on every rank."""
 
     report = RemeshReport()
     start = time.perf_counter()
@@ -443,7 +455,7 @@ def remesh_partition_3d(
         clock = time.perf_counter()
         report.smallest_area, report.fold_cos = precheck(boundary, region, tetrahedron_volumes(x, cells), h)
         report.seconds["pre-checks"] = time.perf_counter() - clock
-        points, new_cells, material = refill_in_child(boundary, maxh, seconds=report.seconds)
+        points, new_cells, material = refill_in_child(boundary, maxh, timeout=child_timeout, seconds=report.seconds)
         clock = time.perf_counter()
         check_skeleton_kept(boundary, points, new_cells, material)
         report.refill_tets = len(new_cells)
