@@ -435,6 +435,24 @@ subvolumes meet. Design: [ADR 012](../decisions/012-image-geometry-realization.m
 
 Newest first. One entry per landed step or notable finding.
 
+- **2026-12-13** — **ADR 028 increment 1: the third-level study and Jim's three decisions** (branch
+  `feat/028-increment-1`; ADR 028's implementation notes hold the numbers).
+  - **Found:** the manufactured both-sides test's outside rate (1.27) is the realized meshes'. The CSG fill is graded:
+    w's own interpolant converges at 1.39 and 1.56 on them, against 1.64 and 1.93 uniformly refined.
+  - **Found:** the membrane species' max error stalled near 5e-3 at h = 0.1 and 0.05. The cause is the front
+    `a * geom.normal`: the discrete vertex normal leaves each node's dilution rate wrong by up to 0.09–0.44 relative,
+    not falling with h. With the same motion as an x-expression the per-node rate is exact and ρ converges at 2. The
+    limitation predates increment 1.
+  - **Decided and built** (Jim, 2026-12-13):
+    - (b) a remesh keeps every compartment no moving surface bounds, bit for bit. Its nodes are held exactly in the
+      mesh motion; they had drifted about 6e-14 a move under the iterative extension solve.
+    - D (a) the manufactured test moves by a smooth non-uniform x-expression: u rate 2.08, ρ 2.02 (max) and 2.00
+      (L2), w 1.27.
+    - E (b) a native 3D front reading `geom.normal` with species on its membrane is refused by name. An issue for a
+      second-order 3D normal is drafted.
+  - **Open (question for Jim):** VCell's `normalX()/Y()/Z()` import as `geom.normal[i]`, so a VCell 3D front using
+    them has the same limitation; it is not refused.
+
 - **2026-12-12** — **ADR 028 increment 1 built: the 3D moving partition refilled from its own skeleton** (Jim's go,
   2026-12-12; branch `feat/028-increment-1`, not yet a PR). An analytic 3D partition with species on both sides of the
   moving membrane and on it now remeshes its tetrahedra instead of stopping at its first tangle, on any number of

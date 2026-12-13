@@ -1006,8 +1006,8 @@ most conservative reading; the measurements are in the tracker's progress log):
   supermesh kernel now assembles blocks of 16,384 new cells and sums the partial matrices (`core.supermesh.
   BLOCK_CELLS`): 1.82 GB there. No memory guard (A5 (b)).
 - **Decision 8's manufactured test** is a test only (`tests/test_moving_partition_3d.py`): the `mms/` harnesses have
-  no moving-partition runner. Its outside field converges at 1.27 (h 0.2 → 0.1; u 2.27, ρ 2.00), asserted only above
-  1: an open question, under investigation, a third level not yet run.
+  no moving-partition runner. Its outside field's rate (1.27 at h 0.2 → 0.1) is explained by the third-level study
+  below.
 
 **Code review (2026-12-13).** An independent reviewer read increment 1's code and found no blocking defect (A1, the
 transfers, the blocked assembly, the MPI collectives and the region tagging checked sound). Its findings, and what
@@ -1024,6 +1024,51 @@ was done:
    give back part of A5's saving, and the blocked sum is tested equal to the unblocked matrix.
 6. Tests tightened: ρ across the forced pending stride below 1e-10 (measured 1.1e-12); two ranks against one below
    1e-9 (measured ≤ 1.2e-11); the manufactured rates of u and ρ above 1.8.
+
+**The third level of the manufactured test (2026-12-13, measured; scratch scripts, not committed).**
+- At h = 0.2 / 0.1 / 0.05 (strides 4 / 16 / 16), with the forced remesh: u 9.84e-2 / 2.04e-2 / 5.80e-3 (rates 2.27,
+  1.82); w 2.90e-2 / 1.21e-2 / 3.97e-3 (1.27, 1.61); ρ (max) 2.02e-2 / 5.05e-3 / 5.03e-3 (2.00, 0.01).
+  - 64 strides at h = 0.1 changed none of them by more than 4 %.
+- **w is the meshes', not the solver's.** The realized CSG meshes are graded with no `maxh`: the outside's longest edge
+  is 0.54, 0.41, 0.21. w's own P1 interpolant converges at only 1.39 and 1.56 on them, against 1.64 and 1.93 on
+  uniformly refined meshes. The solver's w stays 1.3–1.45 times the interpolant.
+  - The remesh adds 2–5 % to w's error; a run with no remesh has the same error.
+- **ρ's stall is the discrete normal, a pre-existing limitation, not increment 1's.**
+  - The front was `a * geom.normal`. Moving the nodes by `BoundaryNormal` (the area-weighted facet normal, normalized
+    at each node) makes each node's dilution rate wrong by O(1) relative: largest 0.44, 0.09, 0.34 on the realized
+    meshes, 0.11–0.14 on icospheres, not falling with h.
+  - ρ's error correlates −0.93 to −0.96 with that per-node error from the first strides.
+  - With the smooth field a·x/|x| evaluated at the nodes, the per-node rate is exact (6e-7, the Δt alone). ρ then
+    converges at 2 (two strides: 6.9e-4 / 2.35e-4 / 5.5e-5; t = 0.5: 1.21e-2 / 3.07e-3).
+  - This is evolving-surface FEM's condition (Dziuk–Elliott): nodes moved by the smooth velocity sampled at the nodes.
+  - The code is on `main` (`boundary_normal.py`, 5382f47; the moment carry, ADR 015).
+
+**Decisions after that study (Jim, 2026-12-13, "as recommended").**
+- **(b) Static compartments are kept.**
+  - A remesh refills a compartment if and only if a moving surface bounds it (`partition_remesh_3d.refilled_regions`,
+    written for any number of moving membranes; the partition runs one).
+  - Every other compartment keeps its tetrahedra and coordinates bit for bit, and its species are copied. Netgen fills
+    only the refilled regions, the kept ones' surfaces being fixed walls. The two meshes are stitched on their shared
+    nodes, which are bit for bit the same. The whole stitched skeleton, region pairs included, is checked against the
+    old one.
+  - The mesh motion holds every node of a static region exactly. The triggers (the volume ratio, the dihedral angle and
+    its as-realized baseline) read only the refilled regions.
+  - Measured before the change: a static nucleus's nodes drifted by about 6e-14 per move (3.8e-13 after six). The
+    iterative extension solve met its Dirichlet values only to its tolerance. Held nodes and the front now take their
+    values exactly after the solve (3D).
+  - **Follow-up, option (c):** refill each connected region separately, so a moving membrane's far side is not refilled
+    with its near side.
+- **D (a): the manufactured both-sides test moves the membrane by a smooth, non-uniform radial field.** The field is
+  v = a(1 + ε z/|x|) x/|x|, an x-expression. Its exact surface divergence is in the membrane's source. A fast test
+  records the `geom.normal` limitation.
+  - Measured at h 0.2 → 0.1: u 3.28e-2 → 7.76e-3 (rate 2.08); ρ max 1.67e-2 → 4.12e-3 (2.02); ρ L2 6.84e-3 → 1.71e-3
+    (2.00); w 2.91e-2 → 1.21e-2 (1.27, the meshes').
+- **E (b): a native 3D front reading `geom.normal` with species on its membrane is refused by name**
+  (`runner._refuse_a_3d_normal_law_with_membrane_species`), on every path.
+  - The issue for a second-order 3D vertex normal is to come.
+  - Native models only, as decided. **But VCell's `normalX()/normalY()/normalZ()` are imported as `geom.normal[i]`**
+    (`tests/test_simtask.py`), so a VCell 3D front using them has the same limitation and is not refused. This is a
+    question for Jim.
 
 ## References
 
@@ -1069,6 +1114,10 @@ was done:
   doi:10.1016/j.jcp.2007.11.023.
   - *Not read; cited from memory,* its details unverified.
   - *Use:* option 4 (c), a tangential motion with good mesh properties, not recommended.
+- **[Dziuk & Elliott 2007]** Dziuk G, Elliott CM. Finite elements on evolving surfaces. *IMA J. Numer. Anal.*
+  27(2):262–292 (2007). doi:10.1093/imanum/drl023.
+  - *Not read here; cited from memory,* details unverified.
+  - *Use:* the condition the third-level study found decisive, nodes moved by the smooth velocity sampled at the nodes.
 - **[Van Oosterom & Strackee 1983]** The solid angle of a plane triangle. *IEEE Trans. Biomed. Eng.* BME-30(2):125–126.
   - *Not read here;* second hand through `membrane_shape.py` (21–23).
   - *Use:* the 3D shape check that decision 7 keeps.
