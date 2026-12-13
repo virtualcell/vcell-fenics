@@ -196,6 +196,11 @@ never pre-warmed, and a run exactly as SlurmProxy writes it (`--bind …:/simdat
 --env TMPDIR=/solvertmp`, a bare `vcell-fenics`, container paths, a trailing `-tid 0`), which must leave
 the cache in the scratch bind.
 
+A 3D moving partition (species outside a moving membrane or on it) remeshes by running Netgen's refill in a
+spawned child process (vcell-fenics ADR 028 decision 1.1): the arrays go to and from it through a temporary
+directory under `$TMPDIR` (Python's `tempfile`; `/tmp` without it), removed after each remesh. Both CI shapes
+run `examples/models/rotating_sphere3d_*.yaml` long enough to remesh.
+
 ## Choosing the discretisation
 
 Defaults are deliberately conservative rather than accurate, and the run header prints what

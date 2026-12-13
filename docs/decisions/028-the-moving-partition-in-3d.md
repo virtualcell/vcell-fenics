@@ -978,6 +978,36 @@ logs and the source. Each finding was checked here before it was acted on.
 - **[Farrell & Maddison 2011]**, **[Jiao & Heath 2004]**, **[Schöberl 1997]**: as in the References below, for the
   planar supermesh kernel, the common-refinement surface transfer and the refill.
 
+## Implementation notes (increment 1, 2026-12-12)
+
+Increment 1 is built as decisions 1–8 and A1–A5 say, with these deviations and choices the note left open (each the
+most conservative reading; the measurements are in the tracker's progress log):
+
+- **Decision 2 (a), the bulk transfer:** `transfer_compartment`'s rule (the consistent projection, the lumped
+  variant for a non-negative field it would make negative, the `1e-12` total check), run through
+  `core.supermesh_transfer_3d.Transfer3D` for its rank-0 gather and scatter, built with `correction=False` and
+  applied with `conserve=False`: no sliver correction, since the compartments do not change (a new keyword; the
+  single-domain path is unchanged).
+- **Decision 6 (b), the gather:** every rank sends its owned part of the **whole parent** (nodes by input index,
+  cells, regions) to rank 0, which extracts the skeleton there, rather than each rank sending its skeleton
+  triangles: the same skeleton in a canonical order whatever the partition, at the cost of gathering the
+  tetrahedra (bounded by `_MAX_IMAGE_TETS`). **The 2D partition stays serial:** its skeleton, its compartment and
+  membrane transfers read local arrays only, and lifting them is not part of this increment.
+- **The kept skeleton's coordinates** are given back bit for bit after the refill (a guard; the child's round trip
+  was measured exact).
+- **Decision 4 (b), the 3D contact stop:** a self-gap partner is a vertex along the normal (either way) whose own
+  normal points back (cosines 0.8, as `local_thickness`), the gap measured exactly to the partner's incident
+  triangles; to another membrane, vertex to triangle both ways (an edge–edge closest pair is not searched). `g₀` and
+  `δ` are measured on the realized partition and kept across remeshes, as the membrane baseline is.
+- **A3, the quality floor:** the stop fires below `max(0.5 × q_built, 0.1)`.
+- **A1 (a′)** is applied to the prescribed front (2D and 3D). A moving cell's pending half-move (ADR 024) is
+  unchanged (forward Euler from a fresh solve).
+- **A5:** the re-measured peak exceeded 2 GB at 137k tetrahedra (2.76 GB, the transfer adding 1.36 GB), so the
+  supermesh kernel now assembles blocks of 16,384 new cells and sums the partial matrices (`core.supermesh.
+  BLOCK_CELLS`): 1.82 GB there. No memory guard (A5 (b)).
+- **Decision 8's manufactured test** is a test only (`tests/test_moving_partition_3d.py`): the `mms/` harnesses have
+  no moving-partition runner.
+
 ## References
 
 - **This repository** at `fcdf62b`: `backend/moving_partition.py`, `backend/partition_remesh.py`,

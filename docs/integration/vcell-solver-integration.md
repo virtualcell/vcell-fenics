@@ -372,6 +372,8 @@ the application added to the user's BioModel.
 | 3M2 | **3D remeshing** (`backend/remesh_3d.py`): the deformed region rebuilt implicitly — a lattice at h/2, inside/outside by point location, the signed distance to the old boundary; SurfaceNets projected onto it; Netgen fills the surface directly (its STL resampler hung/segfaulted on the motion-degraded surface). The volume is restored exactly after each rebuild (corner-cutting lost 3.5–6 % per remesh, compounding). Thin places refine the (global) rebuild to thickness/3, down to h/2; thinner is a `PinchOffError` — a clean stop with "a finer h runs further", not a Netgen crash. The transfer: non-matching interpolation + global mass rescale. A relative sliver trigger (the smallest dihedral angle down to a quarter of the fresh mesh's). | ✅ #177 |
 | 3M3 | **Verification**: mass (1e-12 across remeshes), exact volume at remeshes, the **mid-plane against the exact waist motion** (`cross_validation/furrow3d_midplane.py`: at z = 0 the ring is the 2D furrow's field, and the waist obeys sinh(x/5) = sinh(√30/5)·e^{−t/5}). The 3D waist converges with h but lags (+0.36 µm at t = 5, h = 0.6; 2D: 0.015): the 0.5 µm groove needs h ≲ 0.2 or local surface refinement. The remesh snaps its new boundary onto the old surface (halves the early error). The hand-built fixture replaced by the task VCell generates for "Furrow 3D" (`furrow3d_SimID_516481304_0__0`). The 3D MMS plan (`mms/README.md`). Docs. | ✅ #178 |
 | V-3D | **VCell** (virtualcell/vcell, branch `fenicsx/mb-3d`): `MembraneSubDomain.velocityZ` (VCML, XML `<Velocity><Z>`, compare), `DiffEquMathMapping` generates it for 3D, FEniCSx runs 3D moving boundaries, the native Moving Boundary solver (x/y-only input) refuses 3D. The kinematics table shows Z on 3D geometries. "Furrow 3D" authored in the `movingboundary_cleavage_furrow` BioModel (sphere, ring, FEniCSx, 12 s, 31³) and Quick Run: 8 remeshes, mass exact, the viewer shows the sphere pinched into two lobes. Default image `sha-223b767`; vcell-fluxcd #56 re-pinned. | ✅ vcell #2097 |
+| 3P1 | **The 3D moving partition, increment 1** (ADR 028): species outside the moving membrane or on it, analytic geometries; the tetrahedra refilled from the partition's own skeleton (Netgen in a spawned child, rank 0 under MPI), exact transfers, the pending half-move completed by the midpoint rule (A1); the moving membrane's triangles kept, a front that degrades them stopped by name (the 3D furrow at t = 3.45, h = 1). 3D images still refused. | 🚧 branch `feat/028-increment-1` |
+| 3P2 | **Increment 2:** the moving membrane remeshed (A6 (c2)), a conservative surface transfer, the per-compartment sliver transfer; then the 3D image refusal lifted here and in VCell. | ⏳ |
 
 Findings so far:
 - **The first cluster run failed at a remesh (2026-09-25), and the remesh now falls back.** The 3D furrow
@@ -432,6 +434,55 @@ subvolumes meet. Design: [ADR 012](../decisions/012-image-geometry-realization.m
 ## Progress
 
 Newest first. One entry per landed step or notable finding.
+
+- **2026-12-12** — **ADR 028 increment 1 built: the 3D moving partition refilled from its own skeleton** (Jim's go,
+  2026-12-12; branch `feat/028-increment-1`, not yet a PR). An analytic 3D partition with species on both sides of the
+  moving membrane and on it now remeshes its tetrahedra instead of stopping at its first tangle, on any number of
+  processes; the moving membrane's own triangles are kept, so a front that degrades them stops by name.
+  - **Built:** `backend/partition_remesh_3d.py` (the whole parent gathered to rank 0, the skeleton, A4's pre-checks
+    as named stops, Netgen in a spawned child `backend/netgen_child.py` under `$TMPDIR`, the skeleton kept exactly,
+    A3 (b)'s fresh-dihedral stop, `Transfer3D` without its sliver correction for the bulk, identity for the
+    membranes, both gathered); `backend/partition_front_3d.py` (A3's membrane limits, the 3D contact stop, the
+    baseline carried across remeshes); `moving_partition` (the relative dihedral trigger, A1's `PendingMove`);
+    `runner` (`can_remesh` for 3D under MPI, the per-remesh log: trigger, sizes, times, rank 0's memory). The 2D
+    partition gets A1 too; its remesh stays serial. Deviations: ADR 028's "Implementation notes".
+  - **A7 1, the pending stride (A1):** the rotating sphere (ω = 3, Δt = 0.05) to t = 2, radius read at stride ends:
+    **+2.53e-3 at h = 0.15** (8 remeshes, 4 pending) **and at h = 0.1** (9, 8 pending), exactly the midpoint rule's
+    own `(√(1 + θ⁴/4))^40 − 1 = 2.53e-3`, no step at a pending remesh (spike S1: +4.8 % and +2.5 %). Totals over the
+    run within 8.4e-14. One forced pending stride (h = 0.2): totals kept across the pending move (1e-12, asserted), the
+    membrane where the stride with no remesh puts it to 2.2e-13 (ρ to 1.1e-12); the bulk residual is the outside's,
+    relative L2 3.0e-3 (largest 2.7e-2 of its maximum), the inside's 5.1e-13 (a rigid rotation extends exactly). 2D,
+    the rotating disk (ω = 5, h = 0.12, to t = 1.5, 5 pending remeshes): 4.88e-4 a stride, the midpoint rule's level;
+    with forward Euler's pending half +1.6e-2 at each pending remesh (7.4e-2 by t = 1.2).
+  - **A7 2, the grading (A2):** refills against the realization: the unmoved CSG ball 1,406 → 1,384 (h = 0.3) and
+    4,334 → 4,351 (h = 0.2); the rotating sphere 7,393 → 7,289–7,430 (h = 0.15; spike 8.3–8.6k) and 24,954 →
+    24,813–25,240 (h = 0.1; spike 43.6–48.0k); the furrow 188,282 → 187,940 at h = 0.45 (spike 457k; refill 8.6 s
+    against 23.3 s, of which Netgen 7.0 s). S1 re-measured on the graded refills: a remesh every 0.15–0.25, 7 of 8
+    (h = 0.15) and 8 of 9 (h = 0.1) by the dihedral trigger, the rest by the volume ratio, no loop; fresh smallest
+    dihedrals 14.5° realized then 15.0–19.6° (h = 0.15), 14.8° then 14.5–19.8° (h = 0.1). Wall 146 s and 328 s (spike
+    245 s and 480 s), peak RSS 0.88 and 1.32 GB.
+  - **A7 3, memory (A5):** the furrow at h = 0.5 (137k tetrahedra) peaked at 2.76 GB on rank 0, the transfer adding
+    1.36 GB (1.35 before the remesh, 1.40 after the refill), over A5's 2 GB at ≤ 150k. So the supermesh kernel now
+    assembles blocks of 16,384 new cells (`core.supermesh.BLOCK_CELLS`): 1.82 GB there (transfer 4.9 → 5.2 s), and
+    **1.96 GB at 188k** (h = 0.45; 4.25 GB before; per remesh: gather 0.1 s, skeleton 0.4 s, pre-checks 0.04 s, child
+    7.2 s, tags and submeshes 0.5 s, transfer 7.3 s). The 500k case of decision 8 is not run.
+  - **A7 4, MPI:** the rotating sphere at h = 0.2 to t = 0.6 on two ranks (two remeshes, each new parent split
+    2,189 / 2,190 and 2,361 / 2,354 cells) against one, node by node: u 1.2e-11, w 9.8e-12, ρ 6.4e-12; totals to
+    1e-12. The kinked skeleton forced past the pre-checks under `mpiexec -n 2`: Netgen's child died by signal 10
+    (signal 6, after "more elements on face", in a serial run of the same skeleton; the spike saw 6, 10 and 11), both
+    ranks raised `NetgenChildFailed` and exited 0.
+  - **A7 5, a nested static compartment:** a nucleus inside a cell translating at 0.5 (h = 0.15): its membrane's
+    coordinates and species bit for bit across the remesh; its bulk species' total to 1e-12, its values changed by up
+    to 9.8e-5 (the nucleus is refilled too); the run stopped by name at t = 0.4 on contact with the nucleus.
+  - **Also measured:** the manufactured solution on both sides of an expanding sphere (a space-varying Robin
+    coefficient outside, one forced remesh, t = 0.5), h = 0.2 → 0.1 with 4 → 16 strides: u 9.8e-2 → 2.0e-2 (rate
+    2.27), the outside's w 2.9e-2 → 1.2e-2 (1.27), ρ 2.0e-2 → 5.1e-3 (2.00). The furrow (h = 1) stops by name at
+    **t = 3.45** by the quality test (0.447 < 0.45), after 3 remeshes, as A3 derived. An expanding sphere (R₀ = 0.3,
+    h = 0.2) stops at t = 0.6, R/R₀ = 2.0, by the longest edge. A 3D image membrane (voxels h/2) as built: edges
+    0.23 h–1.5 h, quality 0.375; no limit fires. The kink is refused first by the orientation check, its fold reads
+    cos −1.000 with one orientation per surface.
+  - **Not done:** the Apptainer `--containall` runs of the child (CI smoke (c) and (d) now run the 3D rotating sphere
+    to its first remesh; not run locally); the 500k-tetrahedra case.
 
 - **2026-12-12** — **ADR 028 Amendment 1 accepted: what spikes S1–S5 settled** (Jim's request; reviewed once;
   nothing changes until Jim accepts it). Evidence: branch `spike/028-3d-partition` (`d114fc0`, not for merge), its

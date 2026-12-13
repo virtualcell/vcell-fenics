@@ -233,6 +233,7 @@ traces; matrix-free Newton when membrane species are present).
 | `diagnostics.py` | `SolveError`, `NonlinearTermError`, preflight and solver-failure messages |
 | `multi_compartment.py` | the multi-compartment solver: `realize_multi_compartment` (a submesh per compartment and membrane) and `integrate_multi_compartment` — any number of compartments and membranes, membrane species, region variables |
 | `ale.py`, `remesh_3d.py` | the ALE remesh-and-continue driver (2D membrane, 2D bulk, 3D bulk); the 3D re-tetrahedralisation with its fallback ladder and exact-volume restore |
+| `moving_partition.py`, `partition_remesh.py`, `partition_remesh_3d.py`, `partition_front_3d.py`, `netgen_child.py` | a moving membrane of the multi-compartment partition (ADRs 014–016, 026–028): the move, the 2D remesh from the skeleton (serial), the 3D refill from the skeleton (rank 0, Netgen in a spawned child), the 3D front's limits and contact stop |
 | `coupled.py` | one bulk + one surface, `trace(·)`-coupled through `assemble()` (§1.6.6) |
 | `interface_coupled.py` | the older two-compartment (`integrate_interface_coupled`) and two-compartment-plus-membrane (`integrate_membrane_coupled`) solvers, backward Euler and method of lines |
 | `weakform.py`, `unknown_motion.py` | the weak-form escape hatch; mechanics-driven membrane motion with the projected mean-curvature vector |
