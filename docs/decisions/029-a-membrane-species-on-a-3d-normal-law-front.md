@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-13, revised the same day after one independent review (3 major, 1 minor–major, 5 minor findings and
 a list of missing decisions; addressed below)
-**Status:** Proposed, reviewed once. Asked for by Jim on 2026-12-13: fix the cause of the O(1) local dilution error
+**Status:** Accepted (Jim, 2026-12-13): decisions 1–9 as recommended — 1 (b), 2, 3, 4, 5 (the 1-ring quadratic fit and its failure policy), 6, 7 (VCell's 3D normal laws with membrane species refused until this lands), 8, 9 (`geom.mean_curvature` left unbound). Reviewed once. Asked for by Jim on 2026-12-13: fix the cause of the O(1) local dilution error
 on a 3D membrane that moves by `s · geom.normal`, rather than keep refusing such models.
 
 **Builds on:**
@@ -146,6 +146,14 @@ structural, decision 1). No non-spherical case was time-stepped; decision 6 make
 ## Decisions
 
 1. **The species' material velocity on a 3D normal-law front.**
+   *What this decision does and does not decide* (added at acceptance, after Jim's question of 2026-12-13): the O(h)
+   error of today's area-weighted normal at irregular nodes (valence 5 or 7, where the facet normals' errors do not
+   cancel) is the defect, and **every option below except (a) removes it** by giving the species a second-order normal
+   (a quadratic fit is O(h²) whatever the valence, given ≥ 5 points). The choice between (b) and (c) decides only how
+   the *nodes* move: with the fitted normal too (b), or with today's normal and the tangential difference transported
+   out of the species (c); the species' accuracy is the same (*measured*, the experiments above). What remains after
+   the fit is the per-node rate's O(h) floor that even the exact normal has on a curved P1 surface (*measured* on the
+   ellipsoid icospheres, ≈ first order), which converges, unlike today's stall.
    - **(a) An ALE split with a P0 normal-only `v`** (`s_K n_K` per facet; the nodes keep `s·n_area`). *Measured:*
      O(1), non-converging; needs a DG0 `v`. Rejected.
    - **(b) A second-order vertex normal, `v = w`:** `geom.normal` on a 3D moving membrane becomes the normal of a
