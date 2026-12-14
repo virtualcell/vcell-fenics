@@ -20,6 +20,10 @@ step's own increments, and its limit (a drift changing `F` between the halves re
 learned (the stiffness rising faster than it is learned), or below `1e-6·t_final`, stops the run by name
 (`StepGuardExhausted`, decision 6).
 
+**Where it runs** (Jim, 2026-12-14): the runner guards every moving-cell run; a direct call of the solver
+(`integrate_multi_compartment`, `integrate_moving_cell`) given no guard runs `StepGuard.off`, the stride at the
+requested step as before ADR 030.
+
 References: [Hairer 1993] Hairer, Nørsett, Wanner, *Solving Ordinary Differential Equations I*, 2nd ed., Springer
 (the stability function); [Hairer–Wanner 1996] Hairer, Wanner, *Solving Ordinary Differential Equations II*, 2nd
 ed., Springer, §IV.2 (stiffness detection from the step's increments). Both cited second hand, as ADR 030 does.

@@ -385,7 +385,13 @@ def test_the_cli_moves_a_cell_with_its_species(tmp_path: Path) -> None:
     assert centroid is not None and centroid.shape == (3, 2)
     totals = _totals(bundle)
     assert np.abs(totals / totals[0] - 1.0).max() < 1e-11
-    assert run["moving_membrane"] == "pm" and run["strides"] == 2 and run["solves"] == 5 and run["remeshes"] == 0
+    # The step guard (ADR 030) splits the two requested strides: E3's front at Δt = 0.05 reads ẑ ≈ −1.85 (λ ≈ −37),
+    # past z_max = 1.8, so the first stride is rejected and redone at 1/λ̂, and one accepted stride (ẑ < −1) shrinks
+    # the next. Measured 2026-12-14: 5 strides (the smallest 0.0167), 12 solves (two per attempt,
+    # one per output; the redo reuses vⁿ, which reads no step without a tension).
+    assert run["moving_membrane"] == "pm" and run["strides"] == 5 and run["solves"] == 12 and run["remeshes"] == 0
+    assert run["strides_rejected"] == 1 and run["strides_shrunk"] == 1
+    assert run["dt_requested"] == 0.05 and run["dt_effective"] == pytest.approx(0.02)
     assert run["scheme"] == moving_cell.SCHEME and run["steps"] > 0
     assert run["time_integration"] == "method_of_lines" and "rtol" in run
 
@@ -397,7 +403,9 @@ def test_the_persistent_integrator_is_not_used_on_a_moving_cell(
     ignored, as on the prescribed-front route."""
     _, run = _cli(tmp_path, _front(), "--h", "0.3", "--dt", "0.05", "--t-final", "0.05", "--persistent-integrator")
     assert "on a moving cell each mesh move remaps the species" in capsys.readouterr().err
-    assert run["strides"] == 1
+    # The step guard (ADR 030) splits the one requested stride: E3's front at Δt = 0.05 reads ẑ ≈ −1.85 (λ ≈ −37),
+    # past z_max = 1.8, so it is rejected and redone as two of 0.025 (measured 2026-12-14)
+    assert run["strides"] == 2 and run["strides_rejected"] == 1 and run["dt_effective"] == pytest.approx(0.025)
 
 
 def test_a_stride_interrupted_by_a_remesh_finishes_on_the_new_mesh(

@@ -234,7 +234,9 @@ from an instrumented re-run that logged every prepared move (the rows marked †
      `dt_requested`.
    - **The helpful stop:** a prescribed front forced to tangle names its step and a `Δt` (decision 5).
    - **Unchanged:** ADR 023's E3 tests (*checked*: `λ` −30.6 and −26.7, 023 line 91; transient `Δt` ≤ 0.0125 and
-     `t = 1` at 0.01, 023 lines 254–256, so `|z|` ≤ 0.38), and ADR 024's tests.
+     `t = 1` at 0.01, 023 lines 254–256, so `|z|` ≤ 0.38), and ADR 024's tests. *Corrected in the implementation
+     notes:* the `|z|` ≤ 0.38 bound covers E3's order tests only; ADR 024's tests run E3's front at `Δt = 0.05`, where
+     `ẑ ≈ −1.85`, so the guard changes those that run through the runner.
    - *Recommendation: yes.*
 
 ## Not decided here
@@ -320,7 +322,9 @@ open are listed here.
   rejected: bit for bit the stride before this ADR), and `runner.run_model` always passes an active guard. Two ADR 024
   tests that go through the CLI at `Δt = 0.05` assert the requested stride count and now fail
   (`test_the_cli_moves_a_cell_with_its_species`, `test_the_persistent_integrator_is_not_used_on_a_moving_cell`);
-  left unedited for Jim (*question 1*).
+  Jim's decision (2026-12-14, as recommended): direct calls stay unguarded by default and the runner always guards;
+  the two CLI tests keep `Δt = 0.05` and assert the guarded stride counts and the summary's record of the split
+  (5 strides with one rejected and one shrunk; 2 with one rejected).
 - **The floor's `λ̂`** (decision 2, "a rejection at a step at or below `z_target/(4λ̂)`"): read as `λ̂₁`, the bound the
   current chain of rejections first learned (reset by an accepted stride). With `λ̂` after the rejection's own update
   the condition can never hold (`λ̂Δt > z_max` then), and with `λ̂` before it, only when the step was already four
