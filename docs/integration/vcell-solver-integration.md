@@ -433,6 +433,16 @@ subvolumes meet. Design: [ADR 012](../decisions/012-image-geometry-realization.m
 
 Newest first. One entry per landed step or notable finding.
 
+- **2026-12-13** — **ADR 029 accepted: a membrane species on a 3D normal-law front** (Jim's choice to fix the cause;
+  reviewed once).
+  - **The defect:** a 3D front moving by `s · geom.normal` moved its nodes by the area-weighted vertex normal. That
+    normal is O(h) wrong at valence-5/7 nodes, so the membrane species' per-node dilution was off by 9–44 %, not
+    falling with h (found by ADR 028 increment 1's third-level convergence study).
+  - **The fix:** `geom.normal` on a 3D moving membrane becomes a 1-ring quadratic-fit normal (O(h²) at any valence),
+    for the species and the nodes alike (v = w), with structural fallbacks and an h·κ warning. Measured per-node rate
+    error: sphere 1.1e-2 / 1.2e-3 / 5.4e-4 against today's 0.44 / 0.09 / 0.34.
+  - **Until it lands:** VCell's 3D normal laws (`normalX/Y/Z`) with membrane species are refused like native ones.
+  - **Verification:** a rigidly translating ellipsoid with a manufactured species (the non-spherical case).
 - **2026-12-12** — **ADR 028 Amendment 1 accepted: what spikes S1–S5 settled** (Jim's request; reviewed once;
   nothing changes until Jim accepts it). Evidence: branch `spike/028-3d-partition` (`d114fc0`, not for merge), its
   `spike/028/NOTE.md` and logs.
