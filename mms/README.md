@@ -142,8 +142,22 @@ phase of the authoring workflow shared this blind spot — it is corrected here.
 `make_disk_membrane_geometry` builds the circle with `npts = max(128, ceil(2πR/h))`, so every `h ≳ 2πR/128 ≈
 0.049` (R=1) yields the *same* 128-node membrane — an h-only static sweep at `[0.2, 0.1, 0.05]` then measures
 a single mesh and reports order ≈ 0 (a fixture artifact, not a solver defect; `membrane_static_diffusion` was
-tripped by it and now uses `[0.04, 0.02, 0.01]` → 158/315/629 nodes, order 1.99). Moving membrane cases are
-unaffected — they refine dt ∝ h², so the order comes from the temporal refinement regardless of the mesh.
+tripped by it and now uses `[0.04, 0.02, 0.01]` → 158/315/629 nodes, order 1.99). **Moving membrane cases
+are affected too** (corrected 2026-12-14): refining dt ∝ h² on a single 128-node membrane measures only how
+large the time error is beside a fixed spatial floor. `membrane_expansion_dilution` at `[0.2, 0.1, 0.05]`
+read 1.88 while backward Euler's forward-Euler move made the time error large, and 1.46 once ADR 027's
+explicit midpoint move cut it about five-fold, its error lower at every level (L∞ 3.1e-4 / 9.4e-5 / 4.1e-5
+against v0.3.0's 2.0e-3 / 5.2e-4 / 1.5e-4; the floor ≈ 2.2e-5 is the same at any `h ≥ 0.05`, measured). It
+now uses the sub-floor `[0.04, 0.02, 0.01]`: order 2.00.
+
+**The same trap on a bulk disk** (2026-12-14). `moving_bulk_expansion_diffusion` ran on the re-meshed `disk`
+at `[0.1, 0.07, 0.05]`, whose spatial L∞ order is only ≈ 1.3 (at a fixed dt, h 0.1 → 0.05: 1.96e-3 → 8.2e-4
+now, 2.04e-3 → 8.1e-4 at v0.3.0, measured). Its method-of-lines order, 1.60 at v0.3.0, was propped up by the
+coarse level's time error; ADR 027's midpoint move cut that error (L2 1.58e-3 / 9.3e-4 / 5.4e-4 against
+1.93e-3 / 1.09e-3 / 6.1e-4) and the order read 1.39. On a `nested_disk` (`base_h: 0.2`, `[0.2, 0.1, 0.05]`)
+it is 1.85 (method of lines) and 1.92 (backward Euler). A moving case's order is the spatial order only when
+the spatial sweep is clean: a mesh that does not refine with `h`, or refines unevenly, lets the time error's
+size set the measured order.
 
 **Real gotcha that survived: the moving Dirichlet-BC refresh.** `step()` moves the mesh but does **not**
 re-evaluate a position-dependent Dirichlet BC `g(x)` at the moved boundary unless `set_time` is called — so
