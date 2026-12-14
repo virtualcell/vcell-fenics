@@ -355,8 +355,9 @@ def test_a_nested_static_compartment_is_kept_bit_for_bit_until_the_cell_reaches_
 #
 # The membrane moves by a smooth, non-uniform radial field given as an expression of x, v = s(θ) x/|x| with
 # s = a (1 + ε cos θ), cos θ = z/|x|: each point keeps its ray, r(θ, t) = R₀ + s(θ) t, so the nodes stay on the exact
-# surface. (Not `a * geom.normal`: the discrete vertex normal's O(h) error makes each node's dilution rate O(1) wrong,
-# so ρ's max error stalled near 5e-3 at h = 0.1 and 0.05; recorded by `test_partition_remesh_3d`'s limitation test.)
+# surface. (Not `a * geom.normal`: the area-weighted vertex normal's O(h) error made each node's dilution rate O(1)
+# wrong, so ρ's max error stalled near 5e-3 at h = 0.1 and 0.05. With ADR 029's fitted normal, the normal-law twin of
+# this test is `test_fitted_normal_3d`'s expanding sphere.)
 # On that surface, with N = √(r² + (aεt)² sin²θ), the outward normal is n = α e_r + β e_θ, α = r/N, β = aεt sinθ/N, and
 # the surface divergence of v (any extension: ∇·v − n·(∇v)n, ∇·v = 2s/r) is
 #   ∇_Γ·v = [2s + (aε)² t r sin²θ/N² − (aεt)² s sin²θ/N²] / r,
@@ -706,33 +707,16 @@ def test_the_netgen_child_aborting_under_mpi_stops_both_ranks_by_name(tmp_path: 
         assert f"rank {rank}: NetgenChildFailed: Netgen's refill of the moved partition ended with" in result.stdout
 
 
-def test_a_native_3d_front_reading_the_normal_with_membrane_species_is_refused(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    # Jim, 2026-12-13, E (b): the discrete normal's dilution is wrong by O(1) at some nodes in 3D (see
-    # test_partition_remesh_3d's known-limitation test); refused by name before anything is realized
+def test_a_native_3d_front_reading_the_normal_with_membrane_species_now_runs(tmp_path: Path) -> None:
+    # Inverted by vcell-fenics ADR 029 decision 8: this model was refused (Jim, 2026-12-13, E (b); and VCell's
+    # normalX()...normalZ() with it, decision 7) while the 3D discrete normal made the dilution O(1) wrong at some
+    # nodes.
+    # The front now moves by the 1-ring quadratic fit's normal, and the run keeps the membrane species' total.
     math_text = _ROTATING.replace('"3.0 * [-geom.x[1], geom.x[0], 0.0]"', '"0.2 * geom.normal"')
     argv = _argv(tmp_path, math_text, _GEOMETRY, "--h", "0.3", "--dt", "0.05", "--t-final", "0.1")
-    assert main([*argv, "--out", str(tmp_path / "out")]) != 0
-    assert "carries species and its velocity reads geom.normal in 3D" in capsys.readouterr().err
-
-
-def test_a_vcell_3d_front_reading_the_normal_with_membrane_species_is_refused_too() -> None:
-    # ADR 029 decision 7 (Jim, 2026-12-13): VCell's normalX()/normalY()/normalZ() import as geom.normal[i], the same
-    # O(1) local dilution error, so a VCell-sourced model is refused like a native one until ADR 029 lands
-    from vcell_fenics.formalism.geometry_io import load_geometry_yaml
-    from vcell_fenics.runner import (
-        ModelInput,
-        RunError,
-        _moving_subdomains,
-        _refuse_a_3d_normal_law_with_membrane_species,
-    )
-
-    math_text = _ROTATING.replace('"3.0 * [-geom.x[1], geom.x[0], 0.0]"', '"0.2 * geom.normal"')
-    for source in ("native", "simtask", "vcml", "vcell-yaml"):
-        model = ModelInput(geometry=load_geometry_yaml(_GEOMETRY), math=load_yaml(math_text), source=source)
-        with pytest.raises(RunError, match=re.escape("carries species and its velocity reads geom.normal in 3D")):
-            _refuse_a_3d_normal_law_with_membrane_species(model, _moving_subdomains(model))
+    assert main([*argv, "--out", str(tmp_path / "out")]) == 0
+    totals = Bundle.open(tmp_path / "out" / "results.fenics").stats("pm", "rho")[:, 1]
+    assert np.allclose(totals, totals[0], rtol=1e-12, atol=0.0)
 
 
 def test_a_3d_front_given_as_an_expression_of_position_still_runs(tmp_path: Path) -> None:

@@ -435,6 +435,18 @@ subvolumes meet. Design: [ADR 012](../decisions/012-image-geometry-realization.m
 
 Newest first. One entry per landed step or notable finding.
 
+- **2026-12-13** — **ADR 029 built: the fitted 3D normal; the 3D normal-law refusal removed** (branch
+  `feat/029-fitted-normal`, not yet a PR; ADR 029's implementation notes hold the details).
+  - **Built:** `backend/fitted_normal.py` (the 1-ring quadratic height-function fit, Jiao & Zha 2008, batched over the
+    nodes; the 2-ring below valence 5; `n_area` on a rank-deficient or > 20° fit; the h·κ diagnostic), on rank 0
+    through `_FrontSurface` (the partition) and `BoundaryNormal(fitted=True)` (the single-domain front), scattered
+    back by global index. Only when the front reads `geom.normal`; 2D bit for bit.
+  - **Measured:** the translating ellipsoid's ρ at orders 2.18 (max) / 2.03 (L2), the expanding sphere's 2.11 /
+    2.02, both through a remesh; the per-node rate 1.1e-2 / 1.2e-3 / 5.4e-4 on the realized sphere (was 0.44 / 0.09 /
+    0.34); totals to round-off; the fit 38 ms per evaluation at 10k nodes (was 0.55 s).
+  - **The refusal removed** (decision 8): native and VCell (`normalX()/Y()/Z()`) 3D normal laws with membrane species
+    run; the summary names the normal (`normal_3d`) and gives `normal_fit_h_kappa_max`, with a warning above 1.
+
 - **2026-12-13** — **ADR 029 accepted: a membrane species on a 3D normal-law front** (Jim's choice to fix the cause;
   reviewed once).
   - **The defect:** a 3D front moving by `s · geom.normal` moved its nodes by the area-weighted vertex normal. That

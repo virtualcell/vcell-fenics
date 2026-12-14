@@ -205,8 +205,14 @@ def _build_problem(
     # chemistry-coupled motion `v = f(species)` reads the current field each step (explicit/lagged ALE).
     var_funcs = {eq.variable: (unknown if n == 1 else unknown[k]) for k, eq in enumerate(equations)}
     # A front velocity may read the membrane's normal: bound on this volume mesh's boundary (which is the
-    # membrane, decision 4) and refreshed on the current configuration before every move.
-    normal = BoundaryNormal(mesh) if driving_surface is not None else None
+    # membrane, decision 4) and refreshed on the current configuration before every move. In 3D, when the front reads
+    # it, it is the 1-ring quadratic fit's normal (vcell-fenics ADR 029 decision 3); in 2D the area-weighted one.
+    normal = None
+    if driving_surface is not None:
+        from vcell_fenics.backend.front_update import mentions_normal
+
+        surface_velocity = prescribed_velocity(next(s for s in md.subdomains if s.name == driving_surface))
+        normal = BoundaryNormal(mesh, fitted=surface_velocity is not None and mentions_normal(surface_velocity))
     velocity = _motion_velocity(md, subdomain, ctx, var_funcs, driving_surface=driving_surface, normal=normal)
     # Build the mesh motion *now* (not in DiscreteProblem.__post_init__) so the dilution term can read
     # the actual substrate velocity it will move at — the harmonic extension for a bulk — rather than

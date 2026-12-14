@@ -61,6 +61,11 @@ VCell's solvers are its comparison baselines, and VCell users' models are its su
     to be checked against the published record.
 - **The symmetric half-move split** (ADR 015). Strang G. On the construction and comparison of
   difference schemes. *SIAM J. Numer. Anal.* 5:506–517 (1968). doi:10.1137/0705041. *Not read here.*
+- **The 3D moving membrane's normal as a local quadratic fit** (ADR 029; `backend/fitted_normal.py`).
+  Jiao X, Zha H. Consistent computation of first- and second-order differential quantities for surface
+  meshes. *Proc. ACM Symp. Solid and Physical Modeling* 159–170 (2008). *Not read here*; the details not
+  checked against Crossref (2026-12-13). *Use:* the least-squares local polynomial (height-function) fit
+  whose normal replaces the area-weighted vertex normal on a 3D normal-law front.
 
 **Flow and phase field**
 - **Weak slip conditions** (`backend/slip.py`, `stokes.py`, `multiphase.py`). Nitsche J. Über ein

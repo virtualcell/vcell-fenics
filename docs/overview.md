@@ -121,7 +121,7 @@ the expected convergence, a manufactured solution where one can be built, and a 
 oracle that fits. This matrix records how far each problem class is from that, **from the tests, not the
 design notes**: a mark means a test, the `mms/` gate or a `cross_validation/` script shows it. It was built on
 2026-12-09 at `22321a0` and updated 2026-12-10 for ADR 025 (accepted, then part 1 built) and 2026-12-12 for ADR 028
-increment 1 (rows 8 and 9), then 2026-12-13 for increment 1 as merged (#293) and the solver checks (#291). Update it
+increment 1 (rows 8 and 9), then 2026-12-13 for increment 1 as merged (#293) and the solver checks (#291), and 2026-12-14 for ADR 029 (rows 7 and 8). Update it
 when a PR changes a cell; the table [after it](#where-the-matrix-is-heading) says which planned work will change which cells.
 
 Codes: ✓ tested · ~ partial · ✗ none found · R refused by name. Conservation: **L** local (nodal moments or
@@ -188,9 +188,13 @@ gate 5 (all 2D), a VCell solver (fv or mb) 5.
    (h 0.2 → 0.1: u 2.08, ρ 2.02 max and 2.00 L2, the outside's 1.27, which the graded analytic meshes limit: its own
    P1 interpolant reaches only 1.39 and 1.56 on them); two ranks against one node by node to ≤ 3.3e-12 through two
    remeshes; a static nucleus kept bit for bit (its tetrahedra, nodes and species) across every move and remesh.
-   **Refused (R) in 3D, ADR 029 decision 7:** a front whose velocity reads `geom.normal` (VCell's `normalX/Y/Z()`
-   included) while its membrane carries species. The area-weighted vertex normal is O(h) wrong at valence-5/7 nodes,
-   so the species' per-node dilution is off by 9–44 % at any h (max error stalls; L2 converges; totals exact). The moving membrane's own
+   **A 3D normal-law front** (`s · geom.normal`, VCell's `normalX/Y/Z()` included) with membrane species
+   (ADR 029): the nodes and the species move by a 1-ring quadratic-fit normal, second order at any valence, where
+   the area-weighted normal was O(h) wrong at valence-5/7 nodes. `test_fitted_normal_3d.py`: a rigidly translating
+   ellipsoid with a manufactured species, through a remesh, h 0.2 → 0.1 → 0.05: ρ max 4.2e-2, 1.2e-2, 2.6e-3
+   (order 2.18 last) and L2 order 2.03; the expanding sphere's ρ max order 2.11 (it had stalled near 5e-3); the
+   per-node dilution rate on realized spheres 1.1e-2, 1.2e-3, 5.4e-4 (was 0.09–0.34); totals to 1e-15; two ranks
+   as one to 6.4e-13; a VCell `normalX()` SimulationTask runs. The moving membrane's own
    triangles are never renewed, so a front that degrades them stops by name (the 3D furrow at t = 3.45, h = 1); a 3D
    image partition is refused until increment 2.
 9. 2D: Netgen + a supermesh projection (single domain); the partition's projection or lumped transfer
@@ -260,9 +264,7 @@ When the work lands, the cell moves into the matrix with its test.
 | # | Gap today | Planned work | Status | Cells it changes |
 |---|---|---|---|---|
 | 7 | 3D has no manufactured solution in the `mms/` gate | Five 3D moving cases: translation, expansion, anisotropic stretch, the swept front, the furrow through remeshes ([`mms/README.md`](../mms/README.md), "3D moving boundaries (planned)") | Designed; not scheduled | MMS → S in 3D |
-| 7 | A 3D front moving by `geom.normal` moves its nodes by the first-order vertex normal | [ADR 029](decisions/029-a-membrane-species-on-a-3d-normal-law-front.md): a 1-ring quadratic-fit normal | Accepted; being built | Node motion only; no species here |
 | 7 | — | The FRAP moving-boundary comparison, mbsolver against vcell-fenics (`cross_validation/frap_moving_mb.py`) | Written; on local branch `xval/frap-moving` | Oracle: one more mb case |
-| 8 | A 3D normal-law front with membrane species is refused | ADR 029: the fitted normal; a rigidly translating ellipsoid with a manufactured species as the test | Accepted; being built | 3D: R lifted; From VCell: `normalX/Y/Z` in 3D; MMS: E in max norm |
 | 8 | A 3D front that degrades its own membrane triangles stops by name | [ADR 028](decisions/028-the-moving-partition-in-3d.md) increment 2: local edge operations, a volume restore, the planar surface supermesh transfer, a local concentration stop | Accepted (Amendment 1 A6); not started | 3D: fronts that deform far, not only near-rigid |
 | 8, 16 | A 3D image partition is refused | ADR 028 increment 2 (the membrane remesh an image membrane needs) | Accepted; not started | 3D ‡ and † lifted: images on the partition |
 | 8 | No oracle for membrane species on a moving front | None: mbsolver has no membrane state | No plan | — |

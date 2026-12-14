@@ -410,19 +410,17 @@ def _dilution_rate_errors(h: float, velocity: str) -> tuple[float, float]:
     return float(np.abs(error).max()), float(np.sqrt(np.sum(weights * error**2) / weights.sum()))
 
 
-def test_a_known_limitation_the_discrete_normal_makes_the_3d_dilution_locally_inconsistent() -> None:
-    # Recorded, not a fix (Jim, 2026-12-13, E (b)): moving the membrane's nodes by a·(discrete vertex normal) gives
-    # each node a dilution rate wrong by O(1) relative, its largest error not falling with h (measured 0.44, 0.09,
-    # 0.34 at h = 0.2, 0.1, 0.05; Dziuk–Elliott: the normal is only first order at the nodes, its surface divergence
-    # zeroth). The same move by the smooth field a·x/|x| evaluated at the nodes is exact here (6e-7: the Δt only).
-    # So a 3D front reading geom.normal with species on its membrane is refused by the runner, native or VCell (ADR 029
-    # decision 7) until ADR 029's fitted normal lands.
+def test_the_fitted_normal_makes_the_3d_dilution_converge_at_every_node() -> None:
+    # The known limitation this test recorded (Jim, 2026-12-13, E (b)), inverted by vcell-fenics ADR 029 (decision 6):
+    # moving the nodes by a·(area-weighted vertex normal) gave each node a dilution rate wrong by O(1), its largest
+    # error 0.44, 0.09, 0.34 at h = 0.2, 0.1, 0.05, not falling. With the 1-ring quadratic fit's normal it falls
+    # (measured 1.1e-2, 1.2e-3, 5.4e-4, as ADR 029's table), as the smooth field a·x/|x| at the nodes is exact here.
     r = "sqrt(geom.x[0]**2 + geom.x[1]**2 + geom.x[2]**2)"
     radial = f"[0.2 * geom.x[0] / {r}, 0.2 * geom.x[1] / {r}, 0.2 * geom.x[2] / {r}]"
-    largest = {h: _dilution_rate_errors(h, "0.2 * geom.normal")[0] for h in (0.2, 0.1, 0.05)}
-    print("the discrete normal's largest dilution-rate error:", {h: f"{e:.3f}" for h, e in largest.items()})
-    assert min(largest.values()) > 0.05  # an O(1) relative error at every h
-    assert largest[0.05] > 0.5 * largest[0.2]  # not converging
+    largest = {h: _dilution_rate_errors(h, "0.2 * geom.normal")[0] for h in (0.2, 0.1)}
+    print("the fitted normal's largest dilution-rate error:", {h: f"{e:.2e}" for h, e in largest.items()})
+    assert largest[0.2] < 0.02
+    assert largest[0.1] < 0.25 * largest[0.2]  # converging (the area-weighted normal's was 0.44 -> 0.09 -> 0.34)
     smooth, _ = _dilution_rate_errors(0.1, radial)
     print(f"the smooth radial field's: {smooth:.1e}")
     assert smooth < 1e-5
