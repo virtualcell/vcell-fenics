@@ -190,15 +190,41 @@ def _arrays(x: Floats, cells: Ints) -> tuple[int, Floats, Ints]:
     return d, np.ascontiguousarray(np.asarray(x, dtype=np.float64)[:, :d]), cells
 
 
+# the new cells assembled per kernel call (`mixed_mass_matrix`): the kernel holds every candidate pair of a call and
+# 16 COO triplets per intersecting pair at once, so a whole 3D mesh at once peaked at about 10 kB per new tetrahedron
+# (vcell-fenics ADR 028 A5: 1.35 → 2.76 GB at 137k tetrahedra); blocks bound that, the matrix summed from them
+BLOCK_CELLS = 16384
+
+
 def mixed_mass_matrix(
-    old_x: Floats, old_cells: Ints, new_x: Floats, new_cells: Ints, *, rel_tol: float = 1.0e-14
+    old_x: Floats,
+    old_cells: Ints,
+    new_x: Floats,
+    new_cells: Ints,
+    *,
+    rel_tol: float = 1.0e-14,
+    block: int | None = BLOCK_CELLS,
 ) -> tuple[csr_matrix, float]:
     """``B[j, i] = ∫ φ_new_j φ_old_i`` over the supermesh (shape: new nodes x old nodes), and the summed measure of
-    the pieces kept: the overlap of the two meshes, up to pieces below ``rel_tol`` of their new cell."""
+    the pieces kept: the overlap of the two meshes, up to pieces below ``rel_tol`` of their new cell. The new cells
+    are assembled ``block`` at a time (None: all at once) and the partial matrices summed: the same matrix (up to the
+    order of the floating-point sums of an entry's contributions), with the kernel's memory bounded by a block."""
     d, xo, eo = _arrays(old_x, old_cells)
     d_new, xn, en = _arrays(new_x, new_cells)
     if d_new != d:
         raise ValueError(f"the meshes differ in dimension ({d} and {d_new})")
+    size = len(en) if block is None else max(1, int(block))
+    matrix = csr_matrix((len(xn), len(xo)))
+    covered = 0.0
+    for start in range(0, max(len(en), 1), size):
+        part, area = _mixed_block(d, xo, eo, xn, np.ascontiguousarray(en[start : start + size]), rel_tol)
+        matrix = matrix + part if matrix.nnz else part
+        covered += area
+    return matrix.tocsr(), covered
+
+
+def _mixed_block(d: int, xo: Floats, eo: Ints, xn: Floats, en: Ints, rel_tol: float) -> tuple[csr_matrix, float]:
+    """One call of the kernel: the mixed mass matrix of the new cells ``en`` (on all of ``xn``'s nodes)."""
     lib = _kernel()
     ffi, kernel = lib.ffi, lib.lib
     rows, cols, vals = ffi.new("long **"), ffi.new("long **"), ffi.new("double **")

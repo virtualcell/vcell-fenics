@@ -68,7 +68,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 import scifem
@@ -126,6 +126,10 @@ from vcell_fenics.formalism.schema import (
 from vcell_fenics.formalism.templates import CELL_FORCE_BALANCE
 from vcell_fenics.formalism.validator import validate_or_raise
 
+if TYPE_CHECKING:
+    from vcell_fenics.backend.moving_partition import PendingMove
+    from vcell_fenics.backend.partition_front_3d import FrontBaseline
+
 # a compartment's share of a box face: its own facet tag (distinct from the membranes' and the faces')
 _BOX_TAG_BASE = 10_000
 
@@ -173,6 +177,11 @@ class MultiCompartmentGeometry:
     region_tags: dict[str, int]
     sizes: dict[str, float] = field(default_factory=dict)
     h: float | None = None  # the mesh size it was realized at (the contact stop's scale, ADR 016 decision 5)
+    # how the parent was meshed ("csg" or "label", `realize._Tagging.route`): a 3D refill fills alike (ADR 028 A2)
+    route: str | None = None
+    # the 3D moving front's as-built baseline (`partition_front_3d.FrontBaseline`), measured on the realized partition
+    # and carried across every remesh (ADR 028 decision 5, A3)
+    front_baseline: FrontBaseline | None = None
 
     def mesh_of(self, subdomain: str) -> Mesh:
         if subdomain in self.compartments:
@@ -287,6 +296,7 @@ def partition_geometry(
         membranes=membranes,
         region_tags=dict(tagging.region_tags),
         h=h,
+        route=getattr(tagging, "route", None),
     )
     geometry.sizes = _measures(geometry, tagging.surface_tags)
     return geometry
@@ -327,12 +337,21 @@ class MultiCompartmentResult:
     # ``final_time`` on the last valid mesh, the half-move still to do (its end time and length) if the remesh
     # came between a stride's integration and its second half, and the integrator's last step size to carry on.
     needs_remesh: bool = False
-    pending_move: tuple[float, float] | None = None
+    pending_move: PendingMove | tuple[float, float] | None = None
     last_dt: float | None = None
     # A cell force balance (T9): its velocity, solved from the final species (ADR 021 decision 8)
     velocity: fem.Function | None = None
     strides: int = 0  # strides integrated (a moving membrane or a force balance), each a fresh integrator
     solves: int = 0  # force-balance solves (a moving cell: two per stride, ADR 023 decision 3)
+
+
+def _half_move(pending: PendingMove | tuple[float, float] | None) -> tuple[float, float] | None:
+    """A moving cell's pending half-move, its end time and length (ADR 024): it is made on the new mesh by forward
+    Euler (ADR 027 decision 4), so a prescribed front's `PendingMove` (ADR 028 A1) is not one."""
+
+    if pending is None or isinstance(pending, tuple):
+        return pending
+    raise TypeError("a moving cell's pending half-move is (end time, length), not a prescribed front's PendingMove")
 
 
 def integrate_multi_compartment(
@@ -352,7 +371,7 @@ def integrate_multi_compartment(
     stride_ends: Sequence[float] = (),
     t_start: float = 0.0,
     initial: Mapping[str, fem.Function] | None = None,
-    pending_move: tuple[float, float] | None = None,
+    pending_move: PendingMove | tuple[float, float] | None = None,
     stop_for_remesh: bool = False,
     velocity_override: Callable[[float, fem.Function], None] | None = None,
     persistent_integrator: bool = False,
@@ -439,7 +458,7 @@ def integrate_multi_compartment(
                 output_times=output_times,
                 on_output=on_output,
                 on_progress=on_progress,
-                pending_move=pending_move,
+                pending_move=_half_move(pending_move),
                 stop_for_remesh=stop_for_remesh,
                 fresh=initial is not None or pending_move is not None or t_start > 0.0,
                 velocity_override=velocity_override,
@@ -1053,13 +1072,16 @@ def integrate_multi_compartment(
             for k in range(n_fields):
                 state_vec.array[offsets[k] : offsets[k + 1]] = states[k].x.array[: sizes[k]]
 
-        def move(t_move: float, length: float, t_front: float | None = None) -> None:
+        def move(t_move: float, length: float, t_front: float | None = None, given: PendingMove | None = None) -> None:
             assert motion is not None
-            carry(lambda: motion.advance(t_move, length, t_front=t_front))
+            if given is not None:  # a pending move as the stride prepared it (ADR 028 A1 (a′))
+                carry(lambda: motion.advance_given(given))
+            else:
+                carry(lambda: motion.advance(t_move, length, t_front=t_front))
             remeasure_sizes()
 
         from vcell_fenics.backend.discrete import MeshTangled
-        from vcell_fenics.backend.moving_partition import FrontCannotAdvance
+        from vcell_fenics.backend.moving_partition import FrontCannotAdvance, PendingMove
 
         solved = False  # the velocity is the one solved from the species as they are now
 
@@ -1090,7 +1112,7 @@ def integrate_multi_compartment(
             on_output(0.0, output_fields(0.0))
         fresh = initial is not None  # a geometry just remeshed: its first move must succeed
 
-        def moved(t_move: float, length: float, t_front: float | None = None) -> bool:
+        def moved(t_move: float, length: float, t_front: float | None = None, given: PendingMove | None = None) -> bool:
             """Make a half-move ending at ``t_move``, its front reading `sim.t` at ``t_front``; False if the mesh needs
             a remesh first (it has degraded, or the move would have tangled it and was undone) and the caller should
             stop for one. Without a moving membrane, nothing."""
@@ -1100,7 +1122,7 @@ def integrate_multi_compartment(
             if stop_for_remesh and not fresh and motion.degraded():
                 return False
             try:
-                move(t_move, length, t_front)
+                move(t_move, length, t_front, given)
             except MeshTangled as error:
                 if fresh:
                     raise FrontCannotAdvance(
@@ -1110,6 +1132,9 @@ def integrate_multi_compartment(
                     ) from error
                 if not stop_for_remesh:
                     raise
+                from vcell_fenics.backend.moving_partition import record_trigger
+
+                record_trigger("a move that would have tangled the mesh, undone")
                 return False
             fresh = False
             return True
@@ -1117,7 +1142,8 @@ def integrate_multi_compartment(
         def at_output(time_now: float) -> bool:
             return any(abs(time_now - r) <= 1.0e-12 * max(1.0, abs(r)) for r in recorded)
 
-        needs_remesh, pending = False, None
+        needs_remesh = False
+        pending: PendingMove | tuple[float, float] | None = None
         kept: PETSc.TS | None = None  # the one integrator across strides (persistent_integrator)
         cell_solves = 0
         if cell_scope is not None:  # a moving cell's strides (ADR 024 decision 2), species and motion together
@@ -1168,7 +1194,7 @@ def integrate_multi_compartment(
                 output_times=output_times,
                 on_output=on_output,
                 on_progress=on_progress,
-                pending_move=pending_move,
+                pending_move=_half_move(pending_move),
                 stop_for_remesh=stop_for_remesh,
                 fresh=fresh or pending_move is not None or t_start > 0.0,
                 velocity_override=velocity_override,
@@ -1193,9 +1219,14 @@ def integrate_multi_compartment(
             ts.destroy()
 
         if pending_move is not None and cell_scope is None:  # the second half of a stride, left undone
-            # made on the new mesh by forward Euler, the front read at the stride's midpoint (ADR 027 decision 4)
-            t_move, length = pending_move
-            moved(t_move, length, t_move - length)
+            if isinstance(pending_move, PendingMove):
+                # the membrane's move as the stride prepared it, by node identity (ADR 028 A1 (a′)): the midpoint rule
+                # completed on the new mesh
+                moved(pending_move.t_end, pending_move.length, given=pending_move)
+            else:
+                # made on the new mesh by forward Euler, the front read at the stride's midpoint (ADR 027 decision 4)
+                t_move, length = pending_move
+                moved(t_move, length, t_move - length)
             if on_progress is not None:
                 on_progress(t)
             if on_output is not None and at_output(t):  # recorded once, on the new mesh, after the redone move
@@ -1263,9 +1294,13 @@ def integrate_multi_compartment(
                     except MeshTangled:
                         if not stop_for_remesh:
                             raise
+                        from vcell_fenics.backend.moving_partition import record_trigger
+
+                        record_trigger("a move that would have tangled the mesh, undone")
                         moved_second = False
                 if not moved_second:
-                    needs_remesh, pending = True, (t_end, half)
+                    # the prepared D₂ carried to the new mesh (ADR 028 A1 (a′)), not re-made there by forward Euler
+                    needs_remesh, pending = True, motion.pending(t_end, half)
                     t = t_end
                     break
                 remeasure_sizes()

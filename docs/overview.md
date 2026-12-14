@@ -120,11 +120,12 @@ The goal is a symmetric, modular system: the same model solved in 2D and 3D, wit
 the expected convergence, a manufactured solution where one can be built, and a comparison with the VCell
 oracle that fits. This matrix records how far each problem class is from that, **from the tests, not the
 design notes**: a mark means a test, the `mms/` gate or a `cross_validation/` script shows it. It was built on
-2026-12-09 at `22321a0` and updated 2026-12-10 for ADR 025 (accepted, then part 1 built). Update it when a PR changes a cell.
+2026-12-09 at `22321a0` and updated 2026-12-10 for ADR 025 (accepted, then part 1 built) and 2026-12-12 for ADR 028
+increment 1 (rows 8 and 9). Update it when a PR changes a cell.
 
 Codes: ✓ tested · ~ partial · ✗ none found · R refused by name. Conservation: **L** local (nodal moments or
 per-cell volume, kept through moves), **G** only the total is tested. MMS: **S** in the `mms/` suite and gate,
-**E** a manufactured or exact solution in `tests/` only. Oracles: **fv** fvsolver and **mb** mbsolver through
+**E** a manufactured or exact solution in `tests/` only. ‡ analytic geometries only. Oracles: **fv** fvsolver and **mb** mbsolver through
 `cross_validation/` (hand-run, point-in-time numbers), **E1…E5** vcell-core's conformance cases, **exact** an
 analytic solution.
 
@@ -137,8 +138,8 @@ analytic solution.
 | 5 | Region variables (T5) | ✓ | ✗ | ✓ 2D | ~ | G | ✗ | exact |
 | 6 | Image geometry, fixed | ~ | ✓ | ~ | ✓ | G | ✗ | fv 3D |
 | 7 | Prescribed front, species in its volume (one domain) | ✓ | ✓ | ✓ | ✓ | L (BE); G 1e-4 (MOL) | S | mb 2D, E1, exact |
-| 8 | Moving partition, membrane species with dilution | ✓ | ✗ | ✓ 2D | ✓ | L | E | none (mb has no membrane state) |
-| 9 | Remeshing and transfer | ✓ | ✓ | ~ | ✓ | L | ✗ | mb 2D (weak), exact waist 3D |
+| 8 | Moving partition, membrane species with dilution | ✓ | ✓‡ | ✓ | ✓ | L | E | none (mb has no membrane state) |
+| 9 | Remeshing and transfer | ✓ | ✓ | ~ | ✓ | L | E | mb 2D (weak), exact waist 3D |
 | 10 | T9 on a fixed skeleton, with species | ✓ | ✗ | ~ | ~ | G | S | E2, E4a |
 | 11 | T9 moving, no species | ✓ | R | R | ~ | n/a | ✗ | E3 |
 | 12 | T9 moving, with species | ✓ | R | R | ~ | L | ✗ | E4-ZS0 |
@@ -147,8 +148,8 @@ analytic solution.
 | 15 | Cahn–Hilliard | ✓ | ✗ | ✗ | driver only | G | ✗ | exact |
 | 16 | Moving boundary on an image geometry | ✓ | ✓† | ✓ | ~ | L | ✗ | rasterized twins (mb refuses images) |
 
-Of 16 rows: 2D ✓ 15, 3D ✓ 5, MPI ✓ 7 (three of them moving: in 3D the single-domain path only, remeshed on
-rank 0; in 2D the partition without its slide and remesh), local conservation 5 (all moving), the MMS
+Of 16 rows: 2D ✓ 15, 3D ✓ 6, MPI ✓ 8 (four of them moving: in 3D the single-domain path and the partition, both
+remeshed on rank 0; in 2D the partition without its remesh), local conservation 5 (all moving), the MMS
 gate 5 (all 2D), a VCell solver (fv or mb) 5.
 
 **Evidence, by row** (test file::test, unless named otherwise):
@@ -179,8 +180,13 @@ gate 5 (all 2D), a VCell solver (fv or mb) 5.
    stride); `test_moving_partition.py` (ligand kept to 1e-12). The CLI-level test asserts conservation to only
    1e-4. MPI: `test_moving_mpi.py` (two ranks, every total to 1e-12, the area as on one rank; it hung before the
    ghost front nodes were filled from their owners, 2026-12-10); since ADR 026 the slide and the contact check run in
-   parallel on rank 0 (fields node by node as on one rank to ≤ 6.1e-12, asserted below 1e-10), the remesh does
-   not.
+   parallel on rank 0 (fields node by node as on one rank to ≤ 6.1e-12, asserted below 1e-10), the 2D remesh does
+   not. **3D (‡ ADR 028 increment 1, analytic geometries):** `test_moving_partition_3d.py`: the rotating sphere to
+   t = 2 through 8–9 remeshes, its radius at the midpoint rule's own 2.5e-3, totals to 1e-12; a manufactured
+   solution on both sides of an expanding sphere through a forced remesh (h 0.2 → 0.1: u rate 2.27, the outside's
+   1.27, ρ 2.00); two ranks against one node by node to ≤ 1.2e-11 through two remeshes. The moving membrane's own
+   triangles are never renewed, so a front that degrades them stops by name (the 3D furrow at t = 3.45, h = 1); a 3D
+   image partition is refused until increment 2.
 9. 2D: Netgen + a supermesh projection (single domain); the partition's projection or lumped transfer
    (`test_moving_partition_remesh.py`, totals to 1e-12). 3D (ADR 025 decision 3.2): libsupermesh's projection
    over the old and new regions' overlap, the slivers' mass restored on the boundary layer only
@@ -189,8 +195,10 @@ gate 5 (all 2D), a VCell solver (fv or mb) 5.
    furrow's slivers hold 5e-4 – 2.3e-3 of the total per remesh, put back at the nearest boundary nodes where they
    were lost, Jim 2026-12-10: no node away from a sliver changes, the largest node change 3–7 % of the field's
    maximum). The 3D remesh multiplies the node count 6.7–8.7×. Under MPI the 3D
-   single-domain remesh is gathered to rank 0 (decision 3.1 (b)); the partition remeshes only in 2D on one
-   process (`runner.py` `can_remesh`).
+   single-domain remesh is gathered to rank 0 (decision 3.1 (b)). The 3D partition (ADR 028 increment 1) is refilled
+   from its own skeleton on rank 0, under MPI too, with the node count as realized (1.00–1.01×), the compartments'
+   projection and the membranes' identity exact (`test_partition_remesh_3d.py`: an unmoved remesh reproduces a linear
+   field, totals to 1e-12); the 2D partition remeshes on one process only (`runner.py` `can_remesh`).
 10. MMS `member_transport_carried` (1.83), `member_transport_reading` (1.75); the Bessel relaxation (> 1.8);
     myosin conserved to 1e-11. vcell-core E2 through the CLI, E4a (`test_e4a.py`), contract C's vectors. MPI:
     ghost-facet classification only, no solve.
@@ -228,10 +236,10 @@ gate 5 (all 2D), a VCell solver (fv or mb) 5.
   comparisons use the older two-compartment integrators, which the runner no longer routes to.
 - **Local conservation is shown only where things move.** Fixed domains are continuous P1, tested on totals.
   The 3D remesh is locally conservative away from its boundary layer (ADR 025 decision 3.2).
-- **MPI in 3D is the single-domain moving path only** (remeshed on rank 0), and a moving partition in parallel
-  slides and checks contact on rank 0 (ADR 026) but does not remesh (ADR 016 decision 8), so a parallel run stops at
-  its first tangle.
-- **Moving rows 8–12 are 2D-only** (untested or refused in 3D).
+- **A 2D moving partition in parallel** slides and checks contact on rank 0 (ADR 026) but does not remesh (ADR 016
+  decision 8), so a parallel 2D run stops at its first tangle; the 3D partition remeshes on rank 0 (ADR 028).
+- **Moving rows 10–12 are 2D-only** (refused in 3D); row 8 in 3D keeps its moving membrane's triangles, so only
+  nearly rigid fronts run far (ADR 028 increment 1).
 - **No VCell oracle** for membrane species on a moving front, a moving cell with species, image moving
   boundaries, or any 3D moving case: mbsolver has no membrane state, no 3D and no images. Exact solutions and
   rasterized twins stand in.

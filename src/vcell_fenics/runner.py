@@ -178,6 +178,7 @@ def run_model(
             "mesh move remaps the species, so every stride restarts its integrator (ADR 024 decision 5); it is ignored"
         )
     moving = [] if force_balance is not None else _moving_subdomains(model)
+    _refuse_a_3d_normal_law_with_membrane_species(model, moving)
     # a moving membrane with equations on more than one subdomain (its species, both sides' species): the
     # multi-compartment solver moves the whole partition (ADR 014); one subdomain is the moving path's (ADR 013)
     moving_partition = _moving_partition_membrane(model, moving)
@@ -834,18 +835,51 @@ def _run_moving(
     return cells, state.steps if mol else steps, dt_max, state.remesh_count, steps
 
 
+def _refuse_a_3d_normal_law_with_membrane_species(model: ModelInput, moving: list[str]) -> None:
+    """A 3D moving membrane whose prescribed velocity reads `geom.normal` while species live on it is refused, on
+    every path (the partition and the single-domain one), whatever the model's source: native models (Jim,
+    2026-12-13, E (b)) and VCell's, whose `normalX()`/`normalY()`/`normalZ()` are imported as `geom.normal[i]`
+    (`pyvcell_bridge`, `tests/test_simtask.py`; vcell-fenics ADR 029 decision 7). Moving the nodes by the discrete
+    vertex normal (`BoundaryNormal`, area-weighted, normalized) makes each node's dilution rate wrong by O(1): on a
+    sphere's realized meshes its largest error was 0.44, 0.09 and 0.34 of 2a/R at h = 0.2, 0.1 and 0.05, not falling
+    with h, and a manufactured membrane species' max error stalled near 5e-3; with the exact smooth velocity evaluated
+    at the nodes both converge at second order (2026-12-13 study). ADR 029 replaces the normal by a 1-ring quadratic
+    fit and removes this refusal once its verification passes (its decision 8). 2D fronts are not affected (ADR 026)."""
+
+    if model.geometry.dim != 3:
+        return
+    from vcell_fenics.backend.front_update import mentions_normal
+    from vcell_fenics.backend.geometry import prescribed_velocity
+
+    carried = {v.subdomain for v in model.math.variables}
+    for sub in model.math.subdomains:
+        velocity = prescribed_velocity(sub) if sub.name in moving else None
+        if sub.kind == "surface" and velocity is not None and mentions_normal(velocity) and sub.name in carried:
+            raise RunError(
+                f"the moving membrane {sub.name!r} carries species and its velocity reads geom.normal in 3D, which is "
+                "not run: the 3D discrete normal is accurate only to first order, so the species' dilution "
+                "(ρ ∇_Γ·v) would be wrong by O(1) at some nodes, whatever the mesh size (vcell-fenics ADR 029 "
+                "replaces it). A VCell front using normalX()/normalY()/normalZ() is the same case. Until then, write "
+                "the velocity as an expression of position (e.g. a radial field s * [geom.x[0], geom.x[1], "
+                "geom.x[2]] / r)"
+            )
+
+
 def _refuse_a_3d_image_partition(model: ModelInput) -> None:
     """A moving partition on a 3D image geometry (species outside the cell or on its membrane) is refused here,
-    before anything is realized or written, whichever loader the model came through: the partition does not remesh
-    in 3D (ADR 016 decision 8), so a segmented front would run only to its first tangle. A 3D image with its species
-    inside the front runs on the single-domain path (ADR 025 decision 3 (b))."""
+    before anything is realized or written, whichever loader the model came through. The 3D partition remeshes its
+    tetrahedra from its own skeleton but never renews the moving membrane's own triangles (ADR 028 increment 1), and
+    an image membrane starts with SurfaceNets triangles it would keep for good: the refusal stays until the membrane
+    remesh of increment 2 (ADR 028 decision 7). A 3D image with its species inside the front runs on the
+    single-domain path (ADR 025 decision 3 (b))."""
 
     images = [sv.name for sv in model.geometry.subvolumes if sv.type == "image"]
     if model.geometry.dim == 3 and images:
         raise RunError(
             f"a moving membrane with species outside it or on it, on a 3D image-based geometry (subvolumes "
-            f"{', '.join(images)}), is not run: the moving partition does not remesh in 3D (vcell-fenics ADR 025 "
-            "decision 3); a 3D image runs when its species live only inside the moving front"
+            f"{', '.join(images)}), is not run: the moving partition does not remesh in 3D the moving membrane's own "
+            "triangles, which an image geometry needs (vcell-fenics ADR 028 decision 7); a 3D image runs when its "
+            "species live only inside the moving front"
         )
 
 
@@ -1158,31 +1192,29 @@ def _run_moving_partition(
     scales: SpeciesScales,
     extra: Mapping[str, int] | None = None,
 ) -> tuple[int, int, dict[str, int]]:
-    """A moving partition in segments (vcell-fenics ADR 016 decision 4): integrate until the mesh needs a remesh
-    (a cell shrunk below a quarter of its as-built area, or a move that would tangle it, undone), remesh the whole
-    partition from its own skeleton, transfer every species with its total kept, start a new bundle segment and
-    continue, carrying the step size and any half-move left undone. In 2D on one process; elsewhere (3D, MPI) a
-    tangle stops the run as before. ``extra`` counts each domain's channels beyond its species (a moving cell's
+    """A moving partition in segments (vcell-fenics ADR 016 decision 4, ADR 028 increment 1 in 3D): integrate until
+    the mesh needs a remesh (a cell shrunk below a quarter of its as-built volume, in 3D also the smallest dihedral
+    angle below a quarter of the fresh mesh's, or a move that would tangle it, undone), remesh the whole partition from
+    its own skeleton, transfer every species with its total kept, start a new bundle segment and continue, carrying
+    the step size and any half-move left undone (with the membrane's move as the stride prepared it, ADR 028 A1). In 3D
+    on any number of processes (the partition gathered to rank 0, ADR 028 decision 6); in 2D on one process (under MPI a
+    2D tangle stops the run as before). ``extra`` counts each domain's channels beyond its species (a moving cell's
     velocity components), which every new segment carries too. Returns the integrator's steps, the strides, and the
-    force-balance solves and remeshes by name."""
-
-    from dolfinx import fem
+    force-balance solves and remeshes, by name."""
 
     from vcell_fenics.backend.discrete import MeshQualityError
+    from vcell_fenics.backend.moving_partition import PendingMove
     from vcell_fenics.backend.multi_compartment import integrate_multi_compartment
-    from vcell_fenics.backend.partition_remesh import (
-        PartitionRemeshError,
-        remesh_partition,
-        transfer_compartment,
-        transfer_membrane,
-    )
+    from vcell_fenics.backend.partition_remesh import PartitionRemeshError
+    from vcell_fenics.backend.partition_remesh_3d import peak_memory_gb, remesh_moving_partition
+    from vcell_fenics.core.supermesh_transfer_3d import TransferError
 
-    can_remesh = model.geometry.dim == 2 and comm.size == 1
+    can_remesh = model.geometry.dim == 3 or comm.size == 1
     domains = list(recorder.domain_names())
     stride_ends = _stride_ends(options)
     t, steps, strides, solves, remeshes = 0.0, 0, 0, 0, 0
     initial: dict[str, Any] | None = None
-    pending: tuple[float, float] | None = None
+    pending: PendingMove | tuple[float, float] | None = None
     dt: float | None = None
     while True:
         try:
@@ -1214,31 +1246,38 @@ def _run_moving_partition(
         if not result.needs_remesh:
             return steps, strides, {"solves": solves, "remeshes": remeshes}
         t, pending, dt = result.final_time, result.pending_move, result.last_dt
+        trigger, peak_before = _remesh_trigger(), peak_memory_gb()
         try:
-            new = remesh_partition(geometry, model.geometry, h=options.h, compartments=compartments, comm=comm)
-            initial = {}
-            kinds: dict[str, str] = {}
-            for subdomain, names in variables.items():
-                if not names:  # a domain holding only a velocity, solved afresh on the new mesh
-                    continue
-                old_fields = {name: result.fields[name] for name in names}
-                if subdomain in new.compartments:
-                    V = fem.functionspace(new.compartments[subdomain].mesh, ("Lagrange", 1))
-                    moved, kind = transfer_compartment(old_fields, V)
-                    initial |= moved
-                    kinds |= kind
-                else:
-                    V = fem.functionspace(new.membranes[subdomain].mesh, ("Lagrange", 1))
-                    initial |= transfer_membrane(old_fields, V)
-        except PartitionRemeshError as error:
+            remeshed = remesh_moving_partition(
+                geometry,
+                model.geometry,
+                {subdomain: {name: result.fields[name] for name in names} for subdomain, names in variables.items()},
+                h=options.h,
+                compartments=compartments,
+                moving=[motion_membrane],  # a compartment no moving surface bounds is kept exactly (3D)
+                comm=comm,
+            )
+        except (PartitionRemeshError, TransferError) as error:
             raise RunError(f"remeshing the moving partition at t = {t:g} failed: {error}") from error
+        new = remeshed.geometry
+        initial = remeshed.fields
         remeshes += 1
-        lumped = sorted(name for name, kind in kinds.items() if kind == "lumped")
+        lumped = sorted(name for name, kind in remeshed.kinds.items() if kind == "lumped")
+        shares = comm.gather(int(new.parent_mesh.topology.index_map(new.parent_mesh.topology.dim).size_local), root=0)
         log(
-            f"remeshed the moving partition at t = {t:g} ({remeshes}): {mesh_cell_count(new.parent_mesh)} cells"
+            f"remeshed the moving partition at t = {t:g} ({remeshes}"
+            + (f", {trigger}" if trigger else "")
+            + f"): {mesh_cell_count(new.parent_mesh)} cells"
+            + (f" (on {comm.size} processes: {', '.join(str(n) for n in shares or [])})" if comm.size > 1 else "")
             + (f"; lumped transfer for {', '.join(lumped)}" if lumped else "")
             + ("; the stride's second half-move follows on the new mesh" if pending is not None else "")
         )
+        if remeshed.report is not None:  # decision 8: the gathered size, the times and rank 0's peak memory
+            log(
+                f"  the 3D refill: {remeshed.report.line()}; transfer {remeshed.transfer_seconds:.2f} s; "
+                f"rank 0's peak memory {peak_before:.2f} GB before the remesh, {remeshed.peak_after_refill:.2f} GB "
+                f"after the refill, {peak_memory_gb():.2f} GB after the transfer"
+            )
         recorder.start_segment(
             {
                 name: (new.mesh_of(name), [None] * (len(variables.get(name, [])) + (extra or {}).get(name, 0)))
@@ -1246,6 +1285,14 @@ def _run_moving_partition(
             }
         )
         geometry = new
+
+
+def _remesh_trigger() -> str:
+    """What made the last segment stop for a remesh, if the moving partition recorded it (ADR 028 decision 5)."""
+
+    from vcell_fenics.backend import moving_partition
+
+    return moving_partition.take_trigger()
 
 
 def _sides(geometry: MultiCompartmentGeometry, name: str) -> tuple[str, ...] | None:
