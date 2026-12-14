@@ -24,7 +24,16 @@ Array = NDArray[np.float64]
 
 def _icosphere(level: int) -> tuple[Array, NDArray[np.int64]]:
     p = (1 + 5**0.5) / 2
-    corners = [(-1, p, 0), (1, p, 0), (-1, -p, 0), (1, -p, 0), (0, -1, p), (0, 1, p), (0, -1, -p), (0, 1, -p)]
+    corners: list[tuple[float, float, float]] = [
+        (-1, p, 0),
+        (1, p, 0),
+        (-1, -p, 0),
+        (1, -p, 0),
+        (0, -1, p),
+        (0, 1, p),
+        (0, -1, -p),
+        (0, 1, -p),
+    ]
     corners += [(p, 0, -1), (p, 0, 1), (-p, 0, -1), (-p, 0, 1)]
     v = [np.array(c, dtype=np.float64) / np.linalg.norm(c) for c in corners]
     f = [[0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11], [1, 5, 9], [5, 11, 4], [11, 10, 2]]
