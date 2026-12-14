@@ -270,7 +270,9 @@ parallel:
   (b): on Jim's word.
 - **The prescribed-front route's `w`** for a front that reads `sim.t` (decision 3). *Decided by ADR 027 decision 2 (accepted 2026-12-11):* `w = (D₁ + D₂)/Δt` on every route, a membrane
   species' `v` and `w_Γ` likewise.
-- **A time-step rule** tied to the front's speed and stability; the user's `Δt` is the stride, as in 4a.
+- **A time-step rule** tied to the front's speed and stability; the user's `Δt` is the stride, as in 4a. *Decided by
+  [ADR 030](030-a-time-step-guard-for-the-moving-cell.md) (accepted 2026-12-14): a step guard makes the user's `Δt` an
+  upper bound.*
 - Species in the medium beside a moving cell, membrane species on it, region variables, several members, 3D, MPI.
 
 ## Review
