@@ -340,6 +340,8 @@ Built as decided; the deviations and choices the decisions left open:
    (the conservative reading: a fold warns). It is recorded at each evaluation (two or three per stride), not per
    move; the summary gives the run's largest `h·κ` and the largest fallback count of one evaluation
    (`normal_fit_h_kappa_max`, `normal_fit_fallback_nodes_max`), and `normal_3d` names the normal (decision 8).
+   **The warning threshold stays at h·κ = 1** (Jim, 2026-12-14), although a coarse run warns: the (0.6, 0.5, 0.4)
+   ellipsoid at h = 0.3 reaches h·κ ≈ 1.5.
 4. **The fit runs only when the front reads `geom.normal`** (`mentions_normal`), on both paths: a front given as an
    x-expression (the 3D furrow) pays nothing and is unchanged.
 5. **The single-domain front** has no `_FrontSurface`; there the same rank-0 fit (`SurfaceFit`) is built inside
