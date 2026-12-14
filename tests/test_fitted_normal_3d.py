@@ -346,3 +346,39 @@ def test_a_normal_law_ellipsoid_on_two_ranks_as_on_one(tmp_path: Path) -> None:
         gap = np.abs(two.field(domain, variable, last) - one.field(domain, variable, last)[twin]).max()
         print(f"{variable}: two ranks against one, node by node: {gap:.2e} (positions {distance.max():.1e})")
         assert gap < 1e-10, (variable, gap)
+
+
+@pytest.mark.parametrize("dim", [2, 3])
+def test_a_membrane_alone_moving_by_the_normal_is_refused_by_name(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], dim: int
+) -> None:
+    # ADR 029 review finding 5: the membrane's only species goes to the single-domain moving path, where geom.normal
+    # is unbound; a named refusal before anything is realized, not the compiler's message about mechanics solves
+    geometry = (
+        _GEOMETRY_YAML
+        if dim == 3
+        else _GEOMETRY_YAML.replace("dim: 3", "dim: 2")
+        .replace("[2.0, 2.0, 2.0]", "[2.0, 2.0, 1.0]")
+        .replace("[-1.0, -1.0, -1.0]", "[-1.0, -1.0, 0.0]")
+        .replace(" + geom.x[2]**2 / 0.16000000000000003", "")
+    )
+    math_text = """
+math_description:
+  geometry: cell
+  subdomains:
+    - { name: cyto, kind: volume }
+    - { name: ext, kind: volume }
+    - { name: pm, kind: surface, motion: { kind: prescribed, velocity: "0.2 * geom.normal" } }
+  variables:
+    - { name: rho, subdomain: pm }
+  equations:
+    - { template: surface_pde_with_dilution, variable: rho, subdomain: pm, temporality: time_dependent,
+        terms: { diffusion: "0.1" }, initial_condition: "1.0" }
+"""
+    (tmp_path / "math.yaml").write_text(math_text)
+    (tmp_path / "geom.yaml").write_text(geometry)
+    argv = ["--math", str(tmp_path / "math.yaml"), "--geometry", str(tmp_path / "geom.yaml"), "--t-final", "0.1"]
+    assert main([*argv, "--out", str(tmp_path / "out")]) != 0
+    err = capsys.readouterr().err
+    assert "carries the model's only species and its velocity reads geom.normal" in err, err[-2000:]
+    assert not (tmp_path / "out" / "results.fenics").exists()

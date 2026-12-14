@@ -318,8 +318,24 @@ Built as decided; the deviations and choices the decisions left open:
    rank-deficient or > 20° fit. On every resolved mesh measured neither fires, so the measured rows are unchanged;
    on (0.6, 0.5, 0.05) level 3 the fallback count is the same 32 nodes.
 2. **Rank deficiency** is decided on the singular values of the design matrix, its coordinates scaled by the fit's
-   span: the smallest below 1e-8 of the largest (`fitted_normal._RANK_TOLERANCE`). A valence-4 octahedron node's
-   2-ring is rank-deficient this way (four distinct offsets for five coefficients), and keeps `n_area`.
+   span: the smallest below **1e-3** of the largest, a condition number above 1e3 (`fitted_normal._RANK_TOLERANCE`).
+   A valence-4 octahedron node's 2-ring is rank-deficient this way (four distinct offsets for five coefficients),
+   and keeps `n_area`. The first build used 1e-8; the review (finding 2) noted that a valence-5 node's fit is an
+   exactly determined 5 × 5 system, so a sliver-like stencil could keep slopes far off within 20°. *Measured*
+   (s_min/s_max per node): its smallest is 0.22–0.34 on the realized sphere and ellipsoid at h = 0.2 / 0.1 / 0.05
+   (valence-5 nodes 0.24–0.37), 0.26–0.29 on icospheres 3–5, 0.23–0.30 on the translating ellipsoid's membrane
+   after its run and remesh (h = 0.1, 0.05; t = 0.4), and 2.4e-2 and 6.1e-3 on the unresolved thin ellipsoids
+   (0.6, 0.5, 0.1) and (0.05) at level 3. So 1e-3 changes no node on any measured mesh (the fallback counts are
+   0 everywhere and 32 on (0.05), at 1e-8, 1e-4 and 1e-3 alike), and the convergence is unchanged; it rejects a
+   stencil some two orders worse-conditioned than the worst unresolved one. Chosen over sending ill-conditioned
+   valence-5 nodes to the 2-ring, which would depart from decision 5's letter and which nothing measured needs.
+7. **A failure on rank 0** (a non-finite coordinate or normal, checked before the SVD, or any error in the fit) is
+   broadcast, and every rank raises `NormalFitFailed` by name, instead of the other ranks waiting in the scatter
+   (review finding 1).
+8. **A membrane moving alone by `geom.normal`** (its species the model's only ones) goes to the single-domain moving
+   path, which has no volume mesh to take a normal from; the runner now refuses it by name before realizing anything
+   (`_refuse_a_normal_law_on_a_lone_moving_membrane`, 2D and 3D), in place of the compiler's message about mechanics
+   solves (review finding 5).
 3. **The diagnostic's `h·κ`** is the largest over every full-rank fit, the ones the 20° guard rejects included
    (the conservative reading: a fold warns). It is recorded at each evaluation (two or three per stride), not per
    move; the summary gives the run's largest `h·κ` and the largest fallback count of one evaluation
@@ -347,7 +363,7 @@ Built as decided; the deviations and choices the decisions left open:
 - Conservation through a remesh: ρ and the bulk total kept to 1e-15 relative.
 - 2D: a 2D normal-law partition run and a 2D single-domain front, every array equal to `origin/main`'s (9b6ea02).
 - The 3D single-domain sphere growth (`test_backend_front_on_membrane.py`): the size error went from 5.3e-5 to
-  3.2e-6; its 3D tolerance tightened from 1e-2 to 1e-4.
+  3.2e-6; its 3D tolerance tightened from 1e-2 to 2e-5, which the area-weighted normal fails.
 - **Cost** at 10,242 nodes (one rank): the study's per-node loop 0.55 s per evaluation; now 38 ms (gather, batched
   SVD fit, scatter), the stencils 14 ms once per mesh.
 

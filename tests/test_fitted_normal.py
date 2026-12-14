@@ -10,6 +10,10 @@ order."""
 from __future__ import annotations
 
 import functools
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -17,7 +21,7 @@ from numpy.typing import NDArray
 from scipy.sparse import coo_matrix, csr_matrix
 from scipy.sparse.linalg import spsolve
 
-from vcell_fenics.backend.fitted_normal import H_KAPPA_WARNING, Stencils, fit_normals
+from vcell_fenics.backend.fitted_normal import H_KAPPA_WARNING, NormalFitFailed, Stencils, SurfaceFit, fit_normals
 
 Array = NDArray[np.float64]
 
@@ -220,3 +224,59 @@ def test_in_2d_the_fit_is_never_built(monkeypatch: pytest.MonkeyPatch) -> None:
     problem = single._problem("0.2 * geom.normal", dim=2)
     single._run(problem, 2)
     partition._run("0.2 * geom.normal", {"rho": ("pm", "0.1", "1.0")}, strides=2, t=0.1)
+
+
+def test_a_non_finite_coordinate_stops_the_fit_by_name() -> None:
+    # review finding 1: checked before the SVD (which would raise LinAlgError), named on every rank
+    from mpi4py import MPI
+
+    x, t = _icosphere(2)
+    t = _outward(x, t)
+    area = _area_normal(x, t)
+    x[3] = np.nan
+    with pytest.raises(NormalFitFailed, match="non-finite"):
+        fit_normals(x, area, Stencils(t, len(x)))
+    fit = SurfaceFit(MPI.COMM_WORLD, np.arange(len(x)), np.ones(len(x), dtype=bool), t)
+    with pytest.raises(NormalFitFailed, match="non-finite"):
+        fit(x, area)
+
+
+_NAN_ON_RANK_1 = """
+import numpy as np
+from mpi4py import MPI
+from tests.test_fitted_normal import _area_normal, _icosphere, _outward
+from vcell_fenics.backend.fitted_normal import NormalFitFailed, SurfaceFit
+
+comm = MPI.COMM_WORLD
+x, t = _icosphere(2)
+t = _outward(x, t)
+area = _area_normal(x, t)
+nodes = np.arange(len(x))
+fit = SurfaceFit(comm, nodes, nodes % 2 == comm.rank, t[comm.rank :: 2])  # every node local, half owned per rank
+if comm.rank == 1:
+    x[1] = np.nan  # a node rank 1 owns
+try:
+    fit(x, area)
+    print(f"rank {comm.rank}: no error", flush=True)
+except NormalFitFailed as error:
+    print(f"rank {comm.rank}: NormalFitFailed: {error}", flush=True)
+"""
+
+
+def test_a_failed_fit_on_rank_0_stops_both_ranks_by_name(tmp_path: Path) -> None:
+    # review finding 1: the failure is broadcast from rank 0, so rank 1 does not hang in the scatter
+    script = tmp_path / "nan.py"
+    script.write_text(_NAN_ON_RANK_1)
+    mpiexec = Path(sys.executable).parent / "mpiexec"
+    root = Path(__file__).resolve().parent.parent
+    result = subprocess.run(
+        [str(mpiexec), "-n", "2", sys.executable, str(script)],
+        capture_output=True,
+        text=True,
+        timeout=300,
+        cwd=root,
+        env={**os.environ, "PYTHONPATH": str(root)},
+    )
+    assert result.returncode == 0, (result.stdout + result.stderr)[-3000:]
+    for rank in (0, 1):
+        assert f"rank {rank}: NormalFitFailed: the moving membrane's fitted normal" in result.stdout, result.stdout

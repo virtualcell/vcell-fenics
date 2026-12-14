@@ -35,6 +35,7 @@ cites it)."""
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 from mpi4py import MPI
@@ -59,7 +60,14 @@ WARNING = (
     "(vcell-fenics ADR 029 decision 5); a smaller h is advised"
 )
 
-_RANK_TOLERANCE = 1.0e-8  # smallest/largest singular value of the scaled design matrix below which a fit is rejected
+_RANK_TOLERANCE = 1.0e-3  # smallest/largest singular value of the span-scaled design matrix below which a fit is
+# rejected: a condition number above 1e3. Measured (ADR 029 implementation notes): ≥ 0.22 on every resolved mesh,
+# fresh or moved through a remesh; 6.1e-3 at worst on the unresolved (0.6, 0.5, 0.05) level 3
+
+
+class NormalFitFailed(RuntimeError):
+    """The fitted normal could not be computed (a non-finite coordinate or normal, or the fit itself failed): raised
+    on every rank alike, so no rank is left waiting in a collective."""
 
 
 @dataclass(frozen=True)
@@ -112,6 +120,12 @@ def fit_normals(
 
     x = np.asarray(x, dtype=np.float64)
     a = np.asarray(area_normal, dtype=np.float64)
+    bad = ~(np.isfinite(x).all(axis=1) & np.isfinite(a).all(axis=1))
+    if bad.any():
+        raise NormalFitFailed(
+            f"the moving membrane's fitted normal (vcell-fenics ADR 029): {int(bad.sum())} node(s) have a non-finite "
+            "coordinate or area-weighted normal"
+        )
     a = a / np.maximum(np.linalg.norm(a, axis=1, keepdims=True), 1e-300)
     n = len(x)
     e = np.zeros_like(a)
@@ -196,19 +210,27 @@ class SurfaceFit:
             (self._globals[own], np.asarray(xyz, dtype=np.float64)[own, :3], np.asarray(area_normal)[own, :3]), root=0
         )
         outgoing: list[NDArray[np.float64]] | None = None
-        report: FitReport | None = None
+        outcome: tuple[str, Any] = ("", None)
         if self._comm.rank == 0:
             assert pieces is not None and self._nodes is not None and self._stencils is not None
-            size = len(self._nodes)
-            x, normal = np.zeros((size, 3)), np.zeros((size, 3))
-            where = np.searchsorted(self._nodes, np.concatenate([p[0] for p in pieces]))
-            x[where] = np.concatenate([p[1] for p in pieces], axis=0)
-            normal[where] = np.concatenate([p[2] for p in pieces], axis=0)
-            fitted, report = fit_normals(x, normal, self._stencils)
-            outgoing = [fitted[request] for request in self._requests]
+            try:
+                size = len(self._nodes)
+                x, normal = np.zeros((size, 3)), np.zeros((size, 3))
+                where = np.searchsorted(self._nodes, np.concatenate([p[0] for p in pieces]))
+                x[where] = np.concatenate([p[1] for p in pieces], axis=0)
+                normal[where] = np.concatenate([p[2] for p in pieces], axis=0)
+                fitted, fit_report = fit_normals(x, normal, self._stencils)
+                outgoing = [fitted[request] for request in self._requests]
+                outcome = ("ok", fit_report)
+            except NormalFitFailed as error:
+                outcome = ("error", str(error))
+            except Exception as error:  # broadcast, so no rank is left waiting in the scatter
+                outcome = ("error", f"the moving membrane's fitted normal (vcell-fenics ADR 029): {error!r}")
+        kind, value = self._comm.bcast(outcome, root=0)
+        if kind == "error":
+            raise NormalFitFailed(value)
+        report: FitReport = value
         local: NDArray[np.float64] = self._comm.scatter(outgoing, root=0)
-        report = self._comm.bcast(report, root=0)
-        assert report is not None
         record(report)
         return local, report
 
@@ -265,6 +287,7 @@ __all__ = [
     "MIN_VALENCE",
     "WARNING",
     "FitReport",
+    "NormalFitFailed",
     "Stencils",
     "SurfaceFit",
     "fit_normals",

@@ -184,6 +184,7 @@ def run_model(
     multi = (not moving and _is_multi_compartment(model)) or moving_partition is not None or force_balance is not None
     if moving_partition is not None:
         moving = []
+    _refuse_a_normal_law_on_a_lone_moving_membrane(model, moving)
     if moving_partition is not None:
         _refuse_a_3d_image_partition(model)
     if not multi and force_balance is None:
@@ -839,6 +840,29 @@ def _run_moving(
         ) from error
     # under the method of lines, the adaptive integrator's own steps (the strides are the mesh moves)
     return cells, state.steps if mol else steps, dt_max, state.remesh_count, steps
+
+
+def _refuse_a_normal_law_on_a_lone_moving_membrane(model: ModelInput, moving: list[str]) -> None:
+    """A moving membrane that carries the model's only species and moves by `geom.normal` is refused by name, before
+    anything is realized (ADR 029 review). That model goes to the single-domain moving path as a membrane alone (ADR
+    013), where the membrane is a surface mesh with no enclosing volume mesh to take a normal from, so `geom.normal`
+    is unbound there and would otherwise fail as a compile error about mechanics solves."""
+
+    from vcell_fenics.backend.front_update import mentions_normal
+    from vcell_fenics.backend.geometry import prescribed_velocity
+
+    carried = {v.subdomain for v in model.math.variables}
+    for sub in model.math.subdomains:
+        velocity = prescribed_velocity(sub) if sub.name in moving else None
+        if sub.kind == "surface" and velocity is not None and mentions_normal(velocity) and carried == {sub.name}:
+            raise RunError(
+                f"the moving membrane {sub.name!r} carries the model's only species and its velocity reads "
+                "geom.normal, which a membrane moving alone cannot read: the single-domain moving path has no volume "
+                "mesh next to the membrane to take its normal from. Give the model a species in a compartment beside "
+                "the membrane (the moving partition then moves both and reads the normal; vcell-fenics ADR 029 in "
+                "3D), or write the velocity as an expression of position (e.g. a radial field s * [geom.x[0], "
+                "geom.x[1], geom.x[2]] / r)"
+            )
 
 
 def _refuse_a_3d_image_partition(model: ModelInput) -> None:
