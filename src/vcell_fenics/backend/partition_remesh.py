@@ -23,7 +23,9 @@ boundary skeleton, with every species transferred and every total kept.
      and totals are exact.
    - The check: a total that changes by more than `1e-12` of its scale (`∫ |u|`) stops the run.
 
-2D, serial (decision 8). The runner drives it in segments (decisions 2, 4, 6: `runner._run_moving_partition`).
+2D, serial (decision 8). The 3D partition's refill, under MPI too, is `partition_remesh_3d` (ADR 028 increment 1),
+whose `remesh_moving_partition` is the entry point for both. The runner drives them in segments (decisions 2, 4, 6:
+`runner._run_moving_partition`).
 """
 
 from __future__ import annotations

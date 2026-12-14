@@ -257,10 +257,16 @@ def correct(c_new: Floats, masses: Floats, layer: Bools, total: float) -> tuple[
 
 class Transfer3D:
     """The transfer from one tetrahedral mesh to another, built once (the supermesh, ``B``, the masses, the boundary
-    layer, on rank 0) and applied to any number of scalar P1 fields (the module docstring)."""
+    layer, on rank 0) and applied to any number of scalar P1 fields (the module docstring).
 
-    def __init__(self, old_mesh: Any, new_mesh: Any) -> None:
+    ``correction=False`` leaves out the local correction's maps, for a transfer between two meshes of the same region
+    that is only ever applied with ``conserve=False`` (the 3D partition's refill, vcell-fenics ADR 028 decision 2 (a):
+    its old and new compartments are the same polyhedron, so the raw projection keeps the total and the caller checks
+    it)."""
+
+    def __init__(self, old_mesh: Any, new_mesh: Any, *, correction: bool = True) -> None:
         self.comm = new_mesh.comm
+        self._correction = correction
         self.old_mesh, self.new_mesh = old_mesh, new_mesh
         self._old_l2g = _local_to_global(old_mesh.geometry.index_map())
         self._new_l2g = _local_to_global(new_mesh.geometry.index_map())
@@ -300,7 +306,8 @@ class Transfer3D:
             self.nearest = np.asarray(nearest, dtype=np.int64)
         self.seconds = time.perf_counter() - start
         local_start = time.perf_counter()
-        self._build_local()
+        if self._correction:
+            self._build_local()
         self.local_seconds = time.perf_counter() - local_start
 
     def _build_local(self) -> None:
@@ -415,6 +422,10 @@ class Transfer3D:
         before = c_new
         how: Correction = "none"
         increment = 0.0
+        if conserve and not self._correction:
+            raise ValueError(
+                "this transfer was built without its correction (correction=False): apply it with conserve=False"
+            )
         if conserve:
             corrected = self._local(c_old, c_new, projection) if local else None
             if corrected is not None:

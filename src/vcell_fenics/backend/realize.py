@@ -48,7 +48,7 @@ from __future__ import annotations
 import tempfile
 import warnings
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import basix.ufl
@@ -132,6 +132,10 @@ class _Tagging:
     region_tags: dict[str, int]
     surface_tags: dict[str, int]
     face_regions: dict[int, tuple[str, ...]]
+    # how the mesh was made: "label" (the label route, `_realize_label_partition`) or "csg" (the 3D analytic route,
+    # `_netgen_box_with_surfaces`, whose volume fill is graded, no maxh); the 3D partition's refill fills alike
+    # (vcell-fenics ADR 028 Amendment 1 A2)
+    route: str = "label"
 
 
 def realize(
@@ -1022,7 +1026,7 @@ def _realize_3d_partition(
     )
     fields = subvolume_implicit_functions(description)
     tagging = _classify_and_tag(parent, description, fields, cell_face=cell_face, origin=origin, extent=extent)
-    return parent, tagging
+    return parent, replace(tagging, route="csg")
 
 
 def _march_surface(

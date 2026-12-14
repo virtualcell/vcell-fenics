@@ -424,12 +424,14 @@ def test_a_front_that_reads_a_species_is_predicted_at_its_midpoint(
         print(f"\npredicted strides {seconds}")
 
 
-def test_a_half_move_left_pending_for_a_remesh_is_made_by_forward_euler(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_half_move_left_pending_for_a_remesh_is_made_as_the_stride_prepared_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     # The remesh trigger fires before the third stride's second half-move: the stride stops with D₂ pending, and the
-    # next segment (here on the same mesh) makes it by forward Euler at t^{n+½} before going on (ADR 027 decision 4).
-    # The totals are kept, and the area differs from an uninterrupted run's by the one forward-Euler half, O(Δt²):
-    # (Δt/2)(F₂ − F₁) = 0.025 (s(0.125) − s(0.1)) on the radius, 2πR times that on the area (2.45e-3 predicted,
-    # 2.45e-3 measured).
+    # next segment (here on the same mesh) makes the membrane move the stride prepared, by node identity, before going
+    # on (ADR 028 A1 (a′), amending ADR 027 decision 4's forward-Euler half). The totals are kept, and the area is an
+    # uninterrupted run's: forward Euler's half had differed by (Δt/2)(F₂ − F₁) = 0.025 (s(0.125) − s(0.1)) on the
+    # radius, 2πR times that on the area (2.45e-3, measured before A1).
     velocity = "0.2 * (1.0 + sin(6.0 * sim.t)) * geom.normal"
     species = {"s": ("ext", 'diffusion: "1.0"', "1.0"), "rho": ("pm", 'diffusion: "0.1"', "1.0")}
     md = load_yaml(_partition_math(velocity, species))
@@ -447,7 +449,9 @@ def test_a_half_move_left_pending_for_a_remesh_is_made_by_forward_euler(monkeypa
         first = integrate_multi_compartment(
             md, geometry, t_final=0.5, motion_membrane="pm", stride_ends=ends, stop_for_remesh=True
         )
-    assert first.needs_remesh and first.pending_move == pytest.approx((0.15, 0.025))
+    pending = first.pending_move
+    assert first.needs_remesh and isinstance(pending, moving_partition.PendingMove)
+    assert (pending.t_end, pending.length) == pytest.approx((0.15, 0.025))
     assert first.final_time == pytest.approx(0.15)
     second = integrate_multi_compartment(
         md,
@@ -466,4 +470,8 @@ def test_a_half_move_left_pending_for_a_remesh_is_made_by_forward_euler(monkeypa
     uninterrupted, _, _ = _partition(velocity, species, 10, t_final=0.5)
     offset = 0.025 * 0.2 * (math.sin(6.0 * 0.125) - math.sin(6.0 * 0.1))
     radius = math.sqrt(uninterrupted / math.pi)
-    assert uninterrupted - area == pytest.approx(2.0 * math.pi * radius * offset, rel=0.1), (area, uninterrupted)
+    print(
+        f"area against the uninterrupted run: {uninterrupted - area:.2e} (forward Euler's half: "
+        f"{2.0 * math.pi * radius * offset:.2e})"
+    )
+    assert abs(uninterrupted - area) < 1e-3 * abs(2.0 * math.pi * radius * offset), (area, uninterrupted)
