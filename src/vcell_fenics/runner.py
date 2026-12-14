@@ -1015,12 +1015,15 @@ def _moving_partition_membrane(model: ModelInput, moving: list[str]) -> str | No
 
 
 def _stride_ends(options: RunOptions) -> list[float]:
-    """Strides of at most ``dt``, ending on every output time (as the moving path's steps do)."""
+    """Strides of at most ``dt``, ending on every output time (as the moving path's steps do). Each output interval is
+    split into the fewest equal strides no longer than ``dt``: the count is rounded UP (a ``round`` here once gave
+    strides longer than ``dt``, e.g. ``dt`` 0.1 on a 0.25 interval ran two strides of 0.125; ADR 030), with a relative
+    tolerance so that an interval that ``dt`` divides exactly up to round-off is not split once more."""
 
     ends: list[float] = []
     t = 0.0
     for t_out in options.output_times[1:]:
-        n = max(1, round((t_out - t) / options.dt))
+        n = max(1, math.ceil((t_out - t) / options.dt - 1e-9))
         ends += [t + (t_out - t) * k / n for k in range(1, n)] + [t_out]
         t = t_out
     return ends
