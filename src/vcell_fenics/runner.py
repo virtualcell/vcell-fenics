@@ -51,7 +51,7 @@ import numpy as np
 from mpi4py import MPI
 
 import vcell_fenics
-from vcell_fenics.backend import front_step
+from vcell_fenics.backend import fitted_normal, front_step
 from vcell_fenics.backend.assemble import assemble
 from vcell_fenics.backend.discrete import DiscreteProblem
 from vcell_fenics.backend.geometry import Geometry
@@ -178,7 +178,6 @@ def run_model(
             "mesh move remaps the species, so every stride restarts its integrator (ADR 024 decision 5); it is ignored"
         )
     moving = [] if force_balance is not None else _moving_subdomains(model)
-    _refuse_a_3d_normal_law_with_membrane_species(model, moving)
     # a moving membrane with equations on more than one subdomain (its species, both sides' species): the
     # multi-compartment solver moves the whole partition (ADR 014); one subdomain is the moving path's (ADR 013)
     moving_partition = _moving_partition_membrane(model, moving)
@@ -214,11 +213,15 @@ def run_model(
     recorder.on_row(lambda t, row: reporter.row(t))
     # how far the front moves per mesh move against its node spacing (rear-edge remedy 2): a line per output
     front_step.reset()
-    advised = [False]
+    fitted_normal.reset()  # the 3D moving membrane's fitted normal and its diagnostic (vcell-fenics ADR 029)
+    advised = [False, False]
 
     def front_step_line(t: float, row: int) -> None:
         for line in front_step.take_notes():  # e.g. the moving front's law (ADR 026 decision 2)
             log(line)
+        if fitted_normal.warn_needed() and not advised[1]:  # ADR 029 decision 5: the membrane is under-resolved
+            advised[1] = True
+            log(f"warning: {fitted_normal.WARNING}")
         step = front_step.take_interval()
         if step is None:
             return
@@ -322,7 +325,7 @@ def run_model(
                 "bundle": str(bundle),
                 "status": "failed",
                 "error": message,
-                "run": run_info | front_step.summary(step),
+                "run": run_info | front_step.summary(step) | fitted_normal.summary(),
                 "outputs": recorder.records,
             }
             writer.write_provenance("summary.json", json.dumps(failed, indent=2) + "\n")
@@ -331,6 +334,9 @@ def run_model(
     largest_front_step = front_step.run_maximum()
     if largest_front_step is not None:
         run_info |= front_step.summary(largest_front_step)
+    run_info |= fitted_normal.summary()  # the 3D normal and its largest h·κ and fallbacks (ADR 029 decisions 5, 8)
+    if fitted_normal.warn_needed() and not advised[1]:
+        log(f"warning: {fitted_normal.WARNING}")
 
     reporter.phase(WRITING)
     records = recorder.records
@@ -833,36 +839,6 @@ def _run_moving(
         ) from error
     # under the method of lines, the adaptive integrator's own steps (the strides are the mesh moves)
     return cells, state.steps if mol else steps, dt_max, state.remesh_count, steps
-
-
-def _refuse_a_3d_normal_law_with_membrane_species(model: ModelInput, moving: list[str]) -> None:
-    """A 3D moving membrane whose prescribed velocity reads `geom.normal` while species live on it is refused, on
-    every path (the partition and the single-domain one), whatever the model's source: native models (Jim,
-    2026-12-13, E (b)) and VCell's, whose `normalX()`/`normalY()`/`normalZ()` are imported as `geom.normal[i]`
-    (`pyvcell_bridge`, `tests/test_simtask.py`; vcell-fenics ADR 029 decision 7). Moving the nodes by the discrete
-    vertex normal (`BoundaryNormal`, area-weighted, normalized) makes each node's dilution rate wrong by O(1): on a
-    sphere's realized meshes its largest error was 0.44, 0.09 and 0.34 of 2a/R at h = 0.2, 0.1 and 0.05, not falling
-    with h, and a manufactured membrane species' max error stalled near 5e-3; with the exact smooth velocity evaluated
-    at the nodes both converge at second order (2026-12-13 study). ADR 029 replaces the normal by a 1-ring quadratic
-    fit and removes this refusal once its verification passes (its decision 8). 2D fronts are not affected (ADR 026)."""
-
-    if model.geometry.dim != 3:
-        return
-    from vcell_fenics.backend.front_update import mentions_normal
-    from vcell_fenics.backend.geometry import prescribed_velocity
-
-    carried = {v.subdomain for v in model.math.variables}
-    for sub in model.math.subdomains:
-        velocity = prescribed_velocity(sub) if sub.name in moving else None
-        if sub.kind == "surface" and velocity is not None and mentions_normal(velocity) and sub.name in carried:
-            raise RunError(
-                f"the moving membrane {sub.name!r} carries species and its velocity reads geom.normal in 3D, which is "
-                "not run: the 3D discrete normal is accurate only to first order, so the species' dilution "
-                "(ρ ∇_Γ·v) would be wrong by O(1) at some nodes, whatever the mesh size (vcell-fenics ADR 029 "
-                "replaces it). A VCell front using normalX()/normalY()/normalZ() is the same case. Until then, write "
-                "the velocity as an expression of position (e.g. a radial field s * [geom.x[0], geom.x[1], "
-                "geom.x[2]] / r)"
-            )
 
 
 def _refuse_a_3d_image_partition(model: ModelInput) -> None:

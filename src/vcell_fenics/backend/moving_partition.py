@@ -5,7 +5,8 @@ The multi-compartment solver keeps every compartment and membrane on one parent 
 
 1. **The front.** The membrane's prescribed velocity `v` is evaluated on the membrane mesh at the move's end:
    `geom.normal` is the membrane's normal out of its inside compartment (the area-weighted facet normal of the
-   inside compartment's submesh, `BoundaryNormal`), `trace(X)` reads the bulk species `X` at the membrane's
+   inside compartment's submesh, `BoundaryNormal`; in 3D replaced by a 1-ring quadratic fit's, vcell-fenics ADR 029,
+   `_FrontSurface.fit_normal`), `trace(X)` reads the bulk species `X` at the membrane's
    nodes, and `sim.t` the time the driver gives (`t_front`, the move's end time by default). The strides read it at
    each half-move's start, `tⁿ` and `t^{n+½}`, and combine the second evaluation with the first, the explicit
    midpoint rule (ADR 024 decision 2 for a moving cell, ADR 027 decision 1 for a prescribed front).
@@ -61,6 +62,7 @@ from vcell_fenics.backend.discrete import (
     _slid_to_fractions,
     signed_cell_volumes,
 )
+from vcell_fenics.backend.fitted_normal import SurfaceFit
 from vcell_fenics.backend.front_step import edges_of, step_ratio
 from vcell_fenics.backend.front_update import (
     FrontLaw,
@@ -401,7 +403,11 @@ class PendingMove:
 class _FrontSurface:
     """The moving membrane's triangles on rank 0 (3D; ADR 028 decision 6 (b)): the connectivity gathered once, by
     global node index, oriented by the inside compartment's outward normal; each move gathers the owned nodes'
-    coordinates to rank 0 (`gather`, collective)."""
+    coordinates to rank 0 (`gather`, collective).
+
+    It also fits the membrane's normal (`fit_normal`; vcell-fenics ADR 029 decisions 1 (b) and 4 (a)): the 1-ring
+    quadratic height-function fit (Jiao & Zha 2008; `fitted_normal`) on rank 0, its stencils built once for this mesh
+    (a remesh builds a new partition, and with it new stencils), the normals scattered back by global index."""
 
     def __init__(self, space: fem.FunctionSpace, normals: np.ndarray, comm: MPI.Comm) -> None:
         self._comm = comm
@@ -424,6 +430,18 @@ class _FrontSurface:
             node_normals = np.zeros((self.size, 3))
             node_normals[self._globals_on_root] = np.concatenate([g[1] for g in gathered], axis=0)
             self.triangles = oriented(x, np.concatenate([g[0] for g in gathered], axis=0), node_normals)
+        owned_rows = np.arange(n_local) < self._owned
+        self._fit = SurfaceFit(comm, self._globals, owned_rows, triangles)
+        self._space = space
+
+    def fit_normal(self, normal: fem.Function) -> None:
+        """Replace the area-weighted normal `normal` holds (a P1 vector field on the membrane, owned and ghost
+        consistent) by the fitted normal at every node, in its frame and orientation (ADR 029). Collective."""
+
+        rows = len(self._globals)
+        nodal = normal.x.array.reshape((-1, 3))
+        fitted, _ = self._fit(self._space.tabulate_dof_coordinates()[:rows], nodal[:rows])
+        nodal[:rows] = fitted
 
     def gather(self, xyz: np.ndarray) -> np.ndarray | None:
         """The owned nodes' rows of ``xyz`` (node-major, 3 columns) on rank 0, by global index (None elsewhere)."""
@@ -521,6 +539,8 @@ class MovingPartition:
         # whether the front reads a species (`trace(X)`), known when it is compiled: only then does a prescribed
         # stride predict the species at its midpoint before the second evaluation (ADR 027 decision 1)
         self.reads_species = front_reads_species(velocity, traces)
+        # whether the front reads geom.normal: only then is the 3D normal fitted at each evaluation (ADR 029)
+        self._reads_normal = mentions_normal(velocity)
         self.membrane_velocity = fem.Function(V_m, name="v")
         self._velocity = fem.Expression(
             compile_expression(parse(velocity), CompileContext(mem_mesh, symbols)), V_m.element.interpolation_points
@@ -840,6 +860,8 @@ class MovingPartition:
             copier.copy(on_membrane, source.x.array)
         self._inside_normal.refresh()
         self._normal_copy.copy(self.normal, self._inside_normal.function.x.array)
+        if self._surface is not None and self._reads_normal:  # 3D: the 1-ring quadratic fit's normal (ADR 029)
+            self._surface.fit_normal(self.normal)
         self.membrane_velocity.interpolate(self._velocity)
         self._check_held(gdim)
 

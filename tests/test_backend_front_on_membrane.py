@@ -130,9 +130,12 @@ def test_an_expanding_front_grows_at_its_normal_speed_and_keeps_the_mass(dim: in
 
     radius = _R0 + speed * steps * dt
     exact = math.pi * radius**2 if dim == 2 else 4.0 / 3.0 * math.pi * radius**3
-    # the polygonal (polyhedral) domain under-measures the disk (ball) by O(h²), the same before and after
+    # the polygonal (polyhedral) domain under-measures the disk (ball) by O(h²), the same before and after. In 3D the
+    # front moves by the 1-ring quadratic fit's normal (vcell-fenics ADR 029 decision 3), which changed this value:
+    # the relative size error went from 5.3e-5 (area-weighted normal) to 3.2e-6 (measured 2026-12-13), so 3D is held
+    # to 1e-4 now; 2D is unchanged
     assert _measure(problem) / exact == pytest.approx(
-        size0 / (math.pi * _R0**2 if dim == 2 else 4 / 3 * math.pi * _R0**3), rel=1e-2
+        size0 / (math.pi * _R0**2 if dim == 2 else 4 / 3 * math.pi * _R0**3), rel=1e-2 if dim == 2 else 1e-4
     )
     # the material is at rest and the front sweeps it: no species crosses the front (zero total flux
     # relative to it), so the mass is exactly the initial one, and it is spread over the larger domain

@@ -309,6 +309,48 @@ code paths, ADR 027's composition and the table's orders. Every finding was chec
 | 9 | minor | Mark the defect's numbers as relayed. | Done. |
 | 10 | — | Missing decisions: mean curvature, VCell meanwhile, the fit's failure policy, quadratic vs cubic. | Decisions 5, 7 and 9 added. |
 
+## Implementation notes (2026-12-13, branch `feat/029-fitted-normal`)
+
+Built as decided; the deviations and choices the decisions left open:
+
+1. **The failure policy is decision 5 (ii)'s text, not `guard2.py`'s.** `guard2.py` retried the 2-ring after a
+   rejected 1-ring fit; the code fits the 1-ring (the 2-ring only below valence 5) and falls back to `n_area` on a
+   rank-deficient or > 20° fit. On every resolved mesh measured neither fires, so the measured rows are unchanged;
+   on (0.6, 0.5, 0.05) level 3 the fallback count is the same 32 nodes.
+2. **Rank deficiency** is decided on the singular values of the design matrix, its coordinates scaled by the fit's
+   span: the smallest below 1e-8 of the largest (`fitted_normal._RANK_TOLERANCE`). A valence-4 octahedron node's
+   2-ring is rank-deficient this way (four distinct offsets for five coefficients), and keeps `n_area`.
+3. **The diagnostic's `h·κ`** is the largest over every full-rank fit, the ones the 20° guard rejects included
+   (the conservative reading: a fold warns). It is recorded at each evaluation (two or three per stride), not per
+   move; the summary gives the run's largest `h·κ` and the largest fallback count of one evaluation
+   (`normal_fit_h_kappa_max`, `normal_fit_fallback_nodes_max`), and `normal_3d` names the normal (decision 8).
+4. **The fit runs only when the front reads `geom.normal`** (`mentions_normal`), on both paths: a front given as an
+   x-expression (the 3D furrow) pays nothing and is unchanged.
+5. **The single-domain front** has no `_FrontSurface`; there the same rank-0 fit (`SurfaceFit`) is built inside
+   `BoundaryNormal(fitted=True)` over the volume mesh's exterior facets. Its other callers (`coupled.py`) keep
+   `fitted=False`.
+6. **Composition.** Every evaluation of the partition's front law goes through `MovingPartition.prepare` (both
+   half-moves of the midpoint rule and the predictor's re-evaluation), which fits after the area normal is copied;
+   `prepare_given` (a pending move) evaluates nothing. A remesh builds a new partition, so new stencils.
+
+**Measured** (the tests in `tests/test_fitted_normal.py`, `tests/test_fitted_normal_3d.py`,
+`tests/test_partition_remesh_3d.py`):
+- Per-node rate through `MovingPartition.prepare`, realized sphere h = 0.2 / 0.1 / 0.05: 1.07e-2 / 1.21e-3 / 5.39e-4
+  (the table's (b) row reproduced through the solver). Realized ellipsoid: 7.2e-2 / 2.25e-2 / 8.6e-3, within 2.8× and
+  3.3× of the exact normal's floor below h = 0.2. Icosphere ellipsoid 1.1e-2 / 3.3e-3 / 1.3e-3; angle order 1.98.
+- The expanding sphere (`a · geom.normal`, one remesh): ρ max 2.01e-3 / 4.73e-4 / 1.10e-4, L2 1.64e-3 / 4.08e-4 /
+  1.01e-4 at h = 0.2 / 0.1 / 0.05: orders 2.11 (max) and 2.02 (L2) on the last refinement.
+- The translating ellipsoid (the primary test; Netgen ellipsoid (0.6, 0.5, 0.4), `c = (0.2, 0.1, 0.15)`, t = 0.4,
+  strides 2 / 4 / 8, one remesh at t = 0.2): ρ max 4.15e-2 / 1.19e-2 / 2.64e-3, L2 1.21e-2 / 3.51e-3 / 8.58e-4 at
+  h = 0.2 / 0.1 / 0.05: orders 1.80 / 2.18 (max) and 1.78 / 2.03 (L2). The test asks ≥ 1.8 of both on the last
+  refinement, tighter than decision 6's ≥ 1 in max.
+- Conservation through a remesh: ρ and the bulk total kept to 1e-15 relative.
+- 2D: a 2D normal-law partition run and a 2D single-domain front, every array equal to `origin/main`'s (9b6ea02).
+- The 3D single-domain sphere growth (`test_backend_front_on_membrane.py`): the size error went from 5.3e-5 to
+  3.2e-6; its 3D tolerance tightened from 1e-2 to 1e-4.
+- **Cost** at 10,242 nodes (one rank): the study's per-node loop 0.55 s per evaluation; now 38 ms (gather, batched
+  SVD fit, scatter), the stencils 14 ms once per mesh.
+
 ## References
 
 - **This repository**, branch `feat/028-increment-1` at `17c8523`: `backend/boundary_normal.py`,
