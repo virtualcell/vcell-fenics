@@ -43,7 +43,9 @@ from dolfinx.fem.petsc import LinearProblem
 from dolfinx.mesh import Mesh
 
 from vcell_fenics.backend._typing import UflExpr
+from vcell_fenics.backend.linear_solvers import DIRECT_MUMPS, direct_lu
 from vcell_fenics.backend.slip import nitsche_normal_slip
+from vcell_fenics.backend.solver_checks import solve_checked
 
 
 def solve_two_phase_overdamped(
@@ -97,13 +99,14 @@ def solve_two_phase_overdamped(
     )
 
     solution = fem.Function(W, name="two_phase_velocity")
-    LinearProblem(
+    problem = LinearProblem(
         a + a_n + a_s,
         rhs + rhs_n + rhs_s,
         u=solution,
         petsc_options_prefix=f"vcellfenics_twophase_{id(solution):x}_",
-        petsc_options={"ksp_type": "preonly", "pc_type": "lu"},
-    ).solve()
+        petsc_options=direct_lu(solution.function_space.mesh.comm),
+    )
+    solve_checked(problem, "the two-phase overdamped solve")
     return solution.sub(0).collapse(), solution.sub(1).collapse()
 
 
@@ -184,14 +187,15 @@ def solve_two_phase_stokes(
     bc_pressure = fem.dirichletbc(fem.Function(W), np.array([pressure_to_mixed[0]], dtype=np.int32))
 
     solution = fem.Function(W)
-    LinearProblem(
+    problem = LinearProblem(
         a,
         rhs,
         bcs=[bc_pressure],
         u=solution,
         petsc_options_prefix=f"vcellfenics_twophasestokes_{id(solution):x}_",
-        petsc_options={"ksp_type": "preonly", "pc_type": "lu", "pc_factor_mat_solver_type": "mumps"},
-    ).solve()
+        petsc_options=dict(DIRECT_MUMPS),
+    )
+    solve_checked(problem, "the two-phase Stokes solve")
     return solution.sub(0).collapse(), solution.sub(1).collapse(), solution.sub(2).collapse()
 
 
@@ -247,11 +251,12 @@ def solve_two_phase_stokes_surface_tension(
     rhs = -0.5 * tension * tension_load * ds
 
     solution = fem.Function(W)
-    LinearProblem(
+    problem = LinearProblem(
         a,
         rhs,
         u=solution,
         petsc_options_prefix=f"vcellfenics_twophasetension_{id(solution):x}_",
-        petsc_options={"ksp_type": "preonly", "pc_type": "lu", "pc_factor_mat_solver_type": "mumps"},
-    ).solve()
+        petsc_options=dict(DIRECT_MUMPS),
+    )
+    solve_checked(problem, "the two-phase Stokes solve (surface tension)")
     return solution.sub(0).collapse(), solution.sub(1).collapse(), solution.sub(2).collapse()

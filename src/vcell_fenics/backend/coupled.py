@@ -68,6 +68,8 @@ from vcell_fenics.backend._typing import UflExpr
 from vcell_fenics.backend.boundary_normal import BoundaryNormal
 from vcell_fenics.backend.compiler import CompileContext, compile_expression
 from vcell_fenics.backend.geometry import CoupledGeometry, prescribed_velocity
+from vcell_fenics.backend.linear_solvers import direct_lu
+from vcell_fenics.backend.solver_checks import check_ksp, solve_checked
 from vcell_fenics.formalism.expr import BinaryOp, Expr, FunctionCall, IndexAccess, Name, Number, UnaryOp
 from vcell_fenics.formalism.parser import parse
 from vcell_fenics.formalism.schema import (
@@ -312,6 +314,7 @@ def assemble_coupled(md: MathDescription, geometry: CoupledGeometry, *, dt: floa
         ksp.setType("preonly")
         ksp.getPC().setType("lu")
         ksp.solve(rhs, solution)
+        check_ksp(ksp, solution, "the coupled ligand-receptor step")
 
         values = solution.array_r
         ligand.x.array[:n_l] = values[:n_l]
@@ -399,7 +402,7 @@ class _CoupledMeshMotion:
             u=self._bulk_disp,
             bcs=bcs,
             petsc_options_prefix=f"vcellfenics_coupled_motion_{id(self):x}_",
-            petsc_options={"ksp_type": "preonly", "pc_type": "lu"},
+            petsc_options=direct_lu(self._bulk_disp.function_space.mesh.comm),
         )
         self._bulk_perm = cKDTree(space_b.tabulate_dof_coordinates()).query(bulk.geometry.x)[1]
         # each interface dof of the bulk takes the displacement of the coincident membrane node
@@ -450,7 +453,7 @@ class _CoupledMeshMotion:
         surface_disp = self._surf_disp.x.array.reshape((-1, gdim))
         interface = self._interface_disp.x.array.reshape((-1, gdim))
         interface[self._interface_dofs] = surface_disp[self._interface_from_surface]
-        self._bulk_problem.solve()
+        solve_checked(self._bulk_problem, "the coupled mesh motion's harmonic extension")
         volumes_before = fem.assemble_vector(self._cell_volume_form).array.copy()
         self._bulk.geometry.x[:, :gdim] += self._bulk_disp.x.array.reshape((-1, gdim))[self._bulk_perm]
         self._surf.geometry.x[:, :gdim] += surface_disp[self._surf_perm]

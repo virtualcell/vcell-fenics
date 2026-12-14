@@ -67,6 +67,7 @@ from vcell_fenics.backend.front_update import (
 )
 from vcell_fenics.backend.geometry import prescribed_velocity
 from vcell_fenics.backend.interface_coupled import _param_symbols
+from vcell_fenics.backend.solver_checks import solve_checked
 from vcell_fenics.formalism.linearity import reads
 from vcell_fenics.formalism.parser import parse
 from vcell_fenics.formalism.schema import BCDirichlet, MathDescription
@@ -629,7 +630,7 @@ class MovingPartition:
         self._prepared_step = (t_end, ratio, here[node].copy() if node >= 0 else None)
 
         self._front_copy.copy(self._front_value, displacement)
-        self._extension.solve()
+        solve_checked(self._extension, "the moving partition's harmonic extension")
         parent_displacement = self._displacement.x.array.reshape((-1, gdim))
         self.parent_velocity.x.array[:] = parent_displacement.ravel() / h
         self._prepared = (t_end, parent_displacement.copy(), moved_front)

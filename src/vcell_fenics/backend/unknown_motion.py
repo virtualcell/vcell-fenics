@@ -64,6 +64,8 @@ from vcell_fenics.backend._typing import UflExpr
 from vcell_fenics.backend.compiler import CompileContext, compile_expression
 from vcell_fenics.backend.discrete import BackwardEuler, DiscreteProblem, Term, TermKind, _MeshMotion
 from vcell_fenics.backend.geometry import Geometry, cross_validate
+from vcell_fenics.backend.linear_solvers import direct_lu
+from vcell_fenics.backend.solver_checks import solve_checked
 from vcell_fenics.core.bgn_curve import bgn_curvature_flow_step
 from vcell_fenics.core.bgn_curve_mesh import bgn_redistribute_membrane
 from vcell_fenics.core.surface_remap import arclength_parameterization, supermesh_remap_1d
@@ -111,7 +113,7 @@ class UnknownMotionProblem:
             return
         if self._curvature is not None:
             self._curvature.project()  # mean-curvature vector on the current geometry
-        self._force_balance.solve()  # force balance → velocity on the current membrane
+        solve_checked(self._force_balance, "the membrane force balance")  # → velocity on the current membrane
         self._motion.advance()  # move the membrane by dt·v
         if self.receptor is not None:
             self.receptor.step()  # advance the receptor (dilution from v) on the moved membrane
@@ -153,13 +155,13 @@ class _CurvatureProjection:
             ufl.inner(ufl.grad(ufl.SpatialCoordinate(mesh)), ufl.grad(test)) * dx,
             u=self.kappa,
             petsc_options_prefix=f"vcellfenics_curvature_{id(self):x}_",
-            petsc_options={"ksp_type": "preonly", "pc_type": "lu"},
+            petsc_options=direct_lu(self.kappa.function_space.mesh.comm),
         )
         self.normal: UflExpr = self.outward
         self.mean_curvature: UflExpr = ufl.inner(self.kappa, self.outward) / (gdim - 1)
 
     def project(self) -> None:
-        self._problem.solve()
+        solve_checked(self._problem, "the membrane curvature projection")
         self._orient()
 
     def _orient(self) -> None:
@@ -291,7 +293,7 @@ def _calibrate_mobility(curvature: _CurvatureProjection, force_balance: LinearPr
     membrane (no curvature to calibrate against)."""
 
     curvature.project()
-    force_balance.solve()
+    solve_checked(force_balance, "the membrane force balance (mobility calibration)")
     v = velocity.x.array
     kappa = curvature.kappa.x.array
     denom = float(np.dot(kappa, kappa))
@@ -366,7 +368,7 @@ def assemble_unknown_motion(
         u=velocity,
         bcs=[],
         petsc_options_prefix=f"vcellfenics_force_{id(velocity):x}_",
-        petsc_options={"ksp_type": "preonly", "pc_type": "lu"},
+        petsc_options=direct_lu(velocity.function_space.mesh.comm),
     )
 
     # ---- mesh motion (owned here) + the optional receptor --------------------

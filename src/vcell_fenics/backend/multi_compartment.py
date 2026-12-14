@@ -110,6 +110,7 @@ from vcell_fenics.backend.realize import (
     _realize_2d_partition,
     _realize_3d_partition,
 )
+from vcell_fenics.backend.solver_checks import check_ksp
 from vcell_fenics.backend.tolerances import SpeciesScales, ToleranceControl, ToleranceScaling, blocked_layout
 from vcell_fenics.formalism.geometry_schema import GeometryDescription
 from vcell_fenics.formalism.linearity import TRANSPORT_SLOTS, reads
@@ -1045,12 +1046,7 @@ def integrate_multi_compartment(
                 ksp.setTolerances(rtol=1.0e-14, atol=1.0e-300, max_it=1000)
                 ksp.setInitialGuessNonzero(True)  # the values before the move
                 ksp.solve(b, states[k].x.petsc_vec)
-                reason = ksp.getConvergedReason()
-                if reason <= 0:  # type: ignore[operator]  # petsc4py stubs ConvergedReason without comparison
-                    raise RuntimeError(
-                        f"carrying the moments through a mesh move did not converge (KSP reason "
-                        f"{reason}, {ksp.getIterationNumber()} iterations)"
-                    )
+                check_ksp(ksp, states[k].x.petsc_vec, "carrying the moments through a mesh move")
                 states[k].x.scatter_forward()
                 ksp.destroy()
                 b.destroy()
