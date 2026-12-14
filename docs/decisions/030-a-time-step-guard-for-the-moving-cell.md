@@ -1,7 +1,7 @@
 # ADR 030 — A time-step guard for the moving cell
 
 **Date:** 2026-12-14, revised the same day after two independent reviews (10 findings, then 10; "Review")
-**Status:** Proposed, reviewed twice. Asked for by Jim on 2026-12-14 (writing approved), after E4-ZV failed through the
+**Status:** Accepted (Jim, 2026-12-14): every decision as recommended, including option (c) (the guard here; the semi-implicit area term in its own note, after the release), the remembered stiffness bound λ̂ that never decays, oscillatory modes flagged but not certified, and the `_stride_ends` round → ceil fix landing first as a separate change. Reviewed twice. Asked for by Jim on 2026-12-14 (writing approved), after E4-ZV failed through the
 CLI at its default `Δt`.
 
 **Amends:** ADRs 023 and 024. Both leave "a time-step rule tied to the front's speed and stability" undecided (023
