@@ -415,7 +415,8 @@ def test_a_known_limitation_the_discrete_normal_makes_the_3d_dilution_locally_in
     # each node a dilution rate wrong by O(1) relative, its largest error not falling with h (measured 0.44, 0.09,
     # 0.34 at h = 0.2, 0.1, 0.05; Dziuk–Elliott: the normal is only first order at the nodes, its surface divergence
     # zeroth). The same move by the smooth field a·x/|x| evaluated at the nodes is exact here (6e-7: the Δt only).
-    # So a native 3D front reading geom.normal with species on its membrane is refused by the runner.
+    # So a 3D front reading geom.normal with species on its membrane is refused by the runner, native or VCell (ADR 029
+    # decision 7) until ADR 029's fitted normal lands.
     r = "sqrt(geom.x[0]**2 + geom.x[1]**2 + geom.x[2]**2)"
     radial = f"[0.2 * geom.x[0] / {r}, 0.2 * geom.x[1] / {r}, 0.2 * geom.x[2] / {r}]"
     largest = {h: _dilution_rate_errors(h, "0.2 * geom.normal")[0] for h in (0.2, 0.1, 0.05)}

@@ -717,6 +717,24 @@ def test_a_native_3d_front_reading_the_normal_with_membrane_species_is_refused(
     assert "carries species and its velocity reads geom.normal in 3D" in capsys.readouterr().err
 
 
+def test_a_vcell_3d_front_reading_the_normal_with_membrane_species_is_refused_too() -> None:
+    # ADR 029 decision 7 (Jim, 2026-12-13): VCell's normalX()/normalY()/normalZ() import as geom.normal[i], the same
+    # O(1) local dilution error, so a VCell-sourced model is refused like a native one until ADR 029 lands
+    from vcell_fenics.formalism.geometry_io import load_geometry_yaml
+    from vcell_fenics.runner import (
+        ModelInput,
+        RunError,
+        _moving_subdomains,
+        _refuse_a_3d_normal_law_with_membrane_species,
+    )
+
+    math_text = _ROTATING.replace('"3.0 * [-geom.x[1], geom.x[0], 0.0]"', '"0.2 * geom.normal"')
+    for source in ("native", "simtask", "vcml", "vcell-yaml"):
+        model = ModelInput(geometry=load_geometry_yaml(_GEOMETRY), math=load_yaml(math_text), source=source)
+        with pytest.raises(RunError, match=re.escape("carries species and its velocity reads geom.normal in 3D")):
+            _refuse_a_3d_normal_law_with_membrane_species(model, _moving_subdomains(model))
+
+
 def test_a_3d_front_given_as_an_expression_of_position_still_runs(tmp_path: Path) -> None:
     # the same membrane species on a front that does not read geom.normal (as VCell's are written) runs
     argv = _argv(tmp_path, _ROTATING, _GEOMETRY, "--h", "0.3", "--dt", "0.05", "--t-final", "0.1")

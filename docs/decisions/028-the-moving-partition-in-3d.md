@@ -1065,10 +1065,11 @@ was done:
     (2.00); w 2.91e-2 → 1.21e-2 (1.27, the meshes').
 - **E (b): a native 3D front reading `geom.normal` with species on its membrane is refused by name**
   (`runner._refuse_a_3d_normal_law_with_membrane_species`), on every path.
-  - The issue for a second-order 3D vertex normal is to come.
-  - Native models only, as decided. **But VCell's `normalX()/normalY()/normalZ()` are imported as `geom.normal[i]`**
-    (`tests/test_simtask.py`), so a VCell 3D front using them has the same limitation and is not refused. This is a
-    question for Jim.
+  - **Superseded the same day:** Jim chose to fix the cause, in ADR 029 (accepted 2026-12-13): a 1-ring
+    quadratic-fit normal for 3D moving membranes. That replaces the issue first planned here.
+  - **VCell too (ADR 029 decision 7):** VCell's `normalX()/normalY()/normalZ()` import as `geom.normal[i]`
+    (`tests/test_simtask.py`), the same limitation, so the refusal covers every source until ADR 029 lands and
+    removes it (its decision 8).
 
 ## References
 

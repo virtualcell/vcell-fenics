@@ -448,10 +448,8 @@ Newest first. One entry per landed step or notable finding.
       mesh motion; they had drifted about 6e-14 a move under the iterative extension solve.
     - D (a) the manufactured test moves by a smooth non-uniform x-expression: u rate 2.08, ρ 2.02 (max) and 2.00
       (L2), w 1.27.
-    - E (b) a native 3D front reading `geom.normal` with species on its membrane is refused by name. An issue for a
-      second-order 3D normal is drafted.
-  - **Open (question for Jim):** VCell's `normalX()/Y()/Z()` import as `geom.normal[i]`, so a VCell 3D front using
-    them has the same limitation; it is not refused.
+    - E (b) a 3D front reading `geom.normal` with species on its membrane is refused by name, native or VCell
+      (`normalX()/Y()/Z()` import as `geom.normal[i]`; ADR 029 decision 7), until ADR 029's fitted normal lands.
 
 - **2026-12-12** — **ADR 028 increment 1 built: the 3D moving partition refilled from its own skeleton** (Jim's go,
   2026-12-12; branch `feat/028-increment-1`, not yet a PR). An analytic 3D partition with species on both sides of the

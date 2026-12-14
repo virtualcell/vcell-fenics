@@ -836,17 +836,17 @@ def _run_moving(
 
 
 def _refuse_a_3d_normal_law_with_membrane_species(model: ModelInput, moving: list[str]) -> None:
-    """A 3D moving membrane whose prescribed velocity reads `geom.normal` while species live on it is refused
-    (Jim, 2026-12-13, E (b)), on every path (the partition and the single-domain one). Moving the nodes by the discrete
+    """A 3D moving membrane whose prescribed velocity reads `geom.normal` while species live on it is refused, on
+    every path (the partition and the single-domain one), whatever the model's source: native models (Jim,
+    2026-12-13, E (b)) and VCell's, whose `normalX()`/`normalY()`/`normalZ()` are imported as `geom.normal[i]`
+    (`pyvcell_bridge`, `tests/test_simtask.py`; vcell-fenics ADR 029 decision 7). Moving the nodes by the discrete
     vertex normal (`BoundaryNormal`, area-weighted, normalized) makes each node's dilution rate wrong by O(1): on a
     sphere's realized meshes its largest error was 0.44, 0.09 and 0.34 of 2a/R at h = 0.2, 0.1 and 0.05, not falling
     with h, and a manufactured membrane species' max error stalled near 5e-3; with the exact smooth velocity evaluated
-    at the nodes both converge at second order (2026-12-13 study). Native models only, as decided: a VCell front is
-    left to run, although one that calls `normalX()`/`normalY()`/`normalZ()` is imported as `geom.normal[i]`
-    (`pyvcell_bridge`, `tests/test_simtask.py`) and has the same limitation in 3D (a question for Jim). 2D fronts are
-    not affected (ADR 026)."""
+    at the nodes both converge at second order (2026-12-13 study). ADR 029 replaces the normal by a 1-ring quadratic
+    fit and removes this refusal once its verification passes (its decision 8). 2D fronts are not affected (ADR 026)."""
 
-    if model.geometry.dim != 3 or model.source != "native":
+    if model.geometry.dim != 3:
         return
     from vcell_fenics.backend.front_update import mentions_normal
     from vcell_fenics.backend.geometry import prescribed_velocity
@@ -858,9 +858,10 @@ def _refuse_a_3d_normal_law_with_membrane_species(model: ModelInput, moving: lis
             raise RunError(
                 f"the moving membrane {sub.name!r} carries species and its velocity reads geom.normal in 3D, which is "
                 "not run: the 3D discrete normal is accurate only to first order, so the species' dilution "
-                "(ρ ∇_Γ·v) would be wrong by O(1) at some nodes, whatever the mesh size (vcell-fenics issue to come, "
-                "Jim 2026-12-13). Write the velocity as an expression of position instead (e.g. a radial field "
-                "s * [geom.x[0], geom.x[1], geom.x[2]] / r), as VCell's moving boundaries do"
+                "(ρ ∇_Γ·v) would be wrong by O(1) at some nodes, whatever the mesh size (vcell-fenics ADR 029 "
+                "replaces it). A VCell front using normalX()/normalY()/normalZ() is the same case. Until then, write "
+                "the velocity as an expression of position (e.g. a radial field s * [geom.x[0], geom.x[1], "
+                "geom.x[2]] / r)"
             )
 
 
