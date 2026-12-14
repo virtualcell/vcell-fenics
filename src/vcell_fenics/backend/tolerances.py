@@ -24,7 +24,7 @@ sizes lets a small species' error pass unchecked, and the 2-norm over all unknow
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, get_args
 
@@ -143,6 +143,20 @@ class ToleranceControl:
             atols = self.scales.species_atol(self.rtol, self.atol)
             for name, idx in self._counted.items():
                 self._vatol.array[idx] = atols.get(name, self.atol) * self.weights[name]
+
+    def save(self) -> Callable[[], None]:
+        """The scales and the absolute tolerances as they are; calling the result restores them (a moving cell's
+        rejected stride, vcell-fenics ADR 030 decision 2: its predictor may have raised a running maximum)."""
+        peak = dict(self.scales.peak)
+        vatol = self._vatol.array_r.copy() if self._vatol is not None else None
+
+        def restore() -> None:
+            self.scales.peak.clear()
+            self.scales.peak.update(peak)
+            if self._vatol is not None and vatol is not None:
+                self._vatol.array[:] = vatol
+
+        return restore
 
     def attach(self, ts: PETSc.TS) -> None:
         """Give ``ts`` these tolerances; with species scaling, a post-step that keeps the scales current."""

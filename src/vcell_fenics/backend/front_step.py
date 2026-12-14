@@ -117,16 +117,102 @@ _capped_run = 0  # nodes the entropy corner rule capped over the run (ADR 026 de
 _capped_interval = 0
 _notes: list[str] = []  # lines for the run's log, once each (e.g. a front's law, ADR 026 decision 2)
 _noted: set[str] = set()
+_failed: tuple[float | None, float, float] | None = None  # the last move that failed: its end time, ratio and strain
 
 
 def reset() -> None:
     """Forget every recorded move: the start of a run."""
 
-    global _run, _interval, _capped_run, _capped_interval
+    global _run, _interval, _capped_run, _capped_interval, _failed
     _run = _interval = None
     _capped_run = _capped_interval = 0
+    _failed = None
     _notes.clear()
     _noted.clear()
+
+
+Mark = tuple[FrontStep | None, FrontStep | None, int, int]
+
+
+def mark() -> Mark:
+    """The record as it is now, for `rewind`: a moving cell's rejected stride is undone, its moves with it
+    (vcell-fenics ADR 030 decision 2's restore list)."""
+
+    return _run, _interval, _capped_run, _capped_interval
+
+
+def rewind(to: Mark) -> None:
+    """Forget every move recorded since `mark` returned ``to``."""
+
+    global _run, _interval, _capped_run, _capped_interval
+    _run, _interval, _capped_run, _capped_interval = to
+
+
+def strain(
+    points: NDArray[np.floating], displacement: NDArray[np.floating], edges: NDArray[np.integer], owned: int | None
+) -> float:
+    """``e = max over front edges |d_i − d_j| / |x_i − x_j|``, the relative motion of neighbours in one move (ADR 030
+    Context), over the edges with an owned node (this rank's; collective reductions are the caller's)."""
+
+    if not len(edges):
+        return 0.0
+    count = len(points) if owned is None else owned
+    keep = (edges[:, 0] < count) | (edges[:, 1] < count)
+    a, b = edges[keep, 0], edges[keep, 1]
+    lengths = np.linalg.norm(points[a] - points[b], axis=1)
+    ok = lengths > 0.0
+    if not ok.any():
+        return 0.0
+    return float((np.linalg.norm(displacement[a] - displacement[b], axis=1)[ok] / lengths[ok]).max())
+
+
+def record_failed(comm: MPI.Comm, t: float | None, ratio: float, edge_strain: float) -> None:
+    """A move that failed (it tangled or distorted the mesh, or met contact): its ratio and strain, reduced over
+    ``comm`` (collective), for the stop's message (ADR 030 decision 5). The run's record is not changed."""
+
+    global _failed
+    _failed = (t, float(comm.allreduce(ratio, op=MPI.MAX)), float(comm.allreduce(edge_strain, op=MPI.MAX)))
+
+
+def peek_failed() -> tuple[float | None, float, float] | None:
+    """The last failed move's end time, ratio and strain (`record_failed`), kept."""
+
+    return _failed
+
+
+def take_failed() -> tuple[float | None, float, float] | None:
+    """The last failed move's end time, ratio and strain (`record_failed`), forgotten."""
+
+    global _failed
+    failed, _failed = _failed, None
+    return failed
+
+
+def step_advice(dt: float | None) -> str:
+    """What a stop on a moving route says about the step (ADR 030 decision 5): the failing move's ratio and strain,
+    or the run's largest recorded ratio, and, when it exceeds the advisory, a suggested ``Δt`` that scales it to the
+    advisory (the ratio grows in proportion to the step). Empty when nothing was recorded."""
+
+    failed = take_failed()
+    if failed is not None:
+        t, ratio, edge_strain = failed
+        at = "" if t is None else f" to t = {t:g}"
+        said = (
+            f"the failing move{at} moved the front {ratio:.3g} of its node spacing (neighbour strain {edge_strain:.3g})"
+        )
+    elif _run is not None:
+        ratio = _run.ratio
+        at = "" if _run.t is None else f" (the move to t = {_run.t:g})"
+        said = f"the run's largest front step ratio was {ratio:.3g}{at}"
+    else:
+        return ""
+    if ratio <= ADVISORY or dt is None or not dt > 0.0:
+        return f"{said}."
+    return (
+        f"{said}: a step that large can tangle the mesh, so the step, not the front's shape, may explain the stop; "
+        f"Δt ≤ {dt * ADVISORY / ratio:.2g} (the requested {dt:g} scaled to a ratio of {ADVISORY:g}) is suggested "
+        f"(vcell-fenics ADR 030 decision 5)."
+    )
 
 
 def record_capped(capped: int) -> None:
@@ -219,13 +305,20 @@ __all__ = [
     "FrontStep",
     "describe",
     "edges_of",
+    "mark",
     "note",
+    "peek_failed",
     "record",
     "record_capped",
+    "record_failed",
     "reset",
+    "rewind",
     "run_maximum",
+    "step_advice",
     "step_ratio",
+    "strain",
     "summary",
+    "take_failed",
     "take_interval",
     "take_notes",
 ]

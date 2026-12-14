@@ -633,6 +633,13 @@ class _MeshMotion:
             try:
                 self._orientation.check("prescribed motion")
             except MeshQualityError as error:
+                # the failing move's ratio and neighbour strain, for the stop's message (ADR 030 decision 5)
+                moved = (self._mesh.geometry.x[:, :gdim] - start)[: len(start)]
+                ratio, _ = front_step.step_ratio(
+                    start, moved, self._front_edges, self._front_owned, index_map=self._mesh.geometry.index_map()
+                )
+                edge_strain = front_step.strain(start, moved, self._front_edges, self._front_owned)
+                front_step.record_failed(self._mesh.comm, None, ratio, edge_strain)
                 self._mesh.geometry.x[:, :gdim] = start  # undone: the mesh stays valid for a remesh
                 raise MeshTangled(str(error)) from error
         return made

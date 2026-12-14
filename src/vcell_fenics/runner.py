@@ -232,6 +232,21 @@ def run_model(
             log(f"warning: {front_step.ADVICE}")
 
     recorder.on_row(front_step_line)
+    # the moving cell's time-step guard (vcell-fenics ADR 030), one per run, carried across its remeshes
+    guard: Any = None
+    if force_balance is not None and force_balance.moving_membrane is not None:
+        from vcell_fenics.backend.step_guard import StepGuard
+
+        guard = StepGuard(t_final=options.t_final)
+
+        def guard_line(t: float, row: int) -> None:
+            for line in guard.take_notes():
+                log(line)
+            line = guard.take_interval()
+            if line is not None:
+                log(f"t = {t:g}: {line} since the last output")
+
+        recorder.on_row(guard_line)
     run_info: dict[str, Any] = {
         "h": options.h,
         "t_final": options.t_final,
@@ -239,6 +254,8 @@ def run_model(
         "mpi_ranks": comm.size,
         "backend": "ale" if moving else "multi_compartment" if multi else "single_mesh",
     }
+    if guard is not None:  # entered before the run, so a failed run's summary has them (ADR 030 decision 6)
+        run_info |= {"dt_requested": options.dt, "z_target": guard.z_target, "z_max": guard.z_max}
     # each species' running maximum, across strides and remeshes (ADR 022)
     scales = SpeciesScales(floor=options.tolerance_floor)
     try:
@@ -251,6 +268,7 @@ def run_model(
                 scales,
                 force_balance=force_balance,
                 motion_membrane=force_balance.moving_membrane,
+                step_guard=guard,
             )
             run_info |= {
                 "dt": max(b - a for a, b in pairwise([0.0, *_stride_ends(options)])),  # the longest stride
@@ -265,6 +283,7 @@ def run_model(
                     "scheme": SCHEME if force_balance.species else SCHEME_NO_SPECIES,
                     "solves": counts["solves"],
                     "remeshes": counts["remeshes"],
+                    **guard.summary(),  # the step guard's record (ADR 030 decision 6)
                 }
                 if force_balance.species:
                     run_info |= {"time_integration": "method_of_lines", "steps": steps, **_tolerances(options, scales)}
@@ -317,16 +336,23 @@ def run_model(
     except BaseException as error:
         message = f"{type(error).__name__}: {error}"
         step = front_step.run_maximum()
-        if step is not None:  # a run that moved its front: the ratio its failure came at, in the log and summary
-            log(f"the run's largest {front_step.describe(step)}")
-            if step.ratio > front_step.ADVISORY and not advised[0]:
-                log(f"warning: {front_step.ADVICE}")
+        if step is not None or guard is not None:  # a run that moved its front: the ratio its failure came at
+            if guard is not None:
+                for line in guard.take_notes():
+                    log(line)
+            if step is not None:
+                log(f"the run's largest {front_step.describe(step)}")
+                if step.ratio > front_step.ADVISORY and not advised[0]:
+                    log(f"warning: {front_step.ADVICE}")
             failed = {
                 "source": model.provenance,
                 "bundle": str(bundle),
                 "status": "failed",
                 "error": message,
-                "run": run_info | front_step.summary(step) | fitted_normal.summary(),
+                "run": run_info
+                | (front_step.summary(step) if step is not None else {})
+                | (guard.summary() if guard is not None else {})
+                | fitted_normal.summary(),
                 "outputs": recorder.records,
             }
             writer.write_provenance("summary.json", json.dumps(failed, indent=2) + "\n")
@@ -827,7 +853,10 @@ def _run_moving(
             t, dt_max = t_out, max(dt_max, dt)
             recorder.capture(t_out, progress=t_out / options.t_final)
     except (StepTooLarge, MeshQualityError) as error:
-        raise RunError(f"the moving mesh failed near t = {state.t:g}: {error}") from error
+        advice = front_step.step_advice(options.dt)  # the step, where a large one explains the stop (ADR 030 d5)
+        raise RunError(
+            f"the moving mesh failed near t = {state.t:g}: {error}" + (f" {advice}" if advice else "")
+        ) from error
     except NonlinearTermError as error:
         raise RunError(
             "the model's kinetics are nonlinear in the species, which backward Euler cannot assemble; run the "
@@ -1038,6 +1067,7 @@ def _run_multi_compartment(
     *,
     motion_membrane: str | None = None,
     force_balance: _ForceBalanceRun | None = None,
+    step_guard: Any = None,
 ) -> tuple[int, int, int, dict[str, int]]:
     """Any number of compartments and membranes, any number of species and region variables on each,
     coupled by the membrane fluxes (``integrate_multi_compartment``); every output time recorded from the
@@ -1176,7 +1206,19 @@ def _run_multi_compartment(
         return cells, int(result.steps), int(result.strides), {"solves": int(result.solves), "remeshes": 0}
     extra = {force_balance.member: len(components)} if force_balance is not None else {}
     steps, strides, counts = _run_moving_partition(
-        model, options, recorder, status, geometry, wanted, motion_membrane, variables, on_output, comm, scales, extra
+        model,
+        options,
+        recorder,
+        status,
+        geometry,
+        wanted,
+        motion_membrane,
+        variables,
+        on_output,
+        comm,
+        scales,
+        extra,
+        step_guard=step_guard,
     )
     return cells, steps, strides, counts
 
@@ -1194,6 +1236,8 @@ def _run_moving_partition(
     comm: MPI.Comm,
     scales: SpeciesScales,
     extra: Mapping[str, int] | None = None,
+    *,
+    step_guard: Any = None,
 ) -> tuple[int, int, dict[str, int]]:
     """A moving partition in segments (vcell-fenics ADR 016 decision 4, ADR 028 increment 1 in 3D): integrate until
     the mesh needs a remesh (a cell shrunk below a quarter of its as-built volume, in 3D also the smallest dihedral
@@ -1202,8 +1246,9 @@ def _run_moving_partition(
     the step size and any half-move left undone (with the membrane's move as the stride prepared it, ADR 028 A1). In 3D
     on any number of processes (the partition gathered to rank 0, ADR 028 decision 6); in 2D on one process (under MPI a
     2D tangle stops the run as before). ``extra`` counts each domain's channels beyond its species (a moving cell's
-    velocity components), which every new segment carries too. Returns the integrator's steps, the strides, and the
-    force-balance solves and remeshes, by name."""
+    velocity components), which every new segment carries too. ``step_guard``, a moving cell's (ADR 030), is carried
+    across the segments, so its remembered stiffness bound survives each remesh. Returns the integrator's steps, the
+    strides, and the force-balance solves and remeshes, by name."""
 
     from vcell_fenics.backend.discrete import MeshQualityError
     from vcell_fenics.backend.moving_partition import PendingMove
@@ -1240,9 +1285,14 @@ def _run_moving_partition(
                 stop_for_remesh=can_remesh,
                 tolerance_scaling=options.tolerance_scaling,
                 tolerance_scales=scales,
+                step_guard=step_guard,
             )
         except MeshQualityError as error:
-            raise RunError(f"the moving partition failed: {error}") from error
+            from vcell_fenics.backend.step_guard import StepGuardExhausted
+
+            # the step, where a large one explains the stop (ADR 030 decision 5); the guard's stop names its own
+            advice = "" if isinstance(error, StepGuardExhausted) else front_step.step_advice(options.dt)
+            raise RunError(f"the moving partition failed: {error}" + (f" {advice}" if advice else "")) from error
         steps += int(result.steps)
         strides += int(result.strides)
         solves += int(result.solves)

@@ -1069,10 +1069,12 @@ class MovingPartition:
         try:
             self._apply(t_end, parent_displacement, moved_front)
         except FrontContact:
+            self._record_failed()
             raise
         except MeshQualityError as error:
             from vcell_fenics.backend.partition_front_3d import MembraneDegraded
 
+            self._record_failed()
             if isinstance(error, MembraneDegraded):  # a stop, after the move: nothing to undo
                 raise
             for (mesh, _), x in zip(self._moves, saved, strict=True):
@@ -1131,6 +1133,72 @@ class MovingPartition:
             from vcell_fenics.backend.partition_front_3d import check_membrane
 
             check_membrane(self.membrane_measures(), self.baseline, where)
+
+    def save_state(self) -> Callable[[], None]:
+        """Everything a move changes on this partition, for a moving cell's rejected stride (vcell-fenics ADR 030
+        decision 2's restore list): every moved mesh's coordinates, `_growth`, `time`, the velocities, the normal, the
+        traces, the displacements and the prepared move. Calling the result restores them exactly; the caller then
+        re-measures the sizes and reassembles what reads the coordinates (the species' mass matrices)."""
+
+        coordinates = [mesh.geometry.x.copy() for mesh, _ in self._moves]
+        functions = [
+            self.membrane_velocity,
+            self.membrane_mesh_velocity,
+            self.parent_velocity,
+            self.normal,
+            self._inside_normal.function,
+            self._membrane_displacement,
+            self._displacement,
+            self._front_value,
+            *(on_membrane for _, on_membrane, _ in self._traces),
+        ]
+        values = [f.x.array.copy() for f in functions]
+        scalars = (
+            self._growth,
+            float(self.time.value),
+            self._prepared,
+            self._prepared_step,
+            self._capped,
+            self._prepared_here,
+            self.last_trigger,
+        )
+
+        def restore() -> None:
+            for (mesh, _), x in zip(self._moves, coordinates, strict=True):
+                mesh.geometry.x[:] = x
+            for f, array in zip(functions, values, strict=True):
+                f.x.array[:] = array
+            (
+                self._growth,
+                time,
+                self._prepared,
+                self._prepared_step,
+                self._capped,
+                self._prepared_here,
+                self.last_trigger,
+            ) = scalars
+            self.time.value = time
+
+        return restore
+
+    def prepared_front(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """The last prepared move on the moving membrane: its nodes where it was prepared, their displacement
+        (node-major, copies) and the front's edges (node pairs), for a moving cell's stability estimate (ADR 030)."""
+
+        if self._prepared_here is None:
+            raise RuntimeError("MovingPartition.prepared_front: no move prepared")
+        displacement = self._membrane_displacement.x.array.reshape((-1, self._gdim)).copy()
+        return self._prepared_here.copy(), displacement, self._front_edges
+
+    def _record_failed(self) -> None:
+        """A failed move's step ratio and neighbour strain, for the stop's message (ADR 030 decision 5)."""
+
+        if self._prepared_step is None or self._prepared_here is None:
+            return
+        t_end, ratio, _ = self._prepared_step
+        displacement = self._membrane_displacement.x.array.reshape((-1, self._gdim))
+        edge_strain = front_step.strain(self._prepared_here, displacement, self._front_edges, self._front_owned)
+        front_step.record_failed(self._geometry.parent_mesh.comm, t_end, ratio, edge_strain)
 
     def mesh_quality_growth(self) -> float:
         """The parent mesh's cell-size ratio growth since it was built (1.0 undistorted), as of the last stride:
