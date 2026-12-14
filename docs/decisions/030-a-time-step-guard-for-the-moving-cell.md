@@ -1,7 +1,7 @@
 # ADR 030 — A time-step guard for the moving cell
 
-**Date:** 2026-12-14, revised the same day after an independent review (10 findings, addressed below)
-**Status:** Proposed, reviewed once. Asked for by Jim on 2026-12-14 (writing approved), after E4-ZV failed through the
+**Date:** 2026-12-14, revised the same day after two independent reviews (10 findings, then 10; "Review")
+**Status:** Proposed, reviewed twice. Asked for by Jim on 2026-12-14 (writing approved), after E4-ZV failed through the
 CLI at its default `Δt`.
 
 **Amends:** ADRs 023 and 024. Both leave "a time-step rule tied to the front's speed and stability" undecided (023
@@ -76,127 +76,174 @@ from an instrumented re-run that logged every prepared move (the rows marked †
 - **Neither `r` nor `e` separates the failure.** `r` = 3.4 and `e` = 0.21 completed; the failed run's first move had
   `e` = 0.18. `r ∝ Δt` holds for the first moves (0.131, 0.262, 0.658, 1.32, 3.36, 6.85), and late in the run up to
   `Δt` = 0.025, but not at 0.05 after `t ≈ 3.6` (0.85 against 0.67 expected).
-- **What separates it is the area law's instability** (*inferred*, with a measured fit). The failed run's front dilates
+- **What separates it is the area law's instability** (a measured fit, checked against the law below). The failed run's front dilates
   and contracts uniformly in alternate half-moves (stretch 1.145, 0.785, 1.311, 0.630, 1.716), the dilation growing
   2.1–2.3× per stride; at 0.125 and 0.05 it decays 0.50–0.56× and 0.57× per stride. The explicit midpoint rule's
   amplification on `a' = λa` is `1 + z + z²/2`, `z = λΔt`: with `λ ≈ −11`, `z` = −0.55, −1.4, −2.8 at `Δt` = 0.05,
   0.125, 0.25 give 0.60, 0.58, 2.12, against the measured 0.57, 0.50, 2.1–2.3. So E4-ZV's area mode is unstable for
   `Δt > 2/11 ≈ 0.18`, and `Δt` = 0.25 lies past ADR 023 decision 3's limit. The mesh tangle is the consequence.
 - **The midpoint rule measures `z` itself.** For the linear mode, `D₂ − D₁ = Δt(F^{n+½} − Fⁿ) = z·D₁`. From the logged
-  dilations: (−0.215 − 0.145)/0.145 = −2.5 at 0.25; −1.31 at 0.125; −0.57 at 0.05. Each is close to `z`.
+  dilations: (−0.215 − 0.145)/0.145 = −2.5 at 0.25 (the second review read −2.19 from the same log); −1.31 at 0.125;
+  −0.57 at 0.05. So `ẑ` under-reads `z = −2.8` by 10–22 % in the nonlinear regime. The second review fitted
+  `λ = ẑ/Δt` = −9.9, −8.8, −10.5, −11.6, −11.2 over the runs (±15 %).
+- **Where `λ` comes from** (*checked* in E4-ZV's document, `math.json` of the runs). The front law is
+  `trace(v_cyt) + (v0·V0/(A·depth·(1 + trace(m)/m_u)) − kp·(A·depth − V0))·geom.normal`, with `A = region_size(cell)`,
+  `v0 = 2.5`, `V0 = π/2`, `kp = 3`, `depth = 0.5`, `m_u = 1`. ZV holds `v_cyt = 0` on the membrane, so the front moves
+  at a uniform normal speed `v_p(A)` and `A' = P·v_p` (`P` the perimeter). Its uniform mode has
+  `λ = P·dv_p/dA = −P·[kp·depth + v0·V0/(A²·depth·(1 + m̄))]`. With `P` between 2π (the initial disk) and about 7, the
+  first term 1.5 and the second about 0.27 (the second review's estimate of `m̄`), `λ ≈ −11` to −12.4, matching the
+  fit. The stiff term is the rank-one area penalty `kp(A·depth − V0)`, 85 % of `λ`; not tension, and myosin only weakly.
 - At 0.125 the run is stable and close to the finer runs (speed over [2, 3]: 0.946, 0.948, 0.950 at 0.125, 0.05, 0.01).
 - Cost (user + sys CPU): 194 s at 0.05 and 331 s at 0.025 to `t = 6`; 1281 s wall at 0.01.
 
+- **A guard without memory cycles** (a toy, not the solver: `y' = −11(y − g(t))` beside a slow non-stiff drift, the
+  midpoint rule, the Rayleigh quotient of decision 1, `Δt` requested 0.25 to `t = 6`). Growing back ×2 whenever
+  `|ẑ| ≤ 1` returns to 0.25 within a few strides. `ẑ` then reads small, since the stiff mode's share of `D₁` is small
+  near equilibrium, until the mode has grown: a burst roughly every 2 time units (2 rejections, 4 shrinks, the
+  late deviation from equilibrium 0.0035 against 0.0022). With a remembered bound `λ̂` the toy takes 1 rejection, no
+  shrink and no burst, at a mean step of 0.065. The toy also read `ẑ` up to +0.6 where the drift, not the stiff
+  mode, changed `F` between the halves. This is the known limit of estimating stiffness from the step's own
+  increments [Hairer–Wanner 1996, §IV.2] (second hand, through the second review).
+
 ## Decisions
 
-1. **The guard: estimate `z` from each stride and keep it in the stable range.**
-   - **The estimate.** At step 4, once `D₂` is prepared (`moving_cell.py` 368) and before the corrector:
-     `ẑ = max_i |D₂,i − D₁,i| / max(max_i |D₁,i|, 0.01·ds_min)`, nodal norms over the front. The floor stops a cell at
-     rest (`D₁ ≈ 0`) from reading as unstable. A steady translation has `D₂ ≈ D₁`, so `ẑ` is small however large `r`
-     is. Measured only through the uniform dilation (Context); the nodal form near corners is *inferred*.
-   - **Its use** (with `z_max = 2`, `z_target = 1`, decision 2):
-     - `|ẑ| ≤ z_target`: accept; the next stride may grow ×2, up to the requested `Δt` (or the stride end it must meet).
-     - `z_target < |ẑ| ≤ z_max`: accept (stable); the next stride is `Δt·z_target/|ẑ|`.
-     - `|ẑ| > z_max`: **reject**. Restore the stride's start and redo it as `⌈|ẑ|/z_target⌉` sub-strides.
-   - **The steps and their limits.** Each sub-stride is a whole stride of ADR 024 decision 2, with its own `ẑ`.
-     Sub-strides end inside the requested stride, so output times do not move. The smallest step is `Δt_req/64`,
-     counted from the requested `Δt`. A stride that would need less stops with decision 5's error, which also bounds
-     the split count. The last accepted step is carried to the next stride as its first try: the hint.
-   - **The restore list** for a rejection: the coordinates of every moved mesh; the species' state from *before*
-     `D₁` (a new snapshot, since `species.save()` is taken after `D₁`'s carry); the mass matrices reassembled; the
-     sizes re-measured; `fresh_mesh[0]` (so a retried first move on a remeshed mesh keeps ADR 016 decision 6's
-     `FrontCannotAdvance`); `MovingPartition._growth`, `time` and `membrane_velocity`; `vⁿ` and `solved` (the balance
-     holds `v^{n+½}`); and the run's step record, so the undone moves do not stay in the log and `run_maximum`.
-     `front_step.record`/`record_capped` gain a mark-and-rewind.
-   - **A tension.** `vⁿ` depends on the step length (Context). A redo re-solves `vⁿ` at the sub-stride's half
-     length, one more force-balance solve.
-   - **The pending half** after a remesh stays ADR 024 decision 5's forward Euler, unchecked. It is mesh motion only,
-     with the species already at the stride's end. Its length is half an accepted (sub-)stride, so `|λ|·(Δt/2) ≤ 1`
-     lies inside forward Euler's stability region (`|1 + z| ≤ 1` for `−2 ≤ z ≤ 0`, *inferred* for a real `λ`).
-     Pending halves are routine (three at `Δt` = 0.05, the review's count, not re-checked here); no stop is added there.
-   - **How it composes** (*inferred*; decision 6 tests it): moments are carried by every applied move (ADR 015). A
-     rejected stride is restored by array copies, so the totals are those of its start. The midpoint rule keeps its
-     order on a variable step. A run with every `|ẑ| ≤ z_target` and no growth needed takes exactly today's path. MPI
-     is not reached; elsewhere `ẑ` would be reduced over the ranks.
-   - **Cost.** An accepted stride costs nothing extra: `D₁` and `D₂` are already arrays. A rejection wastes `D₁` with
-     its carry, the predictor and one solve (two with a tension), about two thirds of a stride (*inferred*). The hint
-     limits rejections to the first stride and to abrupt changes in `λ`.
-   - **The options:**
-     - (a) as above;
-     - (b) stop by name when `|ẑ| > z_max`, suggesting `Δt·z_target/|ẑ|`;
-     - (c) adapt the next stride only, never reject: one unstable stride's growth (×2 at E4's `z = −2.8`) is accepted;
-     - (d) the first draft's check of `D₁`'s absolute ratio before applying it: it needs no rollback, but `r` does not
-       separate the failure (Context).
-   - *Recommendation: (a).* (b) makes every user of the default re-run; (d) measures the wrong quantity.
+1. **How the step limit is met.**
+   - **(a) The guard only:** estimate `z` per stride, remember the stiffness, redo unstable strides (below).
+   - **(b) A semi-implicit area term only.** Linearize the front law's `region_size` about `xⁿ` and solve for the
+     uniform speed: `A^{n+½} ≈ Aⁿ + (Δt/2)·P·v_p`, so `v_p = g(Aⁿ)/(1 − (Δt/2)·P·g'(Aⁿ))`, a scalar (rank-one)
+     correction. ADR 023 decision 4 does the same for a tension through `semi_implicit_dt`.
+     - **Cost:** one derivative of the law in `region_size` (symbolic, from the compiled expression) and one scalar
+       per half-move; nothing per node (*inferred*).
+     - **Order:** a linearly implicit step is first order unless built as a second-order Rosenbrock/W-method, whose
+       conditions with this inexact (rank-one) Jacobian are not worked out here. ADR 023/024's second order is then
+       open (*inferred*).
+     - **Coverage:** only laws that read `region_size`. Other stiff terms (a curvature law, myosin's own feedback,
+       a stiff species) stay explicit.
+     - **Safety net:** it still needs one, since it bounds only the stiffness it knows about.
+   - **(c) Both:** the guard now, as the general safety net; the semi-implicit area term later, in its own note with
+     its order analysed and measured. It lifts E4-ZV's step limit at its source.
+   - *Recommendation: (c), the guard in this ADR.* (b) alone leaves every other stiff law unguarded, and it changes
+     the scheme whose order ADRs 023/024 measured.
 
-2. **The limits: `z_max = 2`, `z_target = 1`.**
-   - `z_max = 2` is ADR 023 decision 3's stability bound for real `λ`. Past it the stride amplifies the mode, as E4-ZV
-     at 0.25 shows (`ẑ` −2.5, growth 2.1–2.3).
-   - `z_target = 1` leaves room for `λ` to change between strides. Its per-stride factor, `1 − 1 + ½ = 0.5`, is what
-     the 0.125 run had (`ẑ` −1.31), and that run's speed is within 0.4 % of `Δt` = 0.01's.
-   - For E4-ZV, `λ ≈ −11` gives an effective step of about 0.09 under any requested `Δt` ≥ 0.09.
-   - `r` and `e` stay recorded, and the advisory stays at 0.3, as diagnostics of front resolution, not of stability.
-   - **The options:** `z_target` 0.5 (closer to the exact decay, twice the strides), 1, 1.5.
-   - *Recommendation: 2 and 1.*
+2. **The guard.**
+   - **The estimate.** At step 4, once `D₂` is prepared (`moving_cell.py` 368) and before the corrector, a signed
+     Rayleigh quotient on the front, `ẑ = ⟨D₂ − D₁, D̃₁⟩ / ⟨D̃₁, D̃₁⟩`. `D̃₁` is `D₁` with the front's rigid motion
+     (its mean translation and rotation) subtracted. The denominator is floored at `(0.01·ds_min)²` per node, so a cell
+     at rest does not read as unstable. For a linear mode `D₂ − D₁ = z·D₁` exactly (the second review,
+     `moving_partition.py` 839–874), so `ẑ` estimates `z`, not `z/2`.
+     - **The sign is kept.** A positive `ẑ` is growth (unstable physics, or a drift changing `F`, as in the toy) and is
+       not a stability failure.
+     - `|ẑ_vec|² − ẑ²`, from the vector quotient's part orthogonal to `D̃₁`, is logged as a flag for a complex `λ`.
+     - `F^{n+½}` reads `m*` from the predictor, so the species' own stiffness, as felt by the front, is folded into
+       `ẑ` (*inferred*).
+   - **The memory.** `λ̂ = max over accepted and rejected strides of −ẑ/Δt` (negative `ẑ` only), never decaying. Each
+     stride's step is `min(Δt_req, z_target/λ̂)`, taken as equal sub-strides `⌈remaining/step⌉` to the requested stride
+     end, so sub-strides land on stride ends. A decaying `λ̂` (half-life a few output intervals) is an alternative;
+     the toy shows no need for it.
+   - **The rule** (decision 3's thresholds): accept when `ẑ ≥ −z_max`, update `λ̂`. Otherwise reject: restore the
+     stride's start and redo it with the step `z_target/λ̂`.
+   - **The floor, anchored absolutely:** a stride is stopped by name (decision 6) when a rejection comes at a step
+     already at or below `z_target/(4λ̂)`. That means the stiffness keeps rising faster than it is learned. An absolute
+     floor of `1e-6·t_final` guarantees termination. No multiple of `Δt_req` is used, so a large output interval
+     never stops a run that a smaller `--dt` would run.
+   - **The restore list:** the coordinates of every moved mesh; the species' state from before `D₁` (a new snapshot,
+     since `species.save()` is taken after `D₁`'s carry); the mass matrices reassembled and the sizes re-measured;
+     `fresh_mesh[0]`; `MovingPartition._growth`, `time`, `membrane_velocity` and the `first` array; the balance's
+     velocity array, `solved` and its `previous` array; the run's step record (a mark-and-rewind in
+     `front_step.record` and `record_capped`).
+   - **Hidden solver state** (*checked*): the force balance is a direct LU solve (`discrete.py` 795–796, no initial
+     guess). The species' integrators are fresh per integration, but the carried first step `dt` and the step count
+     (`multi_compartment.py` 1159–1169, `_first_step` 1458) are state too and are restored. The harmonic extension
+     (CG, `rtol` 1e-10) is assembled from the restored mesh; whether it starts from a stored guess is to be checked by
+     decision 7's bit-for-bit test.
+   - **Across a remesh:** `λ̂` and the current step live in `MovingCellResult` and the runner, so they survive
+     `stride_moving_cell`'s re-entry on the new mesh.
+   - **A tension:** `vⁿ` depends on the step length (`moving_cell.py` 277), so a redo re-solves it.
+   - **The pending half** after a remesh (`moving_cell.py` 348–357) makes that stride two forward-Euler halves,
+     `R = (1 + z/2)²`, stable for `z ∈ [−4, 0]`. The stride's `|ẑ| ≤ z_max` lies inside that range unless `ẑ`
+     under-reads by more than half; z_max's margin (decision 3) covers the measured 10–22 %. It stays unchecked.
+   - **Cost:** an accepted stride costs two dot products. A rejection wastes `D₁` with its carry, the predictor and one
+     solve (two with a tension), about two thirds of a stride (*inferred*). With `λ̂` the toy rejects once per run.
+     E4-ZV at a requested 0.25 would take three sub-strides of 0.083 per output interval, 72 strides to `t = 6`,
+     about 120 s of CPU against 194 s at `Δt` = 0.05 (*inferred* from the stride counts).
+   - **The options:** (a) as above; (b) stop by name at `ẑ < −z_max`, suggesting `Δt·z_target/|ẑ|`; (c) no memory
+     (the first revision), which the toy shows cycling; (d) the first draft's absolute ratio `r`, which does not
+     separate the failure.
+   - *Recommendation: (a).*
 
-3. **The default `Δt`: unchanged; the guard makes it an upper bound.**
-   - A derived default would need `λ`, which the first stride's `ẑ` measures.
-   - The user-facing answer: a `.vcml` or native run without `--dt` takes the output interval, as E4-ZV did. A
-     SimulationTask takes VCell's `TimeStep`, whose value for a T9 model is unknown. Under decision 1 neither fails for
-     the step's sake; the run takes the effective step (E4-ZV: about 0.09 for a requested 0.25).
+3. **The thresholds: `z_max = 1.8`, `z_target = 1`, for a real `λ`.**
+   - **`z_max = 1.8`:** 10 % inside ADR 023 decision 3's bound of 2, for `ẑ`'s measured under-read (−2.19 to −2.5
+     against −2.8).
+   - **`z_target = 1`:** its per-stride factor `1 − 1 + ½ = 0.5` is what the 0.125 run had (`ẑ` −1.31), and that run's
+     speed is within 0.5 % of `Δt` = 0.01's.
+   - **A complex `λ`:** on the imaginary axis `|R(iy)| = √(1 + y⁴/4) > 1` for every `y ≠ 0`, ×2.24 per stride at
+     `|z| = 2` and ×1.12 at `|z| = 1`. The explicit midpoint rule is never stable for an oscillatory mode. These
+     thresholds assume a real `λ`; the guard cannot certify an oscillatory mode and only flags one (decision 2).
+   - **Where `|z| ≤ 1` costs accuracy for nothing:** once a stiff mode has relaxed, its step limit remains (that is the
+     explicit method's price). The semi-implicit area term (decision 1 (b)) is the remedy for E4's mode.
+   - `r` and `e` stay recorded, and the advisory stays at 0.3, as diagnostics of front resolution.
+   - *Recommendation: 1.8 and 1.*
+
+4. **The default `Δt`: unchanged; the guard makes it an upper bound.**
+   - A derived default would need `λ`, which the first stride measures.
+   - A `.vcml` or native run without `--dt` takes the output interval, as E4-ZV did. A SimulationTask takes VCell's
+     `TimeStep`, unknown for a T9 model. Neither fails for the step's sake; E4-ZV runs at about 0.083 for a requested
+     0.25.
    - *Recommendation: yes.*
 
-4. **The scope.**
+5. **The scope.**
    - **The guard:** the moving cell (ADRs 023/024), where the failure was measured.
-   - **On the other routes** (the prescribed front on the moving partition, ADR 027; the single-domain front, ADR 013),
-     at minimum a stop that follows a large step says so. This follows Jim's principle that a model which makes the
-     solver fail is fixed or stopped with a helpful message. A tangle or contact stop reports the failing move's
-     `r`, `e` and `ẑ` and suggests a `Δt`:
-     - on the partition, from the `_prepared_step` a failed `apply` leaves (collective already: `step_ratio` with the
-       index map);
+   - **Every moving route,** at minimum, gets a stop that names the step, following Jim's principle that a model which
+     makes the solver fail is fixed or stopped with a helpful message. A tangle or contact stop reports the failing
+     move's `r`, `e` and (where two halves exist) `ẑ`, and suggests a `Δt`:
+     - on the moving partition, from the `_prepared_step` a failed `apply` leaves (`step_ratio` with the index map
+       is collective already);
      - on the single-domain route, computed in `_half_move` before its inversion check (`discrete.py` 555–612).
-   - **Sub-stepping those routes** (the partition's stride, or backward Euler's step on the single-domain route) is
-     possible but moves the species' step too; a later note.
+   - **Sub-stepping those routes** (the partition's stride, or backward Euler's step) moves the species' step too; a
+     later note.
    - *Recommendation: the guard on the moving cell; the helpful stop on every moving route, in the same change.*
 
-5. **Messages and records.**
+6. **Messages and records.**
    - **The named error** (`StepGuardExhausted`, a `MeshQualityError`): "the moving cell 'C' cannot take a stable step
-     at t = T: the stride's estimated λΔt was Z at Δt = S, the smallest step allowed (the requested D / 64); the front
-     law is too stiff here for this h or the model is unstable."
-   - **The summary** has these entered before the run starts, so a failed run has them: `dt_requested`, `z_target` and
-     `z_max`. After the run it adds `strides_rejected`, `strides_shrunk`, `dt_smallest`, `dt_effective` (the mean
-     stride taken) and the largest `ẑ` with its time.
-   - **The log:** one line per output interval that rejected or shrank a stride, saying which and the effective step.
-   - **"No change" means identical fields and coordinates**, since the summary gains keys.
-   - **Not here:** the two misnamed stops, a separate message fix. The `_stride_ends` rounding bug (Context) is fixed
-     separately and first (`ceil`, so strides never exceed `Δt`), since it changes which step the guard starts from.
+     at t = T: the stride's estimated λΔt was Z at Δt = S, after the stiffness learned so far (λ̂ = L) set it; the
+     front law is stiffer here than an explicit step can follow, or the model is unstable."
+   - **The summary** has these entered before the run starts, so a failed run has them: `dt_requested`, `z_target`
+     and `z_max`. After the run it adds `strides_rejected`, `dt_effective` (the mean stride taken), `dt_smallest`,
+     `lambda_hat`, the most negative `ẑ` with its time, and the complex-`λ` flag's largest value.
+   - **The log:** a line when `λ̂` first caps the step, giving the effective step, and one per rejection.
+   - **Not here:** the two misnamed stops, a separate message fix; the `_stride_ends` rounding (`runner.py` 1023)
+     fixed separately and first (`ceil`), since it sets the stride ends the sub-strides land on.
    - *Recommendation: yes.*
 
-6. **Verification.**
-   - **E4-ZV at the default `Δt` = 0.25 through the CLI** (`h = 0.1`, to `t = 6`) completes, meets D131's speed
-     criterion and records its effective step (about 0.09 expected) and its rejections.
+7. **Verification.**
+   - **E4-ZV at the default `Δt` = 0.25 through the CLI** (`h = 0.1`, to `t = 6`), logging every step taken: it
+     completes, meets D131's speed criterion and its < 5 % variation, and shows no periodic burst (the toy's cycle,
+     finding 1 of the second review). Not run for this note: it needs the guard.
    - **No change below the limit:** E4-ZV at `Δt` = 0.05 (`ẑ` ≈ −0.57) to `t = 1` gives identical fields and
-     coordinates to `main`, `strides_rejected = strides_shrunk = 0`.
+     coordinates to `main` *after* the `_stride_ends` fix (before it, `main` itself takes other strides for some
+     `Δt`), with `strides_rejected = 0` and `λ̂·Δt ≤ z_target`.
    - **Conservation through rejections:** total myosin to 1e-11 relative over a run with rejections forced by a
      lowered `z_max`.
    - **The restore:** a rejected stride redone at the same `Δt` (a test hook) gives the same state as no rejection,
-     bit for bit, the step record included.
-   - **A tension:** the material disk of ADR 023 decision 8, with a rejection forced, re-solves `vⁿ` and stays on its
-     area ODE.
+     bit for bit, the step record included; this also tests the hidden-state list.
+   - **A tension:** ADR 023's material disk with a rejection forced re-solves `vⁿ` and stays on its area ODE. Its
+     own tests run at `Δt` up to 0.1; if their `|ẑ|` exceeds 1 the guard changes them, so `ẑ` is recorded there first.
    - **A fresh mesh:** a rejection on the first stride after a remesh still raises `FrontCannotAdvance` when the redo
-     tangles.
-   - **The exhausted guard:** with the smallest step raised to the requested `Δt`, E4-ZV at 0.25 stops with decision
-     5's error, its summary carrying `dt_requested`.
-   - **The helpful stop:** a prescribed front forced to tangle names its step and a `Δt` (decision 4).
-   - **Unchanged:** ADR 023's E3 tests (`λ ≈ −31`, `Δt` ≤ 0.0125, so `|z|` ≤ 0.39) and ADR 024's tests.
+     tangles; `λ̂` survives the remesh.
+   - **The exhausted guard:** with the floor raised, E4-ZV at 0.25 stops with decision 6's error, its summary carrying
+     `dt_requested`.
+   - **The helpful stop:** a prescribed front forced to tangle names its step and a `Δt` (decision 5).
+   - **Unchanged:** ADR 023's E3 tests (*checked*: `λ` −30.6 and −26.7, 023 line 91; transient `Δt` ≤ 0.0125 and
+     `t = 1` at 0.01, 023 lines 254–256, so `|z|` ≤ 0.38), and ADR 024's tests.
    - *Recommendation: yes.*
 
 ## Not decided here
 
-- Sub-stepping the partition's prescribed front and the single-domain route (decision 4).
-- A complex `λ` (an oscillatory mode), where `z_max = 2` is not the midpoint rule's bound; none has been measured.
+- The semi-implicit area term (decision 1 (b)), its order and its coverage: its own note.
+- Sub-stepping the partition's prescribed front and the single-domain route (decision 5).
+- An oscillatory (complex) `λ`, which the explicit midpoint rule cannot integrate stably at any step; flagged only.
 - What `TimeStep` VCell should write into a moving-cell task.
-- The message fix for the two misnamed stops, and the `_stride_ends` fix (decision 5).
+- The message fix for the two misnamed stops, and the `_stride_ends` fix (decision 6).
 
 ## Review
 
@@ -217,16 +264,42 @@ default-`Δt` description hold. Each finding below was checked in the source or 
 | 9 | minor | The effective step should be stated and the log should say where a stride was split. | Decisions 2, 3, 5: about 0.09 for E4-ZV; `dt_effective`; rejected or shrunk per interval. |
 | 10 | minor | Worst-case cost unstated; restarting each stride at the requested `Δt` wastes work; keep `D₂ − D₁` as an option. | Decision 1: the cost; the hint carried forward. `D₂ − D₁` is now the guard's quantity rather than deferred. |
 
+
+The decision numbers in this first table are the first revision's; after the second review its decisions 1–6 are
+2, 3, 4, 5, 6 and 7.
+
+**The second review** read the revision (`94fe8db`), reproduced the alternating dilation (2.14 and 2.30 per stride at
+0.25; 0.51–0.57 at 0.125 and 0.05) and the fitted `λ` (−8.8 to −11.6), confirmed `D₂ − D₁ = z·D₁` for a linear mode,
+and derived `λ` from the document's front law (now in Context). Its findings:
+
+| # | Severity | Finding | Done |
+|---|---|---|---|
+| 1 | major | `ẑ` sees the stiff mode only once it has grown; growing ×2 back to the requested step makes a periodic burst. | Reproduced in a toy (Context: a burst every ~2 time units without memory, none with). Decision 2: a remembered `λ̂` caps the step. The CLI run is in decision 7, not run (it needs the guard). |
+| 2 | major | Use a signed Rayleigh quotient with the rigid motion removed; flag a complex `λ`. | Decision 2. |
+| 3 | major | A complex `λ`: the midpoint rule grows on the imaginary axis at any step. | Decision 3 states it; the guard flags, cannot certify. |
+| 4 | minor | `ẑ` under-reads in the nonlinear regime (−2.19 against −2.8). | `z_max = 1.8` (decision 3). |
+| 5 | major | A floor of `Δt_req/64` stops runs with a long output interval. | Decision 2: the floor anchored to `λ̂`, plus an absolute `1e-6·t_final`. |
+| 6 | minor | The pending forward-Euler half makes the stride `(1 + z/2)²`, stable for `z ∈ [−4, 0]`. | Decision 2, with the under-read margin. |
+| 7 | minor | Restore `first` and the velocity; check hidden solver state; keep the hint across a remesh; equal sub-strides to stride ends. | Checked: the LU balance has no guess; the carried integrator step and the step count are state. Decision 2 lists all; `λ̂` in `MovingCellResult`; equal sub-strides. |
+| 8 | minor | "No change" holds only after the `_stride_ends` fix. | Decision 7. |
+| 9 | minor | Note the species' stiffness in `ẑ`, over-shrinking, the run cost, and check E3's figures. | Decisions 2, 3, 7; E3 checked (`|z|` ≤ 0.38). |
+| 10 | major (new option) | A semi-implicit area term would remove the limit at its source. | Decision 1 (b), weighed: (c) both, the term in its own note. |
+
 ## References
 
 - **This repository** at `d32403f`: `backend/front_step.py`, `backend/moving_partition.py`, `backend/moving_cell.py`,
-  `backend/multi_compartment.py`, `backend/discrete.py`, `runner.py`, `cli.py`, `pyvcell_bridge/simtask.py`; ADRs
-  013–016, 023, 024, 026, 027. The diagnosis's and the re-run's scripts, logs and bundles are in a session scratch
-  directory, not kept.
-- **vcell-core**: `conformance/math/myosin-on-moving-cell.jsonl` (case `e4_zv`) and decision D131 (the criteria),
-  *second hand* through the diagnosis brief of 2026-12-14; not read here.
+  `backend/multi_compartment.py`, `backend/discrete.py`, `backend/cell_force_balance.py`, `runner.py`, `cli.py`,
+  `pyvcell_bridge/simtask.py`; ADRs 013–016, 023, 024, 026, 027. The diagnosis's and the re-runs' scripts, logs and
+  bundles, and the toy, are in a session scratch directory, not kept.
+- **vcell-core**: `conformance/math/myosin-on-moving-cell.jsonl` (case `e4_zv`, read through the runs' `math.json`)
+  and decision D131 (the criteria), *second hand* through the diagnosis brief of 2026-12-14.
 - **[Hairer 1993]** Hairer E, Nørsett SP, Wanner G. *Solving Ordinary Differential Equations I*, 2nd ed. Springer
   (1993).
   - *Not read here.*
-  - *Use:* the explicit midpoint rule's stability function `1 + z + z²/2` and forward Euler's (decisions 1, 2),
+  - *Use:* the stability functions of the explicit midpoint rule (`1 + z + z²/2`) and forward Euler (decisions 2, 3),
     cited as ADR 023 does.
+- **[Hairer–Wanner 1996]** Hairer E, Wanner G. *Solving Ordinary Differential Equations II: Stiff and
+  Differential-Algebraic Problems*, 2nd ed. Springer (1996), §IV.2.
+  - *Cited second hand*, through the second review; not read here.
+  - *Use:* stiffness detection from a step's own increments, and its limit (decision 2, Context's toy); Rosenbrock
+    and W-methods for decision 1 (b).
