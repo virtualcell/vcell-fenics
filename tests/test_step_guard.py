@@ -8,6 +8,7 @@ species `m`) and `tests/test_moving_cell.py` (the material disk with a tension).
 
 from __future__ import annotations
 
+import gc
 import json
 import math
 from pathlib import Path
@@ -128,6 +129,9 @@ def _totals(geometry: Any, rows: list[float]) -> Any:
 def _species_run(
     dt: float, guard: StepGuard, *, h: float = 0.3, t_final: float = 0.15
 ) -> tuple[np.ndarray, list[np.ndarray], list[float], Any]:
+    # an earlier run's solvers finalized now, not during this run: their PETSc option prefixes are built from `id()`,
+    # which a new solver may reuse (one unexplained mismatch between two runs here, not reproduced in three reruns)
+    gc.collect()
     geometry = realize_multi_compartment(_disk(), h=h)
     rows: list[float] = []
     ends = _strides(t_final, dt)
@@ -180,7 +184,9 @@ def test_the_species_total_is_kept_through_rejected_and_shrunk_strides() -> None
 
 
 def test_below_the_limit_the_guard_changes_nothing() -> None:
-    """With `|ẑ| ≤ z_target` on every stride the guard caps nothing: the run is the unguarded one, bit for bit."""
+    """With `|ẑ| ≤ z_target` on every stride the guard caps nothing: the run is the unguarded one, bit for bit. The
+    unguarded run (`StepGuard.off`) is main's stride: E4-ZV at Δt = 0.05 to t = 1 through the CLI gave fields and
+    coordinates identical to main `08268b6` (largest difference 0; ADR 030's implementation notes)."""
     m, coordinates, _, _ = _species_run(0.02, StepGuard(t_final=0.06), t_final=0.06)
     m2, coordinates2, _, _ = _species_run(
         0.02, StepGuard(t_final=0.06, z_target=math.inf, z_max=math.inf), t_final=0.06
@@ -385,3 +391,145 @@ def test_e4_zv_at_its_default_step_completes_and_meets_d131s_speed(tmp_path: Pat
     print(f"E4-ZV at 0.25: speed {mean:.4f}, variation {(speeds.max() - speeds.min()) / speeds.mean():.4f}, {run}")
     assert abs(mean / 0.9 - 1.0) <= 0.25
     assert (speeds.max() - speeds.min()) / speeds.mean() < 0.05
+
+
+# -- the review's findings (2026-12-14) -------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("active", [True, False])
+def test_a_non_finite_front_law_stops_at_once_by_name(active: bool) -> None:
+    """A front law that turns non-finite between the halves (`sqrt` of a negative from `t = 0.01` on): `D₂` is only
+    prepared when judged, so no mesh check sees it; the guard stops at once, active or off, with the place."""
+    raw = _front()
+    pm = raw["math_description"]["subdomains"][2]
+    pm["motion"]["velocity"] = pm["motion"]["velocity"].replace(
+        "trace(v) +", "trace(v) + sqrt(0.01 - sim.t) * geom.normal +"
+    )
+    guard = StepGuard(t_final=0.05) if active else StepGuard.off(0.05)
+    with pytest.raises(
+        step_guard.NonFiniteFront, match=r"SolveFailed: .*non-finite velocity read at t = 0\.025, near \("
+    ):
+        integrate_multi_compartment(
+            load_dict(raw),
+            realize_multi_compartment(_disk(), h=0.3),
+            t_final=0.05,
+            stride_ends=[0.05],
+            motion_membrane="pm",
+            step_guard=guard,
+        )
+    assert guard.rejected == 0 and guard.lambda_hat == 0.0
+
+
+def test_an_interval_of_rejections_only_says_so() -> None:
+    guard = StepGuard(t_final=6.0)
+    guard.judge(0.0, 0.25, Estimate(-2.5, 0.0, ()), "C")
+    line = guard.take_interval()
+    assert line is not None and "inf" not in line and "0 strides of any length, 1 rejected" in line
+
+
+def test_a_stop_names_only_its_own_move() -> None:
+    """Decision 5's message never reports an earlier move: a failure recovered from (a move made since, or a remesh)
+    is forgotten, and a stop with no failed move of its own names the last move made, per half-move or per step."""
+    from mpi4py import MPI
+
+    comm = MPI.COMM_WORLD
+    front_step.reset()
+    front_step.record_failed(comm, 0.5, 2.0, 0.4, "half-move")
+    front_step.record(comm, 0.75, 0.05, np.zeros(2), span="step")  # a move made after it: the failure is old
+    advice = front_step.step_advice(0.1)
+    assert "the last move before the stop (to t = 0.75) moved the front 0.05" in advice and "one step" in advice
+    assert "Δt ≤" not in advice
+    front_step.record_failed(comm, 1.0, 2.0, 0.4, "half-move")
+    front_step.forget_failed()  # a remesh recovered it
+    assert "the failing move" not in front_step.step_advice(0.1)
+    front_step.record_failed(comm, 1.0, 1.2, 0.4, "step")
+    advice = front_step.step_advice(0.1)
+    assert "the failing move (to t = 1) moved the front 1.2 of its node spacing in one step" in advice
+    assert f"Δt ≤ {0.1 * 0.6 / 1.2:.2g}" in advice  # a whole step's ratio is held to twice the half-move advisory
+    front_step.record_failed(comm, 1.0, 1.2, 0.4, "half-move")
+    assert front_step.step_advice(0.1, restate=False).startswith(f"Δt ≤ {0.1 * 0.3 / 1.2:.2g}")
+
+
+def test_a_redo_restores_the_tolerances_and_the_partitions_scalars(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The bit-for-bit redo, checked on the parts it cannot see from its result alone: the tolerances' running
+    maxima the predictor raised, and the partition's `_capped`, `last_trigger` and `_growth`, are all back at the
+    stride's start after a restore."""
+    from vcell_fenics.backend.tolerances import ToleranceControl
+
+    raised: list[bool] = []
+    save_tolerances = ToleranceControl.save
+
+    def watched(self: ToleranceControl) -> Any:
+        before = dict(self.scales.peak)
+        restore = save_tolerances(self)
+
+        def checked() -> None:
+            raised.append(any(self.scales.peak.get(k, 0.0) > v for k, v in before.items()))
+            restore()
+            assert self.scales.peak == before
+
+        return checked
+
+    save_partition = MovingPartition.save_state
+
+    def scrambled(self: MovingPartition) -> Any:
+        saved = (self._capped, self.last_trigger, self._growth)
+        restore = save_partition(self)
+
+        def checked() -> None:
+            self._capped, self.last_trigger, self._growth = 7, "scrambled", 9.0
+            restore()
+            assert (self._capped, self.last_trigger, self._growth) == saved
+
+        return checked
+
+    monkeypatch.setattr(ToleranceControl, "save", watched)
+    monkeypatch.setattr(MovingPartition, "save_state", scrambled)
+    test_a_redone_stride_reproduces_the_state_bit_for_bit()
+    assert raised and any(raised), raised  # a predictor raised a running maximum, and the restore undid it
+
+
+def test_a_redone_stride_with_no_species_reproduces_the_state_bit_for_bit() -> None:
+    """The no-species branch (D₂ prepared, judged, then made): a redo at the same step gives the same coordinates and
+    velocity as no redo."""
+    from .test_moving_cell import _front as e3_front
+
+    def run(guard: StepGuard) -> tuple[list[np.ndarray], np.ndarray, int]:
+        geometry = realize_multi_compartment(_disk(), h=0.3)
+        md = load_dict(e3_front())
+        result = integrate_moving_cell(
+            md, geometry, "pm", t_final=0.06, stride_ends=_strides(0.06, 0.02), step_guard=guard
+        )
+        meshes = [geometry.parent_mesh, *(c.mesh for c in geometry.compartments.values())]
+        meshes += [m.mesh for m in geometry.membranes.values()]
+        return [m.geometry.x.copy() for m in meshes], result.velocity.x.array.copy(), result.strides
+
+    plain = run(StepGuard.off(0.06))
+    asked = [0]
+
+    def second(_t: float) -> bool:
+        asked[0] += 1
+        return asked[0] == 2
+
+    redone = run(StepGuard(t_final=0.06, z_target=math.inf, z_max=math.inf, force_redo=second))
+    assert asked[0] == 4
+    assert all(np.array_equal(a, b) for a, b in zip(plain[0], redone[0], strict=True))
+    assert np.array_equal(plain[1], redone[1]) and plain[2] == redone[2] == 3
+
+
+@pytest.mark.parametrize("active", [True, False])
+def test_a_non_finite_estimate_stops_by_name(active: bool) -> None:
+    """A non-finite `D₁` or `D₂` reaching the guard (a route without the partition's own check) gives `ẑ` = NaN with
+    the place, and the guard stops at once, active or off, learning nothing."""
+    points, edges = _circle()
+    d1 = 0.01 * points
+    d2 = d1.copy()
+    d2[5, 0] = np.nan
+    found = estimate(points, d1, d2, edges)
+    assert math.isnan(found.z) and found.position == pytest.approx(tuple(points[5]))
+    guard = StepGuard(t_final=1.0) if active else StepGuard.off(1.0)
+    with pytest.raises(step_guard.NonFiniteFront, match=r"SolveFailed: C: .*non-finite displacement.*t = 0\.5"):
+        guard.judge(0.5, 0.1, found, "C")
+    with pytest.raises(step_guard.NonFiniteFront):
+        guard.judge(0.5, 0.1, Estimate(-math.inf, 0.0, ()), "C")
+    assert guard.lambda_hat == 0.0 and guard.rejected == 0

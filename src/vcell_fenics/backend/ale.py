@@ -43,6 +43,7 @@ import numpy as np
 from dolfinx import fem
 from dolfinx.mesh import Mesh, create_submesh, exterior_facet_indices
 
+from vcell_fenics.backend import front_step
 from vcell_fenics.backend.assemble import assemble, rebuild_on_mesh
 from vcell_fenics.backend.discrete import DiscreteProblem, MeshQualityError, MeshTangled
 from vcell_fenics.backend.geometry import Geometry
@@ -165,6 +166,7 @@ def step_with_remeshing(state: ALEState, *, quality_limit: float, target_h: floa
             # one of the step's half-moves would have inverted a cell the quality trigger did not foresee; both were
             # undone, so remesh the still-valid mesh and take the whole step once more on the fresh one (ADR 027 d4)
             state.remesh(target_h)
+            front_step.forget_failed()  # recovered: the undone move no longer explains a later stop (ADR 030)
             state.problem.set_time(state.t + float(state.problem.dt.value))
             state.problem.step()
     except MeshQualityError as exc:
@@ -227,6 +229,7 @@ def stride_with_remeshing(
         except MeshTangled:
             # as in `step_with_remeshing`: the undone move is retried once on a fresh mesh of the valid geometry
             state.remesh(target_h)
+            front_step.forget_failed()  # recovered: the undone move no longer explains a later stop (ADR 030)
             state.problem.dt.value = h
             state.problem.set_time(t_start + h)
             state.problem.advance_mesh()

@@ -35,6 +35,7 @@ from typing import Literal
 import numpy as np
 from numpy.typing import NDArray
 
+from vcell_fenics.backend.cell_force_balance import ForceBalanceError
 from vcell_fenics.backend.discrete import MeshQualityError
 
 Z_TARGET = 1.0
@@ -51,6 +52,11 @@ ABSOLUTE_FLOOR = 1.0e-6
 
 REST_FLOOR = 0.01
 """The denominator's floor per front node, `(REST_FLOOR·ds_min)²` (decision 2): a cell at rest is not unstable."""
+
+
+class NonFiniteFront(ForceBalanceError):
+    """The moving cell's front law returned a non-finite displacement (a `SolveFailed`, as the force balance names a
+    non-finite velocity): no step can follow it, so the run stops at once whatever the guard's settings."""
 
 
 class StepGuardExhausted(MeshQualityError):
@@ -94,8 +100,13 @@ def estimate(
     One process: the moving cell runs on one (ADR 023 decision 7)."""
 
     p = np.asarray(points, dtype=np.float64)
-    a = _rigid_free(p, np.asarray(d1, dtype=np.float64))
-    delta = _rigid_free(p, np.asarray(d2, dtype=np.float64) - np.asarray(d1, dtype=np.float64))
+    first, second = np.asarray(d1, dtype=np.float64), np.asarray(d2, dtype=np.float64)
+    bad = ~(np.isfinite(first).all(axis=1) & np.isfinite(second).all(axis=1))
+    if bad.any():  # a non-finite displacement: no estimate (`StepGuard.judge` stops by name)
+        node = int(np.flatnonzero(bad)[0])
+        return Estimate(math.nan, 0.0, tuple(float(c) for c in p[node]))
+    a = _rigid_free(p, first)
+    delta = _rigid_free(p, second - first)
     lengths = np.linalg.norm(p[edges[:, 0]] - p[edges[:, 1]], axis=1) if len(edges) else np.zeros(0)
     ds_min = float(lengths[lengths > 0.0].min()) if np.any(lengths > 0.0) else 0.0
     denominator = max(float(np.einsum("ij,ij->", a, a)), len(p) * (REST_FLOOR * ds_min) ** 2)
@@ -180,6 +191,12 @@ class StepGuard:
         (decision 2's rule); a rejection past the floor raises `StepGuardExhausted`."""
 
         z = found.z
+        if not math.isfinite(z):
+            place = "" if not found.position else " near (" + ", ".join(f"{c:.4g}" for c in found.position) + ")"
+            raise NonFiniteFront(
+                f"SolveFailed: {where}: the front law returned a non-finite displacement in the stride from t = {t:g} "
+                f"(Δt = {length:.4g}){place} (vcell-fenics ADR 030)"
+            )
         if z < self.z_min:
             self.z_min, self.z_min_t = z, t
         self.complex_max = max(self.complex_max, found.complex_flag)
@@ -240,11 +257,12 @@ class StepGuard:
         if not counts["strides"] and not counts["rejected"]:
             return None
         n = int(counts["strides"])
-        size = (
-            f"{counts['smallest']:.4g}"
-            if counts["largest"] - counts["smallest"] <= 1.0e-9 * counts["largest"]
-            else f"{counts['smallest']:.4g}–{counts['largest']:.4g}"
-        )
+        if not n:
+            size = "any length"
+        elif counts["largest"] - counts["smallest"] <= 1.0e-9 * counts["largest"]:
+            size = f"{counts['smallest']:.4g}"
+        else:
+            size = f"{counts['smallest']:.4g}–{counts['largest']:.4g}"
         rejected, shrunk = int(counts["rejected"]), int(counts["shrunk"])
         what = (
             "none rejected or shrunk"
@@ -275,6 +293,7 @@ __all__ = [
     "Z_MAX",
     "Z_TARGET",
     "Estimate",
+    "NonFiniteFront",
     "StepGuard",
     "StepGuardExhausted",
     "estimate",

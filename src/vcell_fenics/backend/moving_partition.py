@@ -870,6 +870,7 @@ class MovingPartition:
         self._check_held(gdim)
 
         here = self.membrane_velocity.function_space.tabulate_dof_coordinates()[:, :gdim]
+        self._check_finite(here, t_end if t_front is None else t_front)
         moved_front: np.ndarray | None = None
         if self._loop is not None:
             displacement, moved_front = self._front_move(here, h, midpoint_of)
@@ -991,6 +992,24 @@ class MovingPartition:
 
         self.prepare_given(move)
         self.apply()
+
+    def _check_finite(self, here: np.ndarray, t_front: float) -> None:
+        """A front law that returns a non-finite velocity stops the run at once, by name and place (vcell-fenics
+        ADR 030 review): no move, slide or step can follow it. Collective."""
+
+        from vcell_fenics.backend.step_guard import NonFiniteFront
+
+        owned = self.membrane_velocity.function_space.dofmap.index_map.size_local
+        rows = self.membrane_velocity.x.array.reshape((-1, self._gdim))[:owned]
+        bad = np.flatnonzero(~np.isfinite(rows).all(axis=1))
+        place = tuple(float(c) for c in here[bad[0]]) if bad.size else None
+        places = [p for p in self._comm.allgather(place) if p is not None]
+        if places:
+            near = ", ".join(f"{c:.4g}" for c in places[0])
+            raise NonFiniteFront(
+                f"SolveFailed: the moving membrane {self._membrane!r}: its front law returned a non-finite velocity "
+                f"read at t = {t_front:g}, near ({near}) (vcell-fenics ADR 030)"
+            )
 
     def _check_held(self, gdim: int) -> None:
         """A held front's `trace(v)` must be zero (ADR 026 decision 2): its classification assumed it from the
@@ -1194,11 +1213,12 @@ class MovingPartition:
         """A failed move's step ratio and neighbour strain, for the stop's message (ADR 030 decision 5)."""
 
         if self._prepared_step is None or self._prepared_here is None:
+            front_step.forget_failed()  # no ratio of its own (a given move): never an earlier move's
             return
         t_end, ratio, _ = self._prepared_step
         displacement = self._membrane_displacement.x.array.reshape((-1, self._gdim))
         edge_strain = front_step.strain(self._prepared_here, displacement, self._front_edges, self._front_owned)
-        front_step.record_failed(self._geometry.parent_mesh.comm, t_end, ratio, edge_strain)
+        front_step.record_failed(self._geometry.parent_mesh.comm, t_end, ratio, edge_strain, "half-move")
 
     def mesh_quality_growth(self) -> float:
         """The parent mesh's cell-size ratio growth since it was built (1.0 undistorted), as of the last stride:

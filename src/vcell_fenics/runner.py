@@ -1288,10 +1288,16 @@ def _run_moving_partition(
                 step_guard=step_guard,
             )
         except MeshQualityError as error:
+            from vcell_fenics.backend.moving_partition import FrontCannotAdvance
             from vcell_fenics.backend.step_guard import StepGuardExhausted
 
-            # the step, where a large one explains the stop (ADR 030 decision 5); the guard's stop names its own
-            advice = "" if isinstance(error, StepGuardExhausted) else front_step.step_advice(options.dt)
+            # the step, where a large one explains the stop (ADR 030 decision 5); the guard's stop names its own, and
+            # `FrontCannotAdvance` already names the move's ratio, so only the suggested Δt is added to it
+            advice = (
+                ""
+                if isinstance(error, StepGuardExhausted)
+                else front_step.step_advice(options.dt, restate=not isinstance(error, FrontCannotAdvance))
+            )
             raise RunError(f"the moving partition failed: {error}" + (f" {advice}" if advice else "")) from error
         steps += int(result.steps)
         strides += int(result.strides)
@@ -1312,6 +1318,7 @@ def _run_moving_partition(
             )
         except (PartitionRemeshError, TransferError) as error:
             raise RunError(f"remeshing the moving partition at t = {t:g} failed: {error}") from error
+        front_step.forget_failed()  # recovered: a move undone for this remesh no longer explains a later stop
         new = remeshed.geometry
         initial = remeshed.fields
         remeshes += 1

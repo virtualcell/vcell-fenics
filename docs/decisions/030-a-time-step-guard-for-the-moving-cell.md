@@ -349,3 +349,19 @@ open are listed here.
   On a 5 × 4 box the cell reaches the box at `t = 2.33` (contact stop, as expected).
 - E4-ZV at `Δt` = 0.05 to `t = 1` through the CLI against `main` (`08268b6`): fields and coordinates identical (largest
   difference 0); `ẑ_min = −0.569`, no rejection, `λ̂Δt = 0.57`.
+
+**After an independent code review** (2026-12-14; no defect in the estimate, the signs, the floor, `next_end`, the
+restore list, the tension re-solve or the runner):
+- A non-finite front law stops at once by name (`NonFiniteFront`, a `ForceBalanceError` worded `SolveFailed`, with
+  the time and place): checked where the partition reads the law (`MovingPartition._check_finite`, before the 2D
+  slide, which otherwise failed with an unnamed `ValueError`) and again in `StepGuard.judge` for a NaN or infinite `ẑ`,
+  active or off. Before, a NaN `ẑ` could be rejected forever or divide by zero.
+- A stop names only its own move: a move made, a given move with no ratio, or a recovering remesh (ALE and the
+  partition) clears the failed-move record; a stop with no failed move names the last move made, as such.
+- Each move's ratio is recorded with its span: a half-move on the moving partition and the first half on the
+  single-domain route, a whole step otherwise. The suggested `Δt` holds a half-move to 0.3 and a whole step to 0.6
+  (`front_step.suggested_dt`), and the message says which. `FrontCannotAdvance` names the ratio once; the runner
+  adds only the suggested `Δt` to it.
+- With a tension, an output's recorded velocity is solved over the half of the stride the guard plans; if that stride
+  is rejected the redo re-solves `vⁿ` over a shorter half, and the recorded field keeps the first solve's (documented,
+  an `O(Δt)` difference in the semi-implicit term).

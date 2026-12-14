@@ -356,7 +356,10 @@ def stride_moving_cell(
 
     def output(t_now: float) -> None:
         assert on_output is not None
-        solve(t_now, next_half(t_now))  # this output's velocity is the next stride's first solve
+        # this output's velocity is the next stride's first solve. With a tension it reads the half-move it drives
+        # (ADR 023 decision 4): if that stride is then rejected, its redo re-solves `vⁿ` over the shorter half and the
+        # recorded field stays the first solve's, an `O(Δt)` difference in the semi-implicit term only (ADR 030)
+        solve(t_now, next_half(t_now))
         fields = species.fields() if species is not None else {}
         on_output(t_now, {**fields, velocity_name: velocity})
 
@@ -484,11 +487,11 @@ def cannot_advance(membrane: str, t_end: float, error: Exception) -> str:
 
     failed = front_step.peek_failed()
     cause = "so the front folds or closes on itself there"
-    if failed is not None and failed[1] > front_step.ADVISORY:
-        _, ratio, edge_strain = failed
+    if failed is not None and failed[1] > front_step.ADVISORY * (1.0 if failed[3] == "half-move" else 2.0):
+        _, ratio, edge_strain, span = failed
         cause = (
-            f"its move was {ratio:.3g} of the front's node spacing (neighbour strain {edge_strain:.3g}): a step too "
-            f"large for the front may explain it, rather than the front folding or closing on itself"
+            f"its move was {ratio:.3g} of the front's node spacing in one {span} (neighbour strain {edge_strain:.3g}): "
+            f"a step too large for the front may explain it, rather than the front folding or closing on itself"
         )
     return (
         f"the moving membrane {membrane!r} cannot advance at t = {t_end:g}: a freshly remeshed mesh could not take "
