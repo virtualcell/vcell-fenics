@@ -583,7 +583,7 @@ no-flux condition. Each finding was checked here before it was acted on; none is
 
 ## Amendment 1 (spikes S1–S5), proposed 2026-12-12
 
-**Status:** accepted (Jim, 2026-12-12): A1–A7 as recommended — A1 (a′), the prepared membrane displacement carried across a pending remesh; A2 (a), the refill as realized, capped at maxh = 2h; A3, the relative membrane limits and the fresh-dihedral stop; A4 (a), the pre-check order; A5, memory re-measured after A2, blocked assembly only past a job budget; A6 (a′), local edge operations + volume restore, the planar surface supermesh, the global 1e-2 and local max|w/m − 1| > τ stops, τ set by the convergence test; A7, the measurement order. Reviewed once (its Review below). Asked for by Jim (2026-12-12): record what the spikes settled. Decisions 1–8
+**Status:** accepted (Jim, 2026-12-12): A1–A7 as recommended — A1 (a′), the prepared membrane displacement carried across a pending remesh; A2 (a), the refill as realized, capped at maxh = 2h; A3, the relative membrane limits and the fresh-dihedral stop; A4 (a), the pre-check order; A5, memory re-measured after A2, blocked assembly only past a job budget; A6 (a′), local edge operations + volume restore, the planar surface supermesh, the global 1e-2 and local max|w/m − 1| > τ stops, τ set by the convergence test; A7, the measurement order. Increment 1 merged (#293), 2a merged (#302); **2b built 2026-12-15** (branch `feat/028-inc2b-membrane-remesh`; its implementation notes below). Reviewed once (its Review below). Asked for by Jim (2026-12-12): record what the spikes settled. Decisions 1–8
 above stay as accepted; each decision below says which one it amends, and none takes effect until it is accepted.
 
 **The evidence.** Branch `spike/028-3d-partition` at `d114fc0` (not for merge), from `main` at `bb220f0`: the spike
@@ -1197,6 +1197,105 @@ conservative reading):
   4. **A refused operation leaves a poor triangle:** at h = 0.0625, t = 4 the output's smallest quality was 0.220 (before the review below)
      (0.32–0.78 at the other levels), where the neck's operations were all refused by the fold rules. 2b's
      quality stop (A3, 0.5× as built, floor 0.1) would see it; nothing here retries.
+
+## Implementation notes (increment 2b, 2026-12-15)
+
+2b wires 2a's tools into the 3D partition remesh (`backend/partition_membrane_3d.py`, `partition_remesh_3d.
+remesh_partition_3d(membrane_policy=…)`, `transfer_membrane_remeshed`, `transfer_compartment_3d(slivers=True)`) and
+lifts the 3D image refusal (`runner._refuse_a_3d_image_partition` removed). Measured on this Mac unless marked.
+Deviations from decisions 1–8 and A1–A7, and choices they left open (each the most conservative reading):
+
+- **When the membrane is renewed.** At a remesh, if the gathered membrane has passed A3's limits (the same test that
+  stopped increment 1, now a remesh trigger in `MovingPartition.degraded` where the run can remesh), or if the
+  refill's smallest dihedral would stop the run (A3 (b): renew, refill once more, and only then `RefillTooPoor`).
+  A volume-only remesh keeps the membrane, as in increment 1 (no inexact transfer it does not need).
+- **The stops run before Netgen**, on rank 0, on the remeshed surface and its `SurfaceTransfer` (built once,
+  `gap = h`): the global area stop (1e-2), the local stop τ = 0.1 on `max |c_const − 1|` (both
+  `MembraneRemeshTooCoarse`, giving the value, the place, t and a suggested h from the groove study's slowest rates,
+  1.4 for the local and 1.5 for the area measure, aiming at half the bound: it errs fine), A3's quality floor on the
+  remeshed membrane (`MembraneRemeshTooPoor`) and the contact threshold of decision 4 to itself, the box and every
+  other membrane (`MembraneRemeshContact`, A7's near-contact rule). They apply whether or not the membrane carries a
+  species (the conservative reading: a remesh that would distort one is refused even when none is there).
+- **The baseline after a renewal** (decision 5's "the realized one, or the last membrane remesh"): the edge limits are
+  rebased on the renewed membrane (a curvature-sized remesh has edges from h/4 to about 4/3 h, which the realized
+  membrane's limits would trip at once); **the quality floor stays the realized membrane's** (a renewal never lowers
+  it), the realized dihedral baseline and the contact threshold unchanged.
+- **A remesh loop** (not in the ADR): a renewal needed again before a whole stride has passed on the renewed membrane
+  is a stop by name (`MembraneRemeshLoop`, suggesting a smaller Δt or a finer h).
+- **The bulk beside a renewed membrane** takes `Transfer3D` with its local sliver correction (decision 2 (b)) per
+  compartment; the lumped fallback and the layer factor as in ADR 025. Every other compartment as increment 1 (kept,
+  or the exact refill transfer). Every total is checked (`RemeshLostMass`) and logged before and after.
+- **The membrane's species**: `SurfaceTransfer`'s conservative projection, its lumped variant for a non-negative
+  field the projection would make negative (ADR 016 decision 3's rule, which A6 did not restate).
+- **A1 across a renewal**: the pending move's displacement interpolated (P1) at each new vertex's provenance, its
+  closest point on the old triangles before the volume offset (`remap_pending`), on rank 0 and broadcast; the move is
+  then made by node identity as in increment 1. The fitted normal (ADR 029) is rebuilt with the new partition's
+  `MovingPartition`, as after any remesh.
+- **Image membranes are renewed before the run** (decision 7 left "at the first remesh or at t = 0" open):
+  `runner._renew_an_image_membrane`, policy `"always"`, before any species is set, so the SurfaceNets triangles
+  (quality about 0.25, A3) are never carried and no transfer is made; the stops are left out there (their subject is
+  the transfer; the contact threshold is not measured yet), and A3's baseline is measured on the renewed membrane. The
+  enclosed volume is kept; the surface moves by the remesher's distance from SurfaceNets' (under 0.2 h, A6). The
+  alternative, renewing at the first remesh, would carry the SurfaceNets triangles until then and add an inexact
+  transfer at a time the front did not ask for one.
+- **MPI**: the membrane remesh, the stops, the surface transfer and the pending move's carry run on rank 0 inside the
+  existing gather (`_mesh_on_rank0`'s build), each outcome broadcast before the next collective.
+- **Memory (Jim's 2a item 5).** Profiled on the groove study at t = 4, h = 0.125 and 0.0625 (97k → 126k membrane
+  vertices): rank 0's peak was 11.8 GB at h = 0.0625 (2.6 GB at 0.125), the transfer's candidate pairs (every new
+  triangle within `reach + gap` of each old one, before the cuts: 4.8 GB live) and the remesher's closest-point
+  candidates (2.2 GB live). Both now run in blocks (`surface_transfer.CHUNK` old triangles, `surface_remesh.
+  PLACE_BLOCK` points; each test is per old triangle or per point, so the result is bit for bit the same, checked):
+  live peaks 1.1 GB and 0.42 GB, the process peak 5.9 GB. The rest is the allocator: after the remesh returns, the
+  process holds 3.2 GB with 0.13 GB live (macOS keeps freed pages; sampled RSS against `tracemalloc`). These membranes
+  are far larger than any partition this machine refills (a 3D partition with a 126k-vertex membrane would have
+  millions of tetrahedra, past `_MAX_IMAGE_TETS`).
+- **Decision 8's furrow at h = 0.125 and 0.0625 is not run** (the full partition, not the membrane alone): the CSG
+  realization at h = 0.45 already has 188k tetrahedra (S4) and grows about as h^-2.5 (*inferred*), so h = 0.125 is
+  several million, past `_MAX_IMAGE_TETS` (4M) and hours a stride here. The early state's convergence at those h is the
+  groove study's (2a, the membrane alone, the same remesher and transfer). The partition tests run at h = 1 (and 0.5,
+  recorded below): there the furrow stops by name at its first renewal.
+
+**Measured.**
+- **CSG furrow, h = 1** (`test_the_furrow_renews_…`): three volume remeshes (t = 0.85, 1.85, 3.1), then at t = 3.45 (where
+  increment 1 stopped) the membrane is renewed (quality 0.447 < 0.45) and the renewal is refused:
+  `MembraneRemeshTooCoarse`, `A_new/A_old − 1 = −2.64 %` (max |c_const − 1| 0.561), "try h ≤ 0.32". Totals to
+  1.4e-14 (w) and 3.4e-15 (ρ) over the run. With the two stops lifted (the machinery test): 355 → 1247 vertices,
+  quality 0.447 → 0.739, one more volume remesh (t = 4.3), then the groove's walls within h/4 of each other at t = 4.6,
+  a contact stop by name; totals to 1.4e-14 and 1.2e-14.
+- **CSG furrow, h = 0.5** (recorded, not a test: 137k tetrahedra, about 25 minutes here): volume remeshes at t = 0.55
+  and 1.2, then at t = 2.2 (increment 1's stop at this h) the renewal is refused by the local stop: max|c_const − 1|
+  0.641, "try h ≤ 0.08"; totals to 2.3e-14; rank 0's peak 1.9 GB.
+- **Image furrow, voxel 1, h = 1** (`test_image_moving_3d.py`): the SurfaceNets membrane renewed before the run (562 →
+  553 vertices, quality 0.308 → 0.758, `A − 1` −0.22 %), volume remeshes at t = 0.7, 1.8, 2.95, then at t = 3.25 the
+  renewal is refused (−2.47 %, max|c_const − 1| 1.14, "try h ≤ 0.34"); with the area and local stops lifted the renewed
+  membrane comes within 0.241 of itself across the groove, under h/4: `MembraneRemeshContact`. B_pm's total to 1.4e-14.
+  **Dex (inside) drifts by 1.4e-12, 3.8e-12, 1.4e-11 at t = 1, 2, 3**, between remeshes, not at them (each remesh logs
+  it unchanged to 15 digits); the CSG runs' species stay at 1e-14. Not from 2b's transfers; *inferred* from the
+  integration on the label-route mesh (its discontinuous initial value, D = 1); not investigated (a question below).
+- **Expanding sphere** (R₀ = 0.3, radial speed 0.5) to t = 1, R/R₀ = 2.67 (increment 1 stopped it near 2): renewed at
+  t = 0.65 (h = 0.1) and 0.6 (h = 0.07) by the longest edge; max|c_const − 1| 0.044, 0.021 (order 2.1); ρ's largest
+  error at t = 1 against (R₀/R)² 4.5e-3, 2.4e-3 (order 1.8); totals to 1.1e-14. At h = 0.2 the renewal is refused
+  (τ: 0.116 > 0.1, "try h ≤ 0.1").
+- **MPI** (`test_the_expanding_sphere_through_a_membrane_renewal_on_two_ranks_as_on_one`, h = 0.1 to t = 0.8): one
+  renewal on both, the fields node by node against one rank at t = 0.8: w 1.1e-11, ρ 2.9e-15; totals to 1e-12.
+- **Unchanged:** the rotating sphere (h = 0.15, 0.1) never renews its membrane (asserted), its radius and totals as in
+  increment 1.
+- **Test times here** (two workers): the furrow tests 270 s and 600 s, the expanding sphere 580 s, the MPI case 490 s,
+  the image furrow 506 s.
+- **Questions for Jim** (each settled here by the most conservative option, recorded above):
+  1. **Decision 8's furrow "to t = 12" is out of reach at any h this machine refills:** at h = 1 and 0.5 the first
+     renewal is refused by the area or local stop (the groove is under h), and the h it names (0.32, 0.08) means
+     millions of tetrahedra. Accept the stop as the honest end, or plan the larger run (cluster, a parallel remesh)?
+  2. **The quality floor after a renewal** stays the realized membrane's (never lowered); the edge limits are
+     rebased. Relative to the renewed membrane instead?
+  3. **Image membranes renewed before the run** (not at the first remesh): the run starts on the remesher's surface,
+     within 0.2 h of SurfaceNets', its enclosed volume kept.
+  4. **The stops apply with no membrane species** (a bulk-only 3D image partition stops at the same renewal).
+  5. **`MembraneRemeshLoop`** (two renewals with no whole stride between) is new.
+  6. **The image twin against its analytic run "through membrane remeshes"** (decision 8) cannot be made: both stop at
+     their first in-run renewal at h = 1. The image furrow's run to that point is the test.
+  7. **Dex's 1e-11 drift on the image partition** between remeshes: investigate (the integration's linear solve
+     tolerance is the first suspect, *inferred*)?
 
 ## References
 

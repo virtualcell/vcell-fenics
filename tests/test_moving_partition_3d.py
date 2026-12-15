@@ -1,4 +1,4 @@
-"""The moving partition in 3D through remeshes (vcell-fenics ADR 028 increment 1, decision 8 as amended by
+"""The moving partition in 3D through remeshes (vcell-fenics ADR 028 increments 1 and 2b, decision 8 as amended by
 Amendment 1 A1 and A7).
 
 - **The rotating sphere** (a ball of radius 0.5 in [-1, 1]³ rotating about z at ω = 3, a species inside, outside and
@@ -13,10 +13,12 @@ Amendment 1 A1 and A7).
   bit for bit across every remesh; the run stops by name when the cell's membrane reaches it (decision 4).
 - **A manufactured solution on both sides** of an expanding sphere (decision 8 as amended in the second review): it
   converges through forced remeshes.
-- **The membrane limits:** the furrow front stops by name when its membrane degrades (increment 1's limit), an
-  expanding sphere by the size criterion.
-- **MPI:** the rotating sphere on two ranks through a remesh, as on one; the Netgen child's abort under `mpiexec -n 2`
-  is a named stop on both ranks.
+- **The membrane renewed (increment 2b):** the furrow front renews its membrane where increment 1 stopped (t = 3.45
+  at h = 1) and stops by name when the renewal is too coarse for its groove (`MembraneRemeshTooCoarse`), or, with
+  those stops lifted, runs on through the renewal with every total kept until the groove closes (contact); an
+  expanding sphere runs past twice its radius, its density converging; the rotating sphere never renews it.
+- **MPI:** the rotating sphere on two ranks through a remesh, and the expanding sphere through a membrane renewal, as
+  on one; the Netgen child's abort under `mpiexec -n 2` is a named stop on both ranks.
 """
 
 from __future__ import annotations
@@ -562,24 +564,53 @@ math_description:
 """
 
 
+def _assert_totals_kept(bundle: Bundle, pairs: tuple[tuple[str, str], ...]) -> None:
+    for domain, variable in pairs:
+        totals = bundle.stats(domain, variable)[:, 1]
+        assert np.allclose(totals, totals[0], rtol=1e-12, atol=0.0), (variable, totals)
+
+
 @pytest.mark.integration
-def test_the_furrow_runs_until_its_membrane_degrades_and_stops_by_name(
+def test_the_furrow_renews_its_membrane_and_stops_by_name_when_the_renewal_is_too_coarse(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # increment 1's honest limit: the ring pinches the membrane's own triangles, which are never renewed, so the run
-    # stops by name (A3: at about t = 3.45 at h = 1, by the quality test, in spike S2), not by a tangle
+    # increment 1 stopped here at t = 3.45 (h = 1) by the membrane's quality limit; increment 2b renews the membrane
+    # there, but at h = 1 the groove (0.5 wide) is under h: the renewal changes the area by -2.6 % (and a uniform
+    # species locally by 0.56), past Jim's bounds, so the run stops by name with a finer h to try
     argv = _argv(
         tmp_path, _FURROW, _FURROW_GEOMETRY, "--h", "1.0", "--dt", "0.05", "--t-final", "12", "--output-dt", "1"
     )
     assert main([*argv, "--out", str(tmp_path / "out")]) != 0
     log = capsys.readouterr().err
-    stop = re.search(r"at t = ([0-9.]+): the moving membrane 'pm''s surface mesh has degraded \(([^)]*)", log)
+    stop = re.search(r"MembraneRemeshTooCoarse at t = ([0-9.]+): .*?try h ≤ ([0-9]*\.?[0-9]+)", log)
     assert stop is not None, log[-3000:]
-    print(
-        f"the furrow stopped at t = {stop.group(1)} ({stop.group(2)}) after "
-        f"{log.count('remeshed the moving partition')} remesh(es)"
+    print(f"the furrow stopped at t = {stop.group(1)}, suggesting h ≤ {stop.group(2)}")
+    assert 3.0 < float(stop.group(1)) < 4.0 and float(stop.group(2)) < 0.5
+    _assert_totals_kept(Bundle.open(tmp_path / "out" / "results.fenics"), (("ec", "w"), ("pm", "rho")))
+
+
+@pytest.mark.integration
+def test_the_furrow_runs_past_increment_1s_stop_through_a_renewal_with_every_total_kept(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # the machinery, with the renewal's area and local stops lifted: past t = 3.45 through a membrane renewal, every
+    # total to round-off, until the groove (0.5 wide) closes within the contact threshold h/4 (t = 4.6 at h = 1)
+    from vcell_fenics.backend import partition_membrane_3d
+
+    monkeypatch.setattr(partition_membrane_3d, "LOCAL_STOP", math.inf)
+    monkeypatch.setattr(partition_membrane_3d, "AREA_STOP", math.inf)
+    argv = _argv(
+        tmp_path, _FURROW, _FURROW_GEOMETRY, "--h", "1.0", "--dt", "0.05", "--t-final", "12", "--output-dt", "0.5"
     )
-    assert 1.0 < float(stop.group(1)) < 6.0
+    assert main([*argv, "--out", str(tmp_path / "out")]) != 0
+    log = capsys.readouterr().err
+    assert log.count("the moving membrane 'pm' remeshed (") >= 1, log[-3000:]
+    stop = re.search(r"the moving partition at t = ([0-9.]+): the moving membrane 'pm' has come within", log)
+    assert stop is not None, log[-3000:]
+    assert float(stop.group(1)) > 4.0
+    bundle = Bundle.open(tmp_path / "out" / "results.fenics")
+    assert bundle.times[-1] > 3.45
+    _assert_totals_kept(bundle, (("ec", "w"), ("pm", "rho")))
 
 
 _EXPANDING = """

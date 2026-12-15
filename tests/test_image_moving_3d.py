@@ -137,6 +137,30 @@ def test_a_3d_image_on_the_moving_partition_runs_with_its_membrane_renewed_first
         assert np.allclose(totals, totals[0], rtol=1e-12), (variable.name, totals)
 
 
+@pytest.mark.integration
+def test_the_image_furrow_on_the_partition_renews_its_membrane_and_stops_by_name(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # ADR 028 decision 8 (increment 2), on an IMAGE skeleton (voxel 1, h = 1): the SurfaceNets membrane renewed before
+    # the run (quality 0.31 → 0.76), volume remeshes, then at its first renewal in the run (t ≈ 3.25) the groove is
+    # under h and the renewal is refused by name, with a finer h to try; every total kept until then
+    text = _image_text(1.0, text=_with_membrane_species(_analytic_text()))
+    assert _run(tmp_path, text, "--h", "1.0", "--dt", "0.05", "--t-final", "12", "--output-dt", "1") != 0
+    err = capsys.readouterr().err
+    assert "before the run, the moving membrane 'Cyt_EC_membrane' remeshed" in err
+    stop = re.search(r"MembraneRemeshTooCoarse at t = ([0-9.]+): .*?try h ≤ ([0-9]*\.?[0-9]+)", err)
+    assert stop is not None, err[-3000:]
+    print(f"the image furrow stopped at t = {stop.group(1)}, suggesting h ≤ {stop.group(2)}")
+    assert 2.5 < float(stop.group(1)) < 4.5
+    bundle = Bundle.open(tmp_path / _BUNDLE)
+    assert bundle.times[-1] >= 3.0
+    membrane = bundle.stats("Cyt_EC_membrane", "B_pm")[:, 1]
+    assert np.allclose(membrane, membrane[0], rtol=1e-12), membrane
+    # Dex drifts by about 1e-11 over three time units between remeshes (each remesh keeps it to round-off, logged):
+    # the integration's, not the transfers'; recorded in ADR 028's increment-2b notes
+    _assert_kept(bundle, rtol=1e-10)
+
+
 def test_the_loaders_shared_check_lets_a_3d_image_front_through(tmp_path: Path) -> None:
     # `.vcml` and the SimulationTask share `check_moving_boundary` (#274), which the SimulationTask loader runs: the
     # image refusal left it in part 1, and the runner decides by path, so a 3D image's front passes the loaders

@@ -373,7 +373,7 @@ the application added to the user's BioModel.
 | 3M3 | **Verification**: mass (1e-12 across remeshes), exact volume at remeshes, the **mid-plane against the exact waist motion** (`cross_validation/furrow3d_midplane.py`: at z = 0 the ring is the 2D furrow's field, and the waist obeys sinh(x/5) = sinh(√30/5)·e^{−t/5}). The 3D waist converges with h but lags (+0.36 µm at t = 5, h = 0.6; 2D: 0.015): the 0.5 µm groove needs h ≲ 0.2 or local surface refinement. The remesh snaps its new boundary onto the old surface (halves the early error). The hand-built fixture replaced by the task VCell generates for "Furrow 3D" (`furrow3d_SimID_516481304_0__0`). The 3D MMS plan (`mms/README.md`). Docs. | ✅ #178 |
 | V-3D | **VCell** (virtualcell/vcell, branch `fenicsx/mb-3d`): `MembraneSubDomain.velocityZ` (VCML, XML `<Velocity><Z>`, compare), `DiffEquMathMapping` generates it for 3D, FEniCSx runs 3D moving boundaries, the native Moving Boundary solver (x/y-only input) refuses 3D. The kinematics table shows Z on 3D geometries. "Furrow 3D" authored in the `movingboundary_cleavage_furrow` BioModel (sphere, ring, FEniCSx, 12 s, 31³) and Quick Run: 8 remeshes, mass exact, the viewer shows the sphere pinched into two lobes. Default image `sha-223b767`; vcell-fluxcd #56 re-pinned. | ✅ vcell #2097 |
 | 3P1 | **The 3D moving partition, increment 1** (ADR 028): species outside the moving membrane or on it, analytic geometries; the tetrahedra refilled from the partition's own skeleton (Netgen in a spawned child, rank 0 under MPI), exact transfers, the pending half-move completed by the midpoint rule (A1); the moving membrane's triangles kept, a front that degrades them stopped by name (the 3D furrow at t = 3.45, h = 1). 3D images still refused. | 🚧 branch `feat/028-increment-1` |
-| 3P2 | **Increment 2:** the moving membrane remeshed (A6 (c2)), a conservative surface transfer, the per-compartment sliver transfer; then the 3D image refusal lifted here and in VCell. 2a: the remesher and transfer, standalone (`core/surface_remesh.py`, `core/surface_transfer.py`). | 🚧 2a branch `feat/028-inc2a-surface-tools` |
+| 3P2 | **Increment 2:** the moving membrane remeshed (A6 (c2)), a conservative surface transfer, the per-compartment sliver transfer; then the 3D image refusal lifted here and in VCell. 2a: the remesher and transfer, standalone (`core/surface_remesh.py`, `core/surface_transfer.py`). | 🚧 2a merged (#302); 2b branch `feat/028-inc2b-membrane-remesh` (the tools wired into the partition remesh; the 3D image refusal lifted here; VCell's still to remove) |
 
 Findings so far:
 - **The first cluster run failed at a remesh (2026-09-25), and the remesh now falls back.** The 3D furrow
@@ -442,6 +442,22 @@ Newest first. One entry per landed step or notable finding.
   (`test_a_tight_integration_keeps_the_total_to_round_off`). The wall time did not grow: fewer Newton iterations
   outweigh the extra Krylov ones (CLI receptor 2D and tutorial-image 3D runs, median 25.7→24.6 s and 28.2→25.0 s).
   `reaction_diffusion` already set 1e-9 and measured at round-off.
+- **2026-12-15** — **ADR 028 increment 2b: the moving membrane renewed in the 3D partition; the 3D image refusal
+  lifted** (branch `feat/028-inc2b-membrane-remesh`, not yet a PR; ADR 028's increment-2b notes hold the details).
+  - **Built:** `backend/partition_membrane_3d.py` (the membrane out of the skeleton, `remesh_surface`, the
+    `SurfaceTransfer` and the stops before Netgen: `MembraneRemeshTooCoarse` for the 1 % area bound and τ = 0.1 on
+    max|c_const − 1| with a suggested h, `MembraneRemeshTooPoor`, `MembraneRemeshContact`; the pending move at the new
+    vertices' provenance); `remesh_partition_3d(membrane_policy=…)`; the sliver-corrected bulk transfer beside a renewed
+    membrane; the membrane limits a remesh trigger (`MovingPartition.degraded`); `MembraneRemeshLoop`; every total
+    logged per remesh; an image membrane renewed before the run; `runner._refuse_a_3d_image_partition` removed.
+  - **Measured:** the CSG furrow at h = 1 renews its membrane at t = 3.45 (increment 1's stop) and stops by name, the
+    renewal −2.64 % in area (try h ≤ 0.32); with the stops lifted it runs on to contact in its groove at t = 4.6, totals
+    to 1.4e-14. The image furrow (voxel 1, h = 1): SurfaceNets membrane renewed before the run (quality 0.31 → 0.76),
+    stops by name at t = 3.25 (−2.47 %, try h ≤ 0.34). The expanding sphere runs to R/R₀ = 2.67, ρ order 1.8
+    (h 0.1 → 0.07), totals 1e-14. The 2a groove study's memory: 11.8 GB at h = 0.0625 (the transfer's candidate pairs and the remesher's placement candidates), 5.9 GB with both in blocks (the same result).
+  - **Not run:** the furrow at h = 0.125 and 0.0625 on the full partition (millions of tetrahedra, past rank 0's
+    4M limit); the early state's convergence is 2a's groove study.
+
 - **2026-12-15** — **ADR 028 increment 2a: the membrane remesher and transfer, standalone** (branch
   `feat/028-inc2a-surface-tools`, not yet a PR; ADR 028's increment-2a notes hold the details). Jim chose increment 2
   for 0.4.1 (3D image moving boundaries); 2b wires these into the partition remesh and lifts the refusals.
