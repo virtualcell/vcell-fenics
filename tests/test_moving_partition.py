@@ -411,7 +411,4 @@ math_description:
     assert geometry.sizes["cyto"] == pytest.approx(_measure(geometry.compartments["cyto"].mesh), rel=1e-12)
     assert geometry.sizes["pm"] == pytest.approx(_measure(geometry.membranes["pm"].mesh), rel=1e-12)
     assert geometry.sizes["cyto"] / area0 == pytest.approx((0.7 / _R0) ** 2, rel=1e-2)
-    # In 2D the box's nodes are Dirichlet values of the iterative extension, met only to its tolerance (3D holds them
-    # exactly, `MovingPartition._held`): over 10 strides the box drifted by 1.1e-12 relative with GAMG's interpolation
-    # rebuilt at each set-up (`GAMG_REPRODUCIBLE`), just under 1e-12 with it reused
-    assert geometry.sizes["cyto"] + geometry.sizes["ext"] == pytest.approx(4.0, rel=1e-11)
+    assert geometry.sizes["cyto"] + geometry.sizes["ext"] == pytest.approx(4.0, rel=1e-12)

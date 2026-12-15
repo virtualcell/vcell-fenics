@@ -623,7 +623,10 @@ class MovingPartition:
             static_cells = np.flatnonzero(~self._moving_cells).astype(np.int32)
             static_dofs = fem.locate_dofs_topological(V_p, tdim, static_cells)
             fixed_dofs = np.union1d(fixed_dofs, np.setdiff1d(static_dofs, front_dofs))
-            self._held = (np.asarray(front_dofs, dtype=np.int64), np.asarray(fixed_dofs, dtype=np.int64))
+        # every dimension: the held nodes (the box, every other membrane, and in 3D the static regions) and the front
+        # take their Dirichlet values exactly after the solve (Jim, 2026-12-15: in 2D the box had been held only to the
+        # CG tolerance, its area drifting by about 1e-12 over ten strides once GAMG's interpolation is rebuilt)
+        self._held = (np.asarray(front_dofs, dtype=np.int64), np.asarray(fixed_dofs, dtype=np.int64))
         # Under MPI a front node may have no membrane twin on this rank (a ghost, or an owned node whose front facets
         # are another rank's): `_NodeCopy` fills each from whichever rank holds its twin
         self._front_value = fem.Function(V_p)
@@ -895,8 +898,9 @@ class MovingPartition:
         solve_checked(self._extension, "the moving partition's harmonic extension")
         parent_displacement = self._displacement.x.array.reshape((-1, gdim))
         if self._held is not None:
-            # 3D: the iterative solve meets its Dirichlet values only to its tolerance (static nodes drifted by about
-            # 6e-14 a move, measured); the held nodes take them exactly, the front its own displacement exactly
+            # the iterative solve meets its Dirichlet values only to its tolerance (3D static nodes drifted by about
+            # 6e-14 a move, the 2D box by about 1e-13, measured); the held nodes take them exactly, the front its own
+            # displacement exactly
             front, fixed = self._held
             parent_displacement[fixed] = 0.0
             parent_displacement[front] = self._front_value.x.array.reshape((-1, gdim))[front]
