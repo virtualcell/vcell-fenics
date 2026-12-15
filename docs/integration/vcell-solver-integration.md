@@ -373,7 +373,7 @@ the application added to the user's BioModel.
 | 3M3 | **Verification**: mass (1e-12 across remeshes), exact volume at remeshes, the **mid-plane against the exact waist motion** (`cross_validation/furrow3d_midplane.py`: at z = 0 the ring is the 2D furrow's field, and the waist obeys sinh(x/5) = sinh(√30/5)·e^{−t/5}). The 3D waist converges with h but lags (+0.36 µm at t = 5, h = 0.6; 2D: 0.015): the 0.5 µm groove needs h ≲ 0.2 or local surface refinement. The remesh snaps its new boundary onto the old surface (halves the early error). The hand-built fixture replaced by the task VCell generates for "Furrow 3D" (`furrow3d_SimID_516481304_0__0`). The 3D MMS plan (`mms/README.md`). Docs. | ✅ #178 |
 | V-3D | **VCell** (virtualcell/vcell, branch `fenicsx/mb-3d`): `MembraneSubDomain.velocityZ` (VCML, XML `<Velocity><Z>`, compare), `DiffEquMathMapping` generates it for 3D, FEniCSx runs 3D moving boundaries, the native Moving Boundary solver (x/y-only input) refuses 3D. The kinematics table shows Z on 3D geometries. "Furrow 3D" authored in the `movingboundary_cleavage_furrow` BioModel (sphere, ring, FEniCSx, 12 s, 31³) and Quick Run: 8 remeshes, mass exact, the viewer shows the sphere pinched into two lobes. Default image `sha-223b767`; vcell-fluxcd #56 re-pinned. | ✅ vcell #2097 |
 | 3P1 | **The 3D moving partition, increment 1** (ADR 028): species outside the moving membrane or on it, analytic geometries; the tetrahedra refilled from the partition's own skeleton (Netgen in a spawned child, rank 0 under MPI), exact transfers, the pending half-move completed by the midpoint rule (A1); the moving membrane's triangles kept, a front that degrades them stopped by name (the 3D furrow at t = 3.45, h = 1). 3D images still refused. | 🚧 branch `feat/028-increment-1` |
-| 3P2 | **Increment 2:** the moving membrane remeshed (A6 (c2)), a conservative surface transfer, the per-compartment sliver transfer; then the 3D image refusal lifted here and in VCell. | ⏳ |
+| 3P2 | **Increment 2:** the moving membrane remeshed (A6 (c2)), a conservative surface transfer, the per-compartment sliver transfer; then the 3D image refusal lifted here and in VCell. 2a: the remesher and transfer, standalone (`core/surface_remesh.py`, `core/surface_transfer.py`). | 🚧 2a branch `feat/028-inc2a-surface-tools` |
 
 Findings so far:
 - **The first cluster run failed at a remesh (2026-09-25), and the remesh now falls back.** The 3D furrow
@@ -434,6 +434,21 @@ subvolumes meet. Design: [ADR 012](../decisions/012-image-geometry-realization.m
 ## Progress
 
 Newest first. One entry per landed step or notable finding.
+
+- **2026-12-15** — **ADR 028 increment 2a: the membrane remesher and transfer, standalone** (branch
+  `feat/028-inc2a-surface-tools`, not yet a PR; ADR 028's increment-2a notes hold the details). Jim chose increment 2
+  for 0.4.1 (3D image moving boundaries); 2b wires these into the partition remesh and lifts the refusals.
+  - **Built:** `core/surface_remesh.py` (A6 (c2): split/collapse/flip/smooth after Botsch & Kobbelt 2004, vectorized
+    in independent sets, every vertex on the old triangles with its provenance, the enclosed volume restored to
+    round-off, per-operation orientation, quality and fold rules, named errors) and `core/surface_transfer.py` (A6's
+    planar surface supermesh through libsupermesh, conservative to round-off, the area ratio and the local
+    concentration reported).
+  - **Measured:** SPEED_TRACKER; image membrane quality 0.23 → 0.69 (smallest angle 11.5° → 31°); the A6 groove
+    (h = 0.5, t = 1.4) A − 1 = −0.53 %, max w/m 1.227 (spike 1.232); transfer totals ≤ 6e-16 everywhere, second
+    order on the sphere and ellipsoid.
+  - **The groove convergence study (for τ):** the local concentration converges but is pre-asymptotic at A6's
+    levels: max|w/m − 1| 0.227, 0.181, 0.079, 0.022 at t = 1.4 (h = 0.5 … 0.0625) and 0.705, 0.499, 0.278, 0.102 at
+    t = 4. τ is Jim's to set.
 
 - **2026-12-13** — **ADR 029 built: the fitted 3D normal; the 3D normal-law refusal removed** (branch
   `feat/029-fitted-normal`, not yet a PR; ADR 029's implementation notes hold the details).
