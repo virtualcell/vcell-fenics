@@ -371,8 +371,9 @@ def check_moving_boundary(
     014–016). Everything else here is refused, each with its own reason, rather than solved on the initial
     shape. ``prefix`` names the document in each refusal. Returns non-fatal notes.
 
-    The geometry's kind is not checked here (ADR 025): the runner refuses a 3D image geometry and checks the
-    moving membrane's shape on the realized mesh, for every loader, analytic and image alike."""
+    The geometry's kind is not checked here (ADR 025): the runner checks the moving membrane's shape on the
+    realized mesh, for every loader, analytic and image alike (a 3D image's moving partition runs since ADR 028
+    increment 2b)."""
 
     if not front_velocities:
         raise SimulationTaskError(f"{prefix} has no membrane <Velocity>, so the front's motion is unknown")

@@ -640,6 +640,8 @@ def integrate_multi_compartment(
             motion = MovingPartition(
                 md, geometry, motion_membrane, traces={name: views.function(name) for name in bulk_species}
             )
+            # 3D: a driver that can remesh renews the moving membrane when it degrades (ADR 028 increment 2b)
+            motion.remesh_membrane = stop_for_remesh
             # a prescribed front's stride velocities (ADR 027 decision 2), read by the forms in place of the
             # motion's own, which each `prepare` overwrites: the bulk's mesh velocity, the membrane's material velocity
             # and its slid nodes' velocity, each over the stride's whole displacement

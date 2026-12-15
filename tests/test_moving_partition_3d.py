@@ -133,6 +133,8 @@ def test_a_rotating_sphere_runs_through_remeshes_with_its_radius_and_totals_kept
     remeshes = log.count("remeshed the moving partition")
     pending = log.count("second half-move follows on the new mesh")
     assert remeshes >= 4 and pending >= 1, log[-3000:]
+    # a rigid rotation keeps the membrane's triangles: increment 2b never renews it (ADR 028 decision 8)
+    assert "the moving membrane 'pm' remeshed (" not in log
     bundle = Bundle.open(tmp_path / "out" / "results.fenics")
     drift = _radius_drift(bundle)
     no_remesh = (1.0 + _MIDPOINT_DRIFT_PER_STRIDE) ** 40 - 1.0
@@ -598,23 +600,45 @@ math_description:
 """
 
 
-@pytest.mark.integration
-def test_an_expanding_sphere_stops_by_the_size_criterion(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    # its triangles keep their shape while its edges grow as R/R₀: the longest edge passes twice its as built near
-    # R = 2 R₀ (A3), before the sphere reaches the box
+def _expanding_argv(tmp_path: Path, h: float, t_final: float) -> list[str]:
     geometry = _GEOMETRY.replace("< 0.25", "< 0.09")  # R₀ = 0.3
     r = "sqrt(geom.x[0]**2 + geom.x[1]**2 + geom.x[2]**2)"
-    # radially at 0.5, as an expression of position (a 3D `0.5 * geom.normal` with a membrane species is refused)
+    # radially at 0.5, as an expression of position
     expanding = _EXPANDING.replace("RADIAL", f"[0.5 * geom.x[0] / {r}, 0.5 * geom.x[1] / {r}, 0.5 * geom.x[2] / {r}]")
-    argv = _argv(tmp_path, expanding, geometry, "--h", "0.2", "--dt", "0.05", "--t-final", "1.2", "--output-dt", "0.1")
-    assert main([*argv, "--out", str(tmp_path / "out")]) != 0
-    log = capsys.readouterr().err
-    stop = re.search(r"at t = ([0-9.]+): the moving membrane 'pm''s surface mesh has degraded \(([^)]*)", log)
-    assert stop is not None, log[-3000:]
-    assert "longest edge" in stop.group(2)
-    t_stop = float(stop.group(1))
-    print(f"the expanding sphere stopped at t = {t_stop} (R/R₀ = {(0.3 + 0.5 * t_stop) / 0.3:.2f}): {stop.group(2)}")
-    assert 0.3 < t_stop < 1.0
+    return _argv(
+        tmp_path, expanding, geometry, "--h", str(h), "--dt", "0.05", "--t-final", str(t_final), "--output-dt", "0.1"
+    )
+
+
+@pytest.mark.integration
+def test_an_expanding_sphere_runs_past_twice_its_radius_and_its_density_converges(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # increment 1 stopped it by the size criterion near R/R₀ = 2 (t ≈ 0.6); increment 2b renews its membrane there and
+    # it runs to R/R₀ = 2.67 (t = 1). Its uniform density is exactly (R₀/R)² while the membrane is a scaled copy of
+    # the realized one (radial nodes), so the error at t = 1 is the renewal's: the conservative transfer's O(h²)
+    # change of density where the remesh changes the area (measured 4.5e-3 at h = 0.1, 2.4e-3 at h = 0.07: order 1.8;
+    # max |c_const − 1| at the renewal 0.044 and 0.021)
+    errors = []
+    for h in (0.1, 0.07):
+        out = tmp_path / f"h{h}"
+        out.mkdir()
+        assert main([*_expanding_argv(out, h, 1.0), "--out", str(out / "out")]) == 0
+        log = capsys.readouterr().err
+        renewals = log.count("the moving membrane 'pm' remeshed (")
+        assert renewals >= 1, log[-3000:]
+        bundle = Bundle.open(out / "out" / "results.fenics")
+        for domain, variable in (("ext", "w"), ("pm", "rho")):
+            totals = bundle.stats(domain, variable)[:, 1]
+            assert np.allclose(totals, totals[0], rtol=1e-12, atol=0.0), (variable, totals)
+        last = len(bundle.times) - 1
+        assert bundle.times[last] == pytest.approx(1.0)
+        exact = (0.3 / (0.3 + 0.5 * bundle.times[last])) ** 2
+        errors.append(float(np.abs(bundle.field("pm", "rho", last) / exact - 1.0).max()))
+        print(f"h = {h}: {renewals} membrane renewal(s), max |rho / exact - 1| at t = 1: {errors[-1]:.3e}")
+    rate = math.log(errors[0] / errors[1]) / math.log(0.1 / 0.07)
+    print(f"order {rate:.2f}")
+    assert errors[0] < 1e-2 and rate > 1.4
 
 
 # --- MPI --------------------------------------------------------------------------------------------------------
@@ -661,6 +685,37 @@ def test_the_rotating_sphere_through_a_remesh_on_two_ranks_as_on_one(tmp_path: P
         gap = np.abs(two.field(domain, variable, last) - one.field(domain, variable, last)[twin]).max()
         print(f"{variable}: two ranks against one, node by node: {gap:.2e}")
         assert gap < 1e-9, (variable, gap)  # measured ≤ 1.2e-11
+        totals = two.stats(domain, variable)[:, 1]
+        assert np.allclose(totals, totals[0], rtol=1e-12, atol=0.0), variable
+
+
+@pytest.mark.integration
+def test_the_expanding_sphere_through_a_membrane_renewal_on_two_ranks_as_on_one(tmp_path: Path) -> None:
+    # increment 2b under MPI: the membrane remesh, its transfer and the pending move's carry on rank 0, the outcome
+    # broadcast; node by node against the serial run
+    argv = _expanding_argv(tmp_path, 0.1, 0.8)
+    serial = subprocess.run(
+        [sys.executable, "-m", "vcell_fenics.cli", *argv, "--out", str(tmp_path / "one")],
+        capture_output=True,
+        text=True,
+        timeout=1800,
+    )
+    assert serial.returncode == 0, serial.stderr[-3000:]
+    parallel = _mpiexec("-m", "vcell_fenics.cli", *argv, "--out", str(tmp_path / "two"))
+    assert parallel.returncode == 0, parallel.stderr[-3000:]
+    renewal = "the moving membrane 'pm' remeshed ("
+    assert serial.stderr.count(renewal) == parallel.stderr.count(renewal) >= 1, parallel.stderr[-3000:]
+    one = Bundle.open(tmp_path / "one" / "results.fenics")
+    two = Bundle.open(tmp_path / "two" / "results.fenics")
+    assert list(one.times) == list(two.times)
+    last = len(one.times) - 1
+    for domain, variable in (("ext", "w"), ("pm", "rho")):
+        x1, x2 = one.coords(domain, last), two.coords(domain, last)
+        distance, twin = cKDTree(x1).query(x2)
+        assert distance.max() < 1e-9, (domain, distance.max())
+        gap = np.abs(two.field(domain, variable, last) - one.field(domain, variable, last)[twin]).max()
+        print(f"{variable}: two ranks against one, node by node: {gap:.2e}")
+        assert gap < 1e-9, (variable, gap)
         totals = two.stats(domain, variable)[:, 1]
         assert np.allclose(totals, totals[0], rtol=1e-12, atol=0.0), variable
 

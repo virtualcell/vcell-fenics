@@ -224,7 +224,7 @@ def test_the_membrane_limits_are_relative_to_the_membrane_as_built() -> None:
         (front.MembraneMeasures(0.3, 0.024, 0.25), "shortest edge"),
         (front.MembraneMeasures(0.3, 0.05, 0.12), "quality"),
     ):
-        with pytest.raises(front.MembraneDegraded, match=f"{what}[\\s\\S]*does not yet remesh its moving membrane"):
+        with pytest.raises(front.MembraneDegraded, match=f"{what}[\\s\\S]*cannot remesh it"):
             front.check_membrane(now, baseline, "at t = 2")
     # the absolute floor: a membrane as built at quality 0.9 stops at 0.45; one at 0.15 stops at 0.1, not 0.075
     with pytest.raises(front.MembraneDegraded, match="quality"):
@@ -238,8 +238,9 @@ def replace_quality(baseline: front.FrontBaseline, quality: float) -> front.Fron
 
 
 def test_an_image_membrane_does_not_stop_as_built() -> None:
-    # A3, on a 3D image partition (realized here, refused by the runner until increment 2): its SurfaceNets membrane
-    # has edges under h/4 as built, so an absolute h/4 test would stop it at t = 0; the relative limits do not
+    # A3, on a 3D image partition (realized here; the runner renews its membrane before the run, increment 2b): its
+    # SurfaceNets membrane has edges under h/4 as built, so an absolute h/4 test would stop it at t = 0; the relative
+    # limits do not
     h = 0.2
     geometry = realize_multi_compartment(_image_ball(21), h=h)  # voxels of h/2, as spike S2
     assert geometry.route == "label"

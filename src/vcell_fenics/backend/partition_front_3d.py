@@ -2,15 +2,16 @@
 decisions 4, 5 and 7, Amendment 1 A3). Pure numpy: the caller (`moving_partition.MovingPartition`) gathers what it
 needs and reduces over MPI.
 
-1. **The membrane limits** (decision 5 as amended by A3). The moving membrane's triangles are never renewed in
-   increment 1 (decision 1 (a)), so a front that stretches or crowds them is stopped by name, not carried on
-   degraded triangles: after every applied move, its longest edge past `LONGEST_GROWTH` times its longest as built,
-   its shortest below `SHORTEST_SHRINK` times its shortest as built, or its smallest triangle quality
-   (`4√3·A / Σℓ²`, 1 equilateral) below `QUALITY_DROP` times its smallest as built or below the absolute
-   `QUALITY_FLOOR`. Every threshold but the floor is relative to the membrane as built (realized), because a
-   label-route or image membrane has edges under `h/4` and qualities near 0.25 as built (A3, spike S2), which an
-   absolute threshold would stop at t = 0. In increment 1 this is `MembraneDegraded`, a named stop; increment 2 turns
-   it into a membrane remesh.
+1. **The membrane limits** (decision 5 as amended by A3): after every applied move, the moving membrane's longest
+   edge past `LONGEST_GROWTH` times its longest as built, its shortest below `SHORTEST_SHRINK` times its shortest as
+   built, or its smallest triangle quality (`4√3·A / Σℓ²`, 1 equilateral) below `QUALITY_DROP` times its smallest as
+   built or below the absolute `QUALITY_FLOOR`. Every threshold but the floor is relative to the membrane as built,
+   because a label-route or image membrane has edges under `h/4` and qualities near 0.25 as built (A3, spike S2),
+   which an absolute threshold would stop at t = 0. Where the partition can remesh, passing a limit triggers a
+   remesh that renews the moving membrane (increment 2b, `partition_membrane_3d`); otherwise it is
+   `MembraneDegraded`, a named stop (increment 1's behaviour). After a membrane remesh the edge limits are relative
+   to the remeshed membrane, the quality floor stays the realized membrane's (`rebased`), and the remesh's own
+   stops apply: `AREA_STOP` on ``|A_new/A_old − 1|`` and `LOCAL_STOP` (τ) on ``max |c_const − 1|``.
 2. **The contact stop** (decision 4 (b), ADR 016 decision 5 in 3D), on rank 0 after every move: the moving
    membrane's gap to itself across either compartment beside it (a neck pinching, a notch closing), to the box and to
    every other membrane. A partner across the gap is found as `core.region_remesh_netgen.local_thickness` finds one —
@@ -22,8 +23,9 @@ needs and reduces over MPI.
    (capped at `h/2`, as in 2D), so a geometry built with a narrow gap stops only close to true contact.
 3. **The baseline** (`FrontBaseline`): the as-built membrane's longest and shortest edges and smallest quality, the
    realized parent's smallest dihedral angle (the fresh-dihedral stop of A3 (b) compares each refill with it) and the
-   contact threshold. It is measured once, on the realized partition, and carried across every remesh: the refill
-   keeps the membrane's triangles (decision 1 (a)), so the as-built membrane is still the realized one.
+   contact threshold. It is measured once, on the realized partition, and carried across every remesh: a refill
+   keeps the membrane's triangles (decision 1 (a)), so the as-built membrane is still the realized one; a membrane
+   remesh rebases its edges (`rebased`).
 """
 
 from __future__ import annotations
@@ -46,6 +48,10 @@ LONGEST_GROWTH = 2.0
 SHORTEST_SHRINK = 0.5
 QUALITY_DROP = 0.5
 QUALITY_FLOOR = 0.1
+# increment 2b (Jim, 2026-12-15): after a membrane remesh, the global area stop |A_new/A_old − 1| > AREA_STOP and the
+# local stop max|c_const − 1| > LOCAL_STOP (τ: how far the conservative transfer distorts a uniform species)
+AREA_STOP = 1.0e-2
+LOCAL_STOP = 0.1
 # A3 (b): a refill whose smallest dihedral angle is under this fraction of the realized mesh's stops the run
 FRESH_DIHEDRAL_FRACTION = 0.25
 # decision 5: the volume mesh is remeshed when its smallest dihedral falls under this fraction of the fresh mesh's
@@ -58,7 +64,8 @@ _ACROSS = 0.8
 
 class MembraneDegraded(MeshQualityError):
     """The moving membrane's own triangles have degraded past a limit relative to the membrane as built (ADR 028
-    decision 5, A3). Increment 1 never renews them, so the run stops by name."""
+    decision 5, A3), where the run cannot remesh the partition: a stop by name. Where it can, the limits trigger a
+    membrane remesh instead (increment 2b)."""
 
 
 @dataclass(frozen=True)
@@ -104,9 +111,8 @@ def membrane_measures(x: Floats, triangles: Ints) -> MembraneMeasures:
     return MembraneMeasures(float(edges.max()), float(edges.min()), float(triangle_quality(x, triangles).min()))
 
 
-def check_membrane(now: MembraneMeasures, baseline: FrontBaseline, where: str) -> None:
-    """Raise `MembraneDegraded` if ``now`` (the reduced measures of the moving membrane after a move) has passed a
-    limit (the module docstring, item 1)."""
+def membrane_reasons(now: MembraneMeasures, baseline: FrontBaseline) -> list[str]:
+    """The limits (the module docstring, item 1) ``now`` has passed, each said in words; empty if none."""
 
     built = baseline.as_built
     reasons = []
@@ -120,19 +126,46 @@ def check_membrane(now: MembraneMeasures, baseline: FrontBaseline, where: str) -
             f"its shortest edge {now.shortest_edge:.3g} is under {SHORTEST_SHRINK:g} times its shortest as built "
             f"({built.shortest_edge:.3g})"
         )
-    floor = max(QUALITY_DROP * built.min_quality, QUALITY_FLOOR)
+    floor = quality_floor(baseline)
     if now.min_quality < floor:
         reasons.append(
             f"its smallest triangle quality {now.min_quality:.3g} is under {floor:.3g} ({QUALITY_DROP:g} times its "
             f"smallest as built, {built.min_quality:.3g}, or the floor {QUALITY_FLOOR:g})"
         )
+    return reasons
+
+
+def quality_floor(baseline: FrontBaseline) -> float:
+    """The smallest triangle quality the moving membrane may have (A3): ``max(QUALITY_DROP × as built, QUALITY_FLOOR)``,
+    as built meaning as realized; a membrane remesh does not lower it (vcell-fenics ADR 028 increment 2b)."""
+
+    return max(QUALITY_DROP * baseline.as_built.min_quality, QUALITY_FLOOR)
+
+
+def rebased(baseline: FrontBaseline, now: MembraneMeasures) -> FrontBaseline:
+    """The baseline after a membrane remesh (increment 2b): the edge limits relative to the remeshed membrane (decision
+    5: "the realized one, or the last membrane remesh"; a curvature-sized remesh has edges from h/4 to about 4/3 h,
+    which the realized membrane's edges would trip at once), the quality floor still the realized membrane's
+    (`quality_floor`: the conservative reading, so a remesh never lowers it), the dihedral baseline and the contact
+    threshold unchanged."""
+
+    from dataclasses import replace
+
+    as_built = MembraneMeasures(now.longest_edge, now.shortest_edge, baseline.as_built.min_quality)
+    return replace(baseline, as_built=as_built)
+
+
+def check_membrane(now: MembraneMeasures, baseline: FrontBaseline, where: str) -> None:
+    """Raise `MembraneDegraded` if ``now`` (the reduced measures of the moving membrane after a move) has passed a
+    limit (the module docstring, item 1). Used where the partition cannot remesh (increment 2b: a remesh renews the
+    membrane where it can)."""
+
+    reasons = membrane_reasons(now, baseline)
     if reasons:
         raise MembraneDegraded(
             f"{where}: the moving membrane {baseline.membrane!r}'s surface mesh has degraded ("
             + "; ".join(reasons)
-            + "); the 3D partition does not yet remesh its moving membrane (vcell-fenics ADR 028 decision 5, "
-            "increment 1), so the run stops here. A front that keeps the membrane's shape (a translating or rotating "
-            "cell) runs on; one that stretches or crowds it needs the membrane remesh of increment 2."
+            + "), and this run cannot remesh it (vcell-fenics ADR 028 decision 5), so the run stops here."
         )
 
 
@@ -298,8 +331,10 @@ def tetrahedra_min_dihedral(x: Floats, cells: Ints) -> float:
 
 
 __all__ = [
+    "AREA_STOP",
     "DIHEDRAL_TRIGGER",
     "FRESH_DIHEDRAL_FRACTION",
+    "LOCAL_STOP",
     "LONGEST_GROWTH",
     "QUALITY_DROP",
     "QUALITY_FLOOR",
@@ -310,7 +345,10 @@ __all__ = [
     "MembraneMeasures",
     "check_membrane",
     "membrane_measures",
+    "membrane_reasons",
     "oriented",
+    "quality_floor",
+    "rebased",
     "tetrahedra_min_dihedral",
     "triangle_quality",
     "vertex_normals",
