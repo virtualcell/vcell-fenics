@@ -42,7 +42,7 @@ from ufl.algorithms.check_arities import ArityMismatch, check_form_arity
 from vcell_fenics.backend import front_step
 from vcell_fenics.backend._typing import UflExpr
 from vcell_fenics.backend.diagnostics import NonlinearTermError, nonlinear_backward_euler_message
-from vcell_fenics.backend.linear_solvers import direct_lu
+from vcell_fenics.backend.linear_solvers import direct_lu, unique_prefix
 from vcell_fenics.backend.solver_checks import check_ksp, solve_checked
 
 # The messages of UFL's `lhs`/`rhs` split (`ufl.algorithms.formtransformations`) when an argument sits where a
@@ -353,7 +353,7 @@ class _HarmonicExtension:
             L,
             u=self._solution,
             bcs=[bc],
-            petsc_options_prefix=f"vcellfenics_ale_{id(self):x}_",
+            petsc_options_prefix=unique_prefix("ale"),
             petsc_options={"ksp_type": "cg", "pc_type": "gamg", "ksp_rtol": 1.0e-10},
         )
         self._a, self._L, self._bc = a, L, bc
@@ -381,7 +381,7 @@ class _HarmonicExtension:
                     self._L,
                     u=self._solution,
                     bcs=[self._bc],
-                    petsc_options_prefix=f"vcellfenics_ale_lu_{id(self):x}_",
+                    petsc_options_prefix=unique_prefix("ale_lu"),
                     petsc_options=direct_lu(self._solution.function_space.mesh.comm),
                 )
             solve_checked(self._direct, "the mesh motion's harmonic extension (LU)")
@@ -792,7 +792,7 @@ class DiscreteProblem:
                 ell,
                 u=self.unknown,
                 bcs=self.bcs,
-                petsc_options_prefix=f"vcellfenics_dp_{id(self):x}_",
+                petsc_options_prefix=unique_prefix("dp"),
                 petsc_options=direct_lu(self.unknown.function_space.mesh.comm),
             )
         return self._problem

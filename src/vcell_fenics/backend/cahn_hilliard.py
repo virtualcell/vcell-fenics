@@ -64,7 +64,7 @@ from vcell_fenics.backend._typing import UflExpr
 from vcell_fenics.backend.assemble import _compile_context
 from vcell_fenics.backend.compiler import CompileContext, compile_expression
 from vcell_fenics.backend.geometry import Geometry, cross_validate
-from vcell_fenics.backend.linear_solvers import direct_lu
+from vcell_fenics.backend.linear_solvers import direct_lu, unique_prefix
 from vcell_fenics.backend.solver_checks import solve_checked
 from vcell_fenics.formalism.parser import parse
 from vcell_fenics.formalism.schema import MathDescription, TemplateEquation
@@ -191,7 +191,7 @@ def _step_cahn_hilliard(
     problem = NonlinearProblem(
         residual,
         solution,
-        petsc_options_prefix=f"vcellfenics_cahnhilliard_{id(solution):x}_",
+        petsc_options_prefix=unique_prefix("cahnhilliard"),
         petsc_options={"snes_type": "newtonls", "snes_rtol": 1.0e-9, **direct_lu(solution.function_space.mesh.comm)},
     )
 

@@ -68,7 +68,7 @@ from vcell_fenics.backend._typing import UflExpr
 from vcell_fenics.backend.boundary_normal import BoundaryNormal
 from vcell_fenics.backend.compiler import CompileContext, compile_expression
 from vcell_fenics.backend.geometry import CoupledGeometry, prescribed_velocity
-from vcell_fenics.backend.linear_solvers import direct_lu
+from vcell_fenics.backend.linear_solvers import direct_lu, unique_prefix
 from vcell_fenics.backend.solver_checks import check_ksp, solve_checked
 from vcell_fenics.formalism.expr import BinaryOp, Expr, FunctionCall, IndexAccess, Name, Number, UnaryOp
 from vcell_fenics.formalism.parser import parse
@@ -401,7 +401,7 @@ class _CoupledMeshMotion:
             rhs,
             u=self._bulk_disp,
             bcs=bcs,
-            petsc_options_prefix=f"vcellfenics_coupled_motion_{id(self):x}_",
+            petsc_options_prefix=unique_prefix("coupled_motion"),
             petsc_options=direct_lu(self._bulk_disp.function_space.mesh.comm),
         )
         self._bulk_perm = cKDTree(space_b.tabulate_dof_coordinates()).query(bulk.geometry.x)[1]

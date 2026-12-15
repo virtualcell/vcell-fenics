@@ -37,7 +37,7 @@ from dolfinx.fem.petsc import LinearProblem
 from dolfinx.mesh import Mesh, exterior_facet_indices
 
 from vcell_fenics.backend._typing import UflExpr
-from vcell_fenics.backend.linear_solvers import DIRECT_MUMPS
+from vcell_fenics.backend.linear_solvers import DIRECT_MUMPS, unique_prefix
 from vcell_fenics.backend.solver_checks import solve_checked
 
 
@@ -103,7 +103,7 @@ def solve_incompressible_stokes_hdiv_slip(
         rhs,
         bcs=[bc],
         u=solution,
-        petsc_options_prefix=f"vcellfenics_stokeshdiv_{id(solution):x}_",
+        petsc_options_prefix=unique_prefix("stokeshdiv"),
         petsc_options=dict(DIRECT_MUMPS),
     )
     solve_checked(problem, "the H(div) Stokes solve")

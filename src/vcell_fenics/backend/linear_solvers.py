@@ -17,6 +17,7 @@ The direct-solve options `direct_lu` (under MPI) and `DIRECT_MUMPS` turn off MUM
 
 from __future__ import annotations
 
+import itertools
 from typing import Any
 
 from mpi4py import MPI
@@ -29,6 +30,23 @@ from petsc4py import PETSc
 # unstable model grew that into different results from run to run. With it off, that solve is bit-reproducible
 # (measured); MUMPS's MPI parallelism is not affected.
 MUMPS_REPRODUCIBLE: dict[str, Any] = {"mat_mumps_icntl_48": 0}
+
+# Every solver's PETSc options prefix is unique for the life of the process. PETSc's options database is global to
+# the process, and dolfinx's LinearProblem/NonlinearProblem set their options under the prefix they are given (and
+# clear them when the problem is destroyed). The prefixes were once built from Python's `id()` of an object, which
+# CPython reuses once that object is collected: a solver built later could then share a dead solver's prefix, picking
+# up its options or having its own cleared when the old one was finally destroyed. A step-guard test that compared
+# two runs saw them differ once (2026-12-14). A counter never repeats.
+_PREFIX_NUMBERS = itertools.count()
+
+
+def unique_prefix(name: str) -> str:
+    """A PETSc options prefix ``vcellfenics_<name>_<n>_`` that no other solver in this process has used or will use.
+    Under MPI every rank calls it in the same collective order, so the ranks' numbers agree; they need not, since
+    each rank reads its own options database."""
+
+    return f"vcellfenics_{name}_{next(_PREFIX_NUMBERS)}_"
+
 
 # A direct solve by MUMPS at any rank count: the pivoting LU an indefinite (saddle-point) system needs. Copy it
 # (`dict(DIRECT_MUMPS)`) or merge it into a new dict rather than handing the shared one to PETSc.

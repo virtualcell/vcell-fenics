@@ -63,7 +63,7 @@ from vcell_fenics.backend.diagnostics import NonlinearTermError
 from vcell_fenics.backend.discrete import CellOrientation
 from vcell_fenics.backend.equations import as_field_equation
 from vcell_fenics.backend.geometry import InterfaceCoupledGeometry, membrane_trace
-from vcell_fenics.backend.linear_solvers import direct_lu, set_preconditioner
+from vcell_fenics.backend.linear_solvers import direct_lu, set_preconditioner, unique_prefix
 from vcell_fenics.backend.output_times import OutputMonitor
 from vcell_fenics.backend.solver_checks import check_ksp, solve_checked
 from vcell_fenics.backend.stokes import solve_incompressible_stokes_surface_tension
@@ -352,7 +352,7 @@ class MembraneCoupledMeshMotion:
                 fem.dirichletbc(self._interface_disp, interface_dofs),
                 fem.dirichletbc(fem.Function(space), exterior_dofs),
             ],
-            petsc_options_prefix=f"vcellfenics_membrane_motion_{id(self):x}_",
+            petsc_options_prefix=unique_prefix("membrane_motion"),
             petsc_options=direct_lu(self._disp.function_space.mesh.comm),
         )
         # The parent + both bulk submeshes move by the harmonic displacement. The node→dof permutation
@@ -488,7 +488,7 @@ class ForceBalanceMeshMotion:
                 fem.dirichletbc(self._interface_disp, self._idofs),
                 fem.dirichletbc(fem.Function(space), exterior_dofs),
             ],
-            petsc_options_prefix=f"vcellfenics_force_balance_{id(self):x}_",
+            petsc_options_prefix=unique_prefix("force_balance"),
             petsc_options=direct_lu(self._disp.function_space.mesh.comm),
         )
 
@@ -541,7 +541,7 @@ class ForceBalanceMeshMotion:
                 a_filter,
                 self._gamma_raw * te * ufl.dx,
                 u=self._gamma_smooth,
-                petsc_options_prefix=f"vcellfenics_tension_filter_{id(self):x}_",
+                petsc_options_prefix=unique_prefix("tension_filter"),
                 petsc_options=direct_lu(self._gamma_smooth.function_space.mesh.comm),
             )
 

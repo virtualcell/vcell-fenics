@@ -43,7 +43,7 @@ from dolfinx.fem.petsc import LinearProblem
 from dolfinx.mesh import Mesh
 
 from vcell_fenics.backend._typing import UflExpr
-from vcell_fenics.backend.linear_solvers import DIRECT_MUMPS, direct_lu
+from vcell_fenics.backend.linear_solvers import DIRECT_MUMPS, direct_lu, unique_prefix
 from vcell_fenics.backend.slip import nitsche_normal_slip
 from vcell_fenics.backend.solver_checks import solve_checked
 
@@ -103,7 +103,7 @@ def solve_two_phase_overdamped(
         a + a_n + a_s,
         rhs + rhs_n + rhs_s,
         u=solution,
-        petsc_options_prefix=f"vcellfenics_twophase_{id(solution):x}_",
+        petsc_options_prefix=unique_prefix("twophase"),
         petsc_options=direct_lu(solution.function_space.mesh.comm),
     )
     solve_checked(problem, "the two-phase overdamped solve")
@@ -192,7 +192,7 @@ def solve_two_phase_stokes(
         rhs,
         bcs=[bc_pressure],
         u=solution,
-        petsc_options_prefix=f"vcellfenics_twophasestokes_{id(solution):x}_",
+        petsc_options_prefix=unique_prefix("twophasestokes"),
         petsc_options=dict(DIRECT_MUMPS),
     )
     solve_checked(problem, "the two-phase Stokes solve")
@@ -255,7 +255,7 @@ def solve_two_phase_stokes_surface_tension(
         a,
         rhs,
         u=solution,
-        petsc_options_prefix=f"vcellfenics_twophasetension_{id(solution):x}_",
+        petsc_options_prefix=unique_prefix("twophasetension"),
         petsc_options=dict(DIRECT_MUMPS),
     )
     solve_checked(problem, "the two-phase Stokes solve (surface tension)")

@@ -49,7 +49,7 @@ from dolfinx.fem.petsc import LinearProblem
 from dolfinx.mesh import Mesh, exterior_facet_indices
 
 from vcell_fenics.backend._typing import UflExpr
-from vcell_fenics.backend.linear_solvers import DIRECT_MUMPS
+from vcell_fenics.backend.linear_solvers import DIRECT_MUMPS, unique_prefix
 from vcell_fenics.backend.solver_checks import solve_checked
 
 
@@ -103,7 +103,7 @@ def solve_incompressible_stokes(
         rhs,
         bcs=[bc_velocity, bc_pressure],
         u=solution,
-        petsc_options_prefix=f"vcellfenics_stokes_{id(solution):x}_",
+        petsc_options_prefix=unique_prefix("stokes"),
         # Saddle-point system is indefinite ⇒ a pivoting direct factorisation (MUMPS).
         petsc_options=dict(DIRECT_MUMPS),
     )
@@ -176,7 +176,7 @@ def solve_incompressible_stokes_slip(
         rhs,
         bcs=[bc_pressure],
         u=solution,
-        petsc_options_prefix=f"vcellfenics_stokesslip_{id(solution):x}_",
+        petsc_options_prefix=unique_prefix("stokesslip"),
         petsc_options=dict(DIRECT_MUMPS),
     )
     solve_checked(problem, "the Stokes solve (normal slip)")
@@ -233,7 +233,7 @@ def solve_incompressible_stokes_traction(
         a,
         rhs,
         u=solution,
-        petsc_options_prefix=f"vcellfenics_stokestraction_{id(solution):x}_",
+        petsc_options_prefix=unique_prefix("stokestraction"),
         petsc_options=dict(DIRECT_MUMPS),
     )
     solve_checked(problem, "the Stokes solve (traction)")
@@ -296,7 +296,7 @@ def solve_incompressible_stokes_surface_tension(
         a,
         rhs,
         u=solution,
-        petsc_options_prefix=f"vcellfenics_stokestension_{id(solution):x}_",
+        petsc_options_prefix=unique_prefix("stokestension"),
         petsc_options=dict(DIRECT_MUMPS),
     )
     solve_checked(problem, "the Stokes solve (surface tension)")

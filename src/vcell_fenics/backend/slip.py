@@ -44,7 +44,7 @@ from dolfinx.fem.petsc import LinearProblem
 from dolfinx.mesh import Mesh
 
 from vcell_fenics.backend._typing import UflExpr
-from vcell_fenics.backend.linear_solvers import direct_lu
+from vcell_fenics.backend.linear_solvers import direct_lu, unique_prefix
 from vcell_fenics.backend.solver_checks import solve_checked
 
 
@@ -128,7 +128,7 @@ def solve_overdamped_slip(
         a + a_bc,
         rhs + rhs_bc,
         u=solution,
-        petsc_options_prefix=f"vcellfenics_slip_{id(solution):x}_",
+        petsc_options_prefix=unique_prefix("slip"),
         petsc_options=direct_lu(solution.function_space.mesh.comm),
     )
     solve_checked(problem, "the overdamped slip solve")

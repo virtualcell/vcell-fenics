@@ -64,7 +64,7 @@ from vcell_fenics.backend._typing import UflExpr
 from vcell_fenics.backend.compiler import CompileContext, compile_expression
 from vcell_fenics.backend.discrete import BackwardEuler, DiscreteProblem, Term, TermKind, _MeshMotion
 from vcell_fenics.backend.geometry import Geometry, cross_validate
-from vcell_fenics.backend.linear_solvers import direct_lu
+from vcell_fenics.backend.linear_solvers import direct_lu, unique_prefix
 from vcell_fenics.backend.solver_checks import solve_checked
 from vcell_fenics.core.bgn_curve import bgn_curvature_flow_step
 from vcell_fenics.core.bgn_curve_mesh import bgn_redistribute_membrane
@@ -154,7 +154,7 @@ class _CurvatureProjection:
             ufl.inner(trial, test) * dx,
             ufl.inner(ufl.grad(ufl.SpatialCoordinate(mesh)), ufl.grad(test)) * dx,
             u=self.kappa,
-            petsc_options_prefix=f"vcellfenics_curvature_{id(self):x}_",
+            petsc_options_prefix=unique_prefix("curvature"),
             petsc_options=direct_lu(self.kappa.function_space.mesh.comm),
         )
         self.normal: UflExpr = self.outward
@@ -367,7 +367,7 @@ def assemble_unknown_motion(
         ufl.rhs(force_form),
         u=velocity,
         bcs=[],
-        petsc_options_prefix=f"vcellfenics_force_{id(velocity):x}_",
+        petsc_options_prefix=unique_prefix("force"),
         petsc_options=direct_lu(velocity.function_space.mesh.comm),
     )
 
