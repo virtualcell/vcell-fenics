@@ -74,6 +74,7 @@ from vcell_fenics.backend.front_update import (
 )
 from vcell_fenics.backend.geometry import prescribed_velocity
 from vcell_fenics.backend.interface_coupled import _param_symbols
+from vcell_fenics.backend.linear_solvers import unique_prefix
 from vcell_fenics.backend.solver_checks import solve_checked
 from vcell_fenics.formalism.linearity import reads
 from vcell_fenics.formalism.parser import parse
@@ -638,7 +639,7 @@ class MovingPartition:
                 fem.dirichletbc(self._front_value, front_dofs),
                 fem.dirichletbc(fem.Function(V_p), fixed_dofs.astype(np.int32)),
             ],
-            petsc_options_prefix=f"vcellfenics_partition_motion_{id(self):x}_",
+            petsc_options_prefix=unique_prefix("partition_motion"),
             # CG with algebraic multigrid: a direct solve grows as (cells)^2.5 in 3D (46 s per move at 136k cells,
             # against 0.8 s here, ADR 015). Each move's moments are carried exactly whatever mesh this yields, so
             # the extension need not be solved tightly.

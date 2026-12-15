@@ -66,7 +66,7 @@ from scipy.spatial import cKDTree
 
 from vcell_fenics.backend._typing import UflExpr
 from vcell_fenics.backend.discrete import _HarmonicExtension
-from vcell_fenics.backend.linear_solvers import direct_lu
+from vcell_fenics.backend.linear_solvers import direct_lu, unique_prefix
 from vcell_fenics.backend.multiphase import solve_two_phase_stokes_surface_tension
 from vcell_fenics.backend.solver_checks import solve_checked
 from vcell_fenics.backend.stokes import solve_incompressible_stokes_surface_tension
@@ -247,7 +247,7 @@ def _transport_co_moving_species(
         rhs,
         u=updated,
         bcs=list(bcs),
-        petsc_options_prefix=f"vcellfenics_fsispecies_{id(updated):x}_",
+        petsc_options_prefix=unique_prefix("fsispecies"),
         petsc_options=direct_lu(updated.function_space.mesh.comm),
     )
     solve_checked(problem, "the FSI species step")
@@ -380,7 +380,7 @@ def step_two_phase_fsi_with_reacting_species(
         ufl.lhs(residual),
         ufl.rhs(residual),
         u=updated,
-        petsc_options_prefix=f"vcellfenics_fsireact_{id(updated):x}_",
+        petsc_options_prefix=unique_prefix("fsireact"),
         petsc_options=direct_lu(updated.function_space.mesh.comm),
     )
     solve_checked(problem, "the FSI reacting-species step")
@@ -459,7 +459,7 @@ def step_two_phase_fsi_with_nonlinear_species(
         form,
         species,
         J=jacobian,
-        petsc_options_prefix=f"vcellfenics_fsinewton_{id(species):x}_",
+        petsc_options_prefix=unique_prefix("fsinewton"),
         petsc_options={
             "snes_type": "newtonls",
             "snes_rtol": newton_rtol,

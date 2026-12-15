@@ -36,7 +36,7 @@ from petsc4py import PETSc
 from vcell_fenics.backend._typing import UflExpr
 from vcell_fenics.backend.compiler import CompileContext, compile_expression
 from vcell_fenics.backend.geometry import Geometry, cross_validate
-from vcell_fenics.backend.linear_solvers import direct_lu
+from vcell_fenics.backend.linear_solvers import direct_lu, unique_prefix
 from vcell_fenics.backend.solver_checks import solve_checked
 from vcell_fenics.formalism.parser import parse
 from vcell_fenics.formalism.schema import (
@@ -129,7 +129,7 @@ def assemble_weak_form(md: MathDescription, geometry: Geometry, *, dt: float, fe
         linear,
         u=solution,
         bcs=[],
-        petsc_options_prefix=f"vcellfenics_weak_{id(eq):x}_",
+        petsc_options_prefix=unique_prefix("weak"),
         petsc_options=direct_lu(solution.function_space.mesh.comm),
     )
 
