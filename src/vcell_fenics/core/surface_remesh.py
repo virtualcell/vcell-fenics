@@ -489,21 +489,32 @@ class _State:
         cand = np.flatnonzero((relative < COLLAPSE) & (valence[e.c] > 3) & (valence[e.d] > 3))
         if cand.size == 0:
             return 0
+        npointer, nbrs = _csr(np.concatenate([e.a, e.b]), np.concatenate([e.b, e.a]), n)
+
+        def rings(a: Ints, b: Ints) -> tuple[Ints, Ints, Bools]:
+            """Each candidate's ring vertices (owner, vertex) and the link condition: a and b share exactly their
+            two opposite vertices."""
+            oa, va = _expand(npointer, nbrs, a)
+            ob, vb = _expand(npointer, nbrs, b)
+            owner = np.concatenate([oa, ob])
+            ring = np.concatenate([va, vb])
+            other = (ring != a[owner]) & (ring != b[owner])
+            owner, ring = owner[other], ring[other]
+            keys, counts = np.unique(owner * n + ring, return_counts=True)
+            return owner, ring, np.bincount(keys[counts == 2] // n, minlength=len(a)) == 2
+
+        # cheap tests first (the link condition; no new edge from the unplaced midpoint much past SPLIT L), so only
+        # the survivors are placed on the old surface
+        owner, ring, link = rings(e.a[cand], e.b[cand])
+        long = np.linalg.norm(mid[cand][owner] - self.x[ring], axis=1) > 1.1 * SPLIT * size[cand][owner]
+        cand = cand[link & (np.bincount(owner[long], minlength=len(cand)) == 0)]
+        if cand.size == 0:
+            return 0
         a, b, size_c = e.a[cand], e.b[cand], size[cand]
         nc = len(cand)
         vn = vertex_normals(self.x, self.t)
         p, ptri, pbary = self.old.place(mid[cand], vn[a] + vn[b])
-        ok = np.ones(nc, dtype=bool)
-        # the link condition: a and b share exactly their two opposite vertices
-        npointer, nbrs = _csr(np.concatenate([e.a, e.b]), np.concatenate([e.b, e.a]), n)
-        oa, va = _expand(npointer, nbrs, a)
-        ob, vb = _expand(npointer, nbrs, b)
-        owner = np.concatenate([oa, ob])
-        ring = np.concatenate([va, vb])
-        other = (ring != a[owner]) & (ring != b[owner])
-        owner, ring = owner[other], ring[other]
-        keys, counts = np.unique(owner * n + ring, return_counts=True)
-        ok &= np.bincount(keys[counts == 2] // n, minlength=nc) == 2
+        owner, ring, ok = rings(a, b)
         # no new edge longer than SPLIT L
         long = np.linalg.norm(p[owner] - self.x[ring], axis=1) > SPLIT * size_c[owner]
         ok &= np.bincount(owner[long], minlength=nc) == 0
