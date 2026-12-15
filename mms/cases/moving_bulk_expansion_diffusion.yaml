@@ -10,10 +10,16 @@ description: >
   this converges at order ≈ 2, confirming the moving-mesh dilution/advection/source is consistent.
 harness: bulk
 dim: 2
-geometry: {kind: disk, radius: 1.0, volume_subdomain: cyto, boundary: edge}
+# A nested disk (uniform refinement of one base mesh, boundary snapped to the circle), as the other moving disk
+# cases use. On the independently re-meshed `disk` at [0.1, 0.07, 0.05] (a 128-node circle at every h, so the
+# coarse levels are graded) the SPATIAL L∞ order is only ≈ 1.3 (measured at a fixed dt, v0.3.0 and ADR 027
+# alike); the case's 1.60 (method of lines) leaned on a large time error at the coarse level, and read 1.39
+# once ADR 027's midpoint move cut that error, its error no higher at any level in L2 (2026-12-14,
+# mms/README.md). Nested: backward Euler 1.92, method of lines 1.85.
+geometry: {kind: nested_disk, radius: 1.0, base_h: 0.2, volume_subdomain: cyto, boundary: edge}
 exact: {c: "2 + np.sin(x)*np.cos(y)"}
 t_final: 1.0
-resolutions_h: [0.1, 0.07, 0.05]
+resolutions_h: [0.2, 0.1, 0.05]
 expected_order_h: 2.0
 applicable_solvers: [fenics-be, fenics-mol, mbsolver]
 params: {k: 0.25, D: 0.1}

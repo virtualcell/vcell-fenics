@@ -13,7 +13,12 @@ dim: 2
 geometry: {kind: disk_membrane, radius: 1.0, surface_subdomain: membrane}
 exact: {rho: "np.exp(-0.25*t)*(2 + np.cos(2*np.arctan2(y, x)))"}
 t_final: 1.0
-resolutions_h: [0.2, 0.1, 0.05]
+# Sub-floor resolutions (158/315/629 nodes): `make_disk_membrane_geometry` meshes the circle with
+# max(128, ceil(2πR/h)) nodes, so the former [0.2, 0.1, 0.05] all built the SAME 128-node membrane and the
+# sweep refined dt alone against a fixed spatial error (≈ 2.2e-5): its order measured only how large the time
+# error was beside that floor, and fell from 1.88 to 1.46 when ADR 027's midpoint move cut the time error
+# five-fold (2026-12-14, mms/README.md). Here space and time both refine: order 2.00.
+resolutions_h: [0.04, 0.02, 0.01]
 expected_order_h: 2.0
 applicable_solvers: [fenics-be]
 params: {D: 0.05, k: 0.25}
