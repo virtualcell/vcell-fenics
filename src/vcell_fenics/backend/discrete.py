@@ -42,7 +42,7 @@ from ufl.algorithms.check_arities import ArityMismatch, check_form_arity
 from vcell_fenics.backend import front_step
 from vcell_fenics.backend._typing import UflExpr
 from vcell_fenics.backend.diagnostics import NonlinearTermError, nonlinear_backward_euler_message
-from vcell_fenics.backend.linear_solvers import direct_lu, unique_prefix
+from vcell_fenics.backend.linear_solvers import GAMG_REPRODUCIBLE, direct_lu, unique_prefix
 from vcell_fenics.backend.solver_checks import check_ksp, solve_checked
 
 # The messages of UFL's `lhs`/`rhs` split (`ufl.algorithms.formtransformations`) when an argument sits where a
@@ -325,10 +325,10 @@ class _HarmonicExtension:
     is handled automatically.
 
     Solved by CG with algebraic multigrid, as the moving partition's extension is (`moving_partition.py`,
-    `MovingPartition.__init__`: `ksp_type: cg`, `pc_type: gamg`, `ksp_rtol: 1e-10`), in place of a direct LU, whose
-    cost grows fast with the mesh, in 3D above all: the explicit midpoint rule extends twice per step (ADR 027
-    decision 1, its implementation amendment decided by Jim 2026-12-11). A solve that does not converge is redone by
-    LU, with an `ExtensionFallbackWarning`.
+    `MovingPartition.__init__`: `ksp_type: cg`, `pc_type: gamg`, `ksp_rtol: 1e-10`, `GAMG_REPRODUCIBLE`), in place
+    of a direct LU, whose cost grows fast with the mesh, in 3D above all: the explicit midpoint rule extends twice per
+    step (ADR 027 decision 1, its implementation amendment decided by Jim 2026-12-11). A solve that does not converge
+    is redone by LU, with an `ExtensionFallbackWarning`.
     """
 
     def __init__(self, space: fem.FunctionSpace) -> None:
@@ -354,7 +354,7 @@ class _HarmonicExtension:
             u=self._solution,
             bcs=[bc],
             petsc_options_prefix=unique_prefix("ale"),
-            petsc_options={"ksp_type": "cg", "pc_type": "gamg", "ksp_rtol": 1.0e-10},
+            petsc_options={"ksp_type": "cg", "pc_type": "gamg", "ksp_rtol": 1.0e-10, **GAMG_REPRODUCIBLE},
         )
         self._a, self._L, self._bc = a, L, bc
         self._direct: LinearProblem | None = None  # the LU fallback, built on first need
