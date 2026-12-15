@@ -174,3 +174,78 @@ def test_the_rebased_baseline_keeps_the_realized_quality_floor() -> None:
     assert front.quality_floor(rebased) == front.quality_floor(baseline) == pytest.approx(0.4)
     assert rebased.realized_min_dihedral == baseline.realized_min_dihedral
     assert rebased.contact_threshold == baseline.contact_threshold
+
+
+# --- the code review's findings (2026-12-15) -----------------------------------------------------------------------
+
+
+def test_the_renewal_loop_guard_counts_strides_across_segments() -> None:
+    from vcell_fenics.runner import RenewalGuard, RunError
+
+    guard = RenewalGuard()
+    guard.segment(0)
+    guard.renewed(1.0, "pm")  # the first renewal
+    guard.segment(12)  # strides on the renewed membrane, then a volume-only remesh with a pending half
+    guard.segment(0)  # the next segment stops at its first half-move: the strides before it still count
+    guard.renewed(1.6, "pm")
+    guard.segment(0)
+    with pytest.raises(RunError, match=r"MembraneRemeshLoop at t = 1\.65: .*last renewed at t = 1\.6"):
+        guard.renewed(1.65, "pm")
+
+
+def _tight(geometry: MultiCompartmentGeometry) -> None:
+    """A baseline the membrane has already passed: every edge longer than twice the "as built" longest."""
+    geometry.front_baseline = front.FrontBaseline("pm", front.MembraneMeasures(0.01, 0.0, 0.0), 10.0, 0.1, 0.05, 0.2)
+
+
+def test_a_driver_that_does_not_renew_the_membrane_still_stops_by_name() -> None:
+    # the review: the remesh trigger must follow the remesh's policy, so a driver whose remesh never renews the
+    # membrane (the default) stops by name, as in increment 1, rather than remeshing without end
+    from vcell_fenics.backend.multi_compartment import integrate_multi_compartment
+
+    geometry = realize_multi_compartment(_ball_in_box(), h=0.2)
+    _tight(geometry)
+    with pytest.raises(front.MembraneDegraded, match="cannot remesh it"):
+        integrate_multi_compartment(
+            _rotating(), geometry, t_final=0.05, motion_membrane="pm", stride_ends=[0.025, 0.05], stop_for_remesh=True
+        )
+    geometry = realize_multi_compartment(_ball_in_box(), h=0.2)
+    _tight(geometry)
+    result = integrate_multi_compartment(
+        _rotating(),
+        geometry,
+        t_final=0.05,
+        motion_membrane="pm",
+        stride_ends=[0.025, 0.05],
+        stop_for_remesh=True,
+        renew_membrane=True,
+    )
+    assert result.needs_remesh
+
+
+def test_the_membrane_transfer_needs_a_one_to_one_node_match() -> None:
+    from types import SimpleNamespace
+
+    geometry = realize_multi_compartment(_ball_in_box(), h=0.2)
+    V = fem.functionspace(geometry.mesh_of("pm"), ("Lagrange", 1))
+    f = fem.Function(V, name="c")
+    points = V.tabulate_dof_coordinates()[:, :3].copy()
+    extra = np.vstack([points, [[0.0, 0.0, 0.5]]])  # one point too many on the old surface
+    remesh = SimpleNamespace(old_points=extra, new_points=points, transfer=None)
+    with pytest.raises(p3.SkeletonChanged, match="one to one"):
+        p3.transfer_membrane_remeshed({"c": f}, V, remesh)
+
+
+def test_a_renewal_before_the_run_keeps_the_realized_contact_gap() -> None:
+    # A7: the renewed membrane is checked against the realized membrane's gap and threshold, and the run's contact
+    # baseline is taken from the realized gap (a renewal that narrowed it cannot lower its own threshold)
+    description = _ball_in_box()
+    geometry = realize_multi_compartment(description, h=0.2)
+    renewed, report = p3.remesh_partition_3d(
+        geometry, description, h=0.2, moving=["pm"], membrane_policy="always", membrane_stops=False
+    )
+    assert report.membrane is not None and report.membrane.realized_gap is not None
+    assert renewed.realized_contact_gap == report.membrane.realized_gap
+    traces = {"u": fem.Function(fem.functionspace(renewed.mesh_of("cyto"), ("Lagrange", 1)))}
+    motion = MovingPartition(_rotating(), renewed, "pm", traces=traces)
+    assert motion.baseline.contact_gap == pytest.approx(report.membrane.realized_gap)

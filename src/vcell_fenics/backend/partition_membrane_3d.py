@@ -14,7 +14,9 @@ on the gathered skeleton before the refill and broadcasts the outcome.
      operation leaves is accepted by the remesher, and caught here);
    - the contact stop's threshold (decision 4) between the remeshed membrane and itself, the box and every other
      membrane (`MembraneRemeshContact`; A7: a remesh must not bring the membrane within δ of a nested membrane or
-     the box).
+     the box); for a renewal before the run, the threshold and the gap as built are the realized membrane's, and the
+     run's contact baseline keeps that gap (`MultiCompartmentGeometry.realized_contact_gap`), so a renewal that
+     narrows a gap cannot lower its own threshold.
 3. **The new skeleton**: every other face kept, the moving membrane's triangles replaced (`replace_membrane`).
 4. **The pending half-move** (A1 (a′)): the prepared membrane displacement ``D₂,Γ`` interpolated at each new vertex's
    provenance, its closest point on the old triangles **before** the volume offset (`remap_pending`).
@@ -93,6 +95,7 @@ class MembraneRemeshReport:
     quality_new: float = 0.0
     offset: float = 0.0  # the volume restore's largest normal offset, in units of h
     measures: MembraneMeasures | None = None
+    realized_gap: float | None = None  # a renewal before the run: the realized membrane's narrowest gap (A7)
     seconds: dict[str, float] = field(default_factory=dict)
 
     def line(self) -> str:
@@ -243,13 +246,48 @@ def remesh_membrane(
                 f"smallest as realized, or 0.1): the remesher could not renew the triangles where the membrane is "
                 f"folded most sharply. A finer h may resolve the fold."
             )
-    if stops and baseline is not None:
-        _check_contact(whole, inside, outside, r.points, r.triangles, h, baseline, membrane, at)
+    if baseline is not None:
+        if stops:
+            _check_contact(
+                whole,
+                inside,
+                outside,
+                r.points,
+                r.triangles,
+                h,
+                baseline.contact_threshold,
+                baseline.contact_gap,
+                membrane,
+                at,
+            )
+    else:  # a renewal before the run (A7): the realized membrane's own gap and threshold, never the renewed one's
+        realized = ContactCheck3D(xo, to, _others(whole, inside, outside), _box(whole), h)
+        report.realized_gap = realized.initial_gap
+        _check_contact(
+            whole, inside, outside, r.points, r.triangles, h, realized.threshold, realized.initial_gap, membrane, at
+        )
     new_boundary = replace_membrane(boundary, mask, r.points, r.triangles, inside, outside)
     _, _, whole_mask = membrane_of(whole, inside, outside)
     new_whole = replace_membrane(whole, whole_mask, r.points, r.triangles, inside, outside)
     remesh = MembraneRemesh(report, xo, to, r.points, r.triangles, r.old_triangle, r.barycentric, transfer)
     return remesh, new_boundary, new_whole
+
+
+def _others(whole: LabelBoundary, inside: int, outside: int) -> dict[str, tuple[Floats, Ints]]:
+    """Every membrane but the moving one, each a region pair of the whole skeleton (box faces excluded)."""
+
+    pairs = whole.pairs
+    others: dict[str, tuple[Floats, Ints]] = {}
+    inner = (pairs >= 0).all(axis=1)
+    moving = ((pairs[:, 0] == inside) & (pairs[:, 1] == outside)) | ((pairs[:, 0] == outside) & (pairs[:, 1] == inside))
+    for pair in np.unique(np.sort(pairs[inner & ~moving], axis=1), axis=0):
+        chosen = inner & (np.sort(pairs, axis=1) == pair).all(axis=1)
+        others[f"between regions {pair.tolist()}"] = (whole.points, whole.elements[chosen])
+    return others
+
+
+def _box(whole: LabelBoundary) -> tuple[Floats, Floats]:
+    return whole.points.min(axis=0), whole.points.max(axis=0)
 
 
 def _check_contact(
@@ -259,29 +297,22 @@ def _check_contact(
     points: Floats,
     triangles: Ints,
     h: float,
-    baseline: FrontBaseline,
+    threshold: float,
+    initial_gap: float,
     membrane: str,
     at: str,
 ) -> None:
     """The contact stop's threshold (decision 4) on the remeshed membrane: its gap to itself, the box and every other
-    membrane (each a region pair of the whole skeleton, box faces excluded)."""
+    membrane."""
 
-    pairs = whole.pairs
-    others: dict[str, tuple[Floats, Ints]] = {}
-    inner = (pairs >= 0).all(axis=1)
-    moving = ((pairs[:, 0] == inside) & (pairs[:, 1] == outside)) | ((pairs[:, 0] == outside) & (pairs[:, 1] == inside))
-    for pair in np.unique(np.sort(pairs[inner & ~moving], axis=1), axis=0):
-        chosen = inner & (np.sort(pairs, axis=1) == pair).all(axis=1)
-        others[f"between regions {pair.tolist()}"] = (whole.points, whole.elements[chosen])
-    box = (whole.points.min(axis=0), whole.points.max(axis=0))
     check = ContactCheck3D(
         points,
         triangles,
-        others,
-        box,
+        _others(whole, inside, outside),
+        _box(whole),
         h,
-        threshold=baseline.contact_threshold,
-        initial_gap=baseline.contact_gap,
+        threshold=threshold,
+        initial_gap=initial_gap,
     )
     gap, what = check.gap(points)
     if gap < check.threshold:

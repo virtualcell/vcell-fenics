@@ -1220,11 +1220,21 @@ Deviations from decisions 1–8 and A1–A7, and choices they left open (each th
   rebased on the renewed membrane (a curvature-sized remesh has edges from h/4 to about 4/3 h, which the realized
   membrane's limits would trip at once); **the quality floor stays the realized membrane's** (a renewal never lowers
   it), the realized dihedral baseline and the contact threshold unchanged.
-- **A remesh loop** (not in the ADR): a renewal needed again before a whole stride has passed on the renewed membrane
-  is a stop by name (`MembraneRemeshLoop`, suggesting a smaller Δt or a finer h).
+- **A remesh loop** (not in the ADR): a renewal needed again before one stride's integration has completed on the
+  renewed membrane is a stop by name (`MembraneRemeshLoop`, suggesting a smaller Δt or a finer h); the integrations
+  are counted across segments since the last renewal (`runner.RenewalGuard`), so a volume-only remesh in between
+  neither resets nor hides them (the code review's finding 1).
+- **The trigger follows the remesh's policy** (the review's finding 2): `integrate_multi_compartment(renew_membrane=…)`
+  asks for a remesh on a degraded membrane only for a driver whose remesh renews it (the runner in 3D); any other
+  caller stops by name (`MembraneDegraded`), as in increment 1, rather than remeshing without end.
+- **A failed first fill is not retried with a renewed membrane** (a pre-check's fold or collapse, a Netgen abort): the
+  ADR asks for the retry only on the fresh-dihedral condition (A3 (b)); the run stops by name as in increment 1 (the
+  review's note 6).
 - **The bulk beside a renewed membrane** takes `Transfer3D` with its local sliver correction (decision 2 (b)) per
   compartment; the lumped fallback and the layer factor as in ADR 025. Every other compartment as increment 1 (kept,
-  or the exact refill transfer). Every total is checked (`RemeshLostMass`) and logged before and after.
+  or the exact refill transfer). Every total is checked (`RemeshLostMass`) by each transfer and again on the
+  assembled finite-element fields, and logged before and after. The membrane transfer requires a one-to-one node match
+  both ways (`SkeletonChanged` otherwise; the review's finding 3).
 - **The membrane's species**: `SurfaceTransfer`'s conservative projection, its lumped variant for a non-negative
   field the projection would make negative (ADR 016 decision 3's rule, which A6 did not restate).
 - **A1 across a renewal**: the pending move's displacement interpolated (P1) at each new vertex's provenance, its
@@ -1233,8 +1243,11 @@ Deviations from decisions 1–8 and A1–A7, and choices they left open (each th
   `MovingPartition`, as after any remesh.
 - **Image membranes are renewed before the run** (decision 7 left "at the first remesh or at t = 0" open):
   `runner._renew_an_image_membrane`, policy `"always"`, before any species is set, so the SurfaceNets triangles
-  (quality about 0.25, A3) are never carried and no transfer is made; the stops are left out there (their subject is
-  the transfer; the contact threshold is not measured yet), and A3's baseline is measured on the renewed membrane. The
+  (quality about 0.25, A3) are never carried and no transfer is made; the area, local and quality stops are left out
+  there (their subject is the transfer), and A3's baseline is measured on the renewed membrane. The contact stop is
+  kept (A7; the review's finding 4): the renewed membrane is checked against the **realized** membrane's gap and
+  threshold, and the run's contact baseline is the realized gap (`realized_contact_gap`), never one the renewal
+  narrowed. The
   enclosed volume is kept; the surface moves by the remesher's distance from SurfaceNets' (under 0.2 h, A6). The
   alternative, renewing at the first remesh, would carry the SurfaceNets triangles until then and add an inexact
   transfer at a time the front did not ask for one.
@@ -1269,15 +1282,35 @@ Deviations from decisions 1–8 and A1–A7, and choices they left open (each th
   553 vertices, quality 0.308 → 0.758, `A − 1` −0.22 %), volume remeshes at t = 0.7, 1.8, 2.95, then at t = 3.25 the
   renewal is refused (−2.47 %, max|c_const − 1| 1.14, "try h ≤ 0.34"); with the area and local stops lifted the renewed
   membrane comes within 0.241 of itself across the groove, under h/4: `MembraneRemeshContact`. B_pm's total to 1.4e-14.
-  **Dex (inside) drifts by 1.4e-12, 3.8e-12, 1.4e-11 at t = 1, 2, 3**, between remeshes, not at them (each remesh logs
-  it unchanged to 15 digits); the CSG runs' species stay at 1e-14. Not from 2b's transfers; *inferred* from the
-  integration on the label-route mesh (its discontinuous initial value, D = 1); not investigated (a question below).
+  Dex had drifted by 1.4e-12, 3.8e-12, 1.4e-11 at t = 1, 2, 3, between remeshes; found and fixed (next item).
+- **The Dex drift was the integrator's linear tolerance, on `main` and on every mesh** (measured with the furrow's
+  Dex model, the CLI's tolerances rtol = atol = 1e-9, 0.05 strides, no remesh, `scratchpad/drift/drift.py`):
+  - the **CSG** partition drifts as much (−2.2e-12 by t = 0.5, about −1.2e-13 per stride), so it is not the image
+    mesh, the renewal or a remesh; a **fixed** CSG partition (no move, no moment carry) drifts too (−8.8e-13 by t =
+    0.5), so it is not the carry either (the review's hypothesis 5, measured and ruled out);
+  - it grows with the integrator's steps: at rtol 1e-6, atol 1e-8 (fewer steps) the same runs stay at 1e-15;
+  - its source is each implicit step's linear solve, GMRES/ILU at PETSc's default relative tolerance 1e-5 (the
+    multi-compartment integrator set none; Newton stops on its own 1e-8 residual reduction), whose leftover residual's
+    sum is that step's mass error: with a direct LU solve, or `ksp_rtol` 1e-10, every case returns to round-off
+    (fixed CSG 8e-15 by t = 0.25; moving CSG −1.2e-14, image with its renewed membrane −1.3e-16 by t = 0.5), and
+    setting 1e-5 back brings the drift back (−5.6e-13 by t = 0.25). Since only the solver path changed, the drift is
+    `main`'s (da717d4) as well; main's image partition was refused, its CSG partition shows it.
+  - **The fix:** `multi_compartment.KSP_RTOL = 1e-10`, set on the integrator's KSP (PETSc options can still
+    override). Every total is then kept to round-off by the integration as by the moves and the transfers; the
+    image furrow test asserts Dex to 1e-12 again.
+  - **One run does not fit, unexplained:** the moving image run with `ksp_rtol` set back to 1e-5 through PETSc's
+    options stayed at 6e-15 by t = 0.5, where the fixed CSG run with the same option reproduced the drift. Both image
+    runs took 71 s (no cost seen).
 - **Expanding sphere** (R₀ = 0.3, radial speed 0.5) to t = 1, R/R₀ = 2.67 (increment 1 stopped it near 2): renewed at
   t = 0.65 (h = 0.1) and 0.6 (h = 0.07) by the longest edge; max|c_const − 1| 0.044, 0.021 (order 2.1); ρ's largest
   error at t = 1 against (R₀/R)² 4.5e-3, 2.4e-3 (order 1.8); totals to 1.1e-14. At h = 0.2 the renewal is refused
   (τ: 0.116 > 0.1, "try h ≤ 0.1").
 - **MPI** (`test_the_expanding_sphere_through_a_membrane_renewal_on_two_ranks_as_on_one`, h = 0.1 to t = 0.8): one
   renewal on both, the fields node by node against one rank at t = 0.8: w 1.1e-11, ρ 2.9e-15; totals to 1e-12.
+- **Expanding sphere on an image skeleton** (the ball segmented at voxels of h/2; the review's recommendation): renewed
+  before the run and once in it, totals to round-off, ρ's largest error at t = 1 against (R₀/R)² 8.5e-2, 4.1e-2 at
+  h = 0.1, 0.07 (order 2.06); larger than the analytic run's because the segmented membrane's nodes do not lie at
+  radius R₀ (a radius off by a quarter voxel gives about 0.1 here), which (R₀/R)² does not see.
 - **Unchanged:** the rotating sphere (h = 0.15, 0.1) never renews its membrane (asserted), its radius and totals as in
   increment 1.
 - **Test times here** (two workers): the furrow tests 270 s and 600 s, the expanding sphere 580 s, the MPI case 490 s,
@@ -1294,8 +1327,9 @@ Deviations from decisions 1–8 and A1–A7, and choices they left open (each th
   5. **`MembraneRemeshLoop`** (two renewals with no whole stride between) is new.
   6. **The image twin against its analytic run "through membrane remeshes"** (decision 8) cannot be made: both stop at
      their first in-run renewal at h = 1. The image furrow's run to that point is the test.
-  7. **Dex's 1e-11 drift on the image partition** between remeshes: investigate (the integration's linear solve
-     tolerance is the first suspect, *inferred*)?
+  7. **The integrator's linear tolerance** is now 1e-10 for every multi-compartment run (fixed partitions too), so
+     totals hold to round-off at tight integrator tolerances; it changes every multi-compartment result in its last
+     digits.
 
 ## References
 

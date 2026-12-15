@@ -1287,7 +1287,7 @@ def _run_moving_partition(
     domains = list(recorder.domain_names())
     stride_ends = _stride_ends(options)
     t, steps, strides, solves, remeshes, membrane_remeshes = 0.0, 0, 0, 0, 0, 0
-    last_renewal: float | None = None
+    guard = RenewalGuard()
     initial: dict[str, Any] | None = None
     pending: PendingMove | tuple[float, float] | None = None
     dt: float | None = None
@@ -1310,6 +1310,8 @@ def _run_moving_partition(
                 initial=initial,
                 pending_move=pending,
                 stop_for_remesh=can_remesh,
+                # 3D: a degraded membrane asks for a remesh that renews it (ADR 028 increment 2b)
+                renew_membrane=model.geometry.dim == 3,
                 tolerance_scaling=options.tolerance_scaling,
                 tolerance_scales=scales,
                 step_guard=step_guard,
@@ -1360,17 +1362,10 @@ def _run_moving_partition(
         pending = remeshed.pending
         remeshes += 1
         renewed = remeshed.report is not None and remeshed.report.membrane is not None
+        guard.segment(int(result.strides))
         if renewed:
             membrane_remeshes += 1
-            if last_renewal is not None and int(result.strides) == 0:
-                # renewed twice with no whole stride between: the renewed membrane degrades at once (a remesh loop)
-                raise RunError(
-                    f"MembraneRemeshLoop at t = {t:g}: the moving membrane {motion_membrane!r} needed renewing again "
-                    f"before a whole stride had passed on it (last renewed at t = {last_renewal:g}); the front moves "
-                    "too far in one stride for this h (vcell-fenics ADR 028 increment 2b): try a smaller --dt or a "
-                    "finer h"
-                )
-            last_renewal = t
+            guard.renewed(t, motion_membrane)
         lumped = sorted(name for name, kind in remeshed.kinds.items() if kind == "lumped")
         shares = comm.gather(int(new.parent_mesh.topology.index_map(new.parent_mesh.topology.dim).size_local), root=0)
         log(
@@ -1404,6 +1399,31 @@ def _run_moving_partition(
             }
         )
         geometry = new
+
+
+class RenewalGuard:
+    """`MembraneRemeshLoop` (vcell-fenics ADR 028 increment 2b): a renewal of the moving membrane needed again before
+    one stride's integration has completed on the renewed membrane is a stop. The integrations completed since the
+    last renewal are counted across segments (a volume-only remesh in between neither resets nor hides them); a
+    segment's count includes a stride whose second half-move was left pending, since its integration completed."""
+
+    def __init__(self) -> None:
+        self.last: float | None = None
+        self.strides = 0
+
+    def segment(self, strides: int) -> None:
+        """A segment ended after ``strides`` integrations."""
+        self.strides += strides
+
+    def renewed(self, t: float, membrane: str) -> None:
+        """The membrane was renewed at ``t``: a stop if none was integrated since the last renewal."""
+        if self.last is not None and self.strides == 0:
+            raise RunError(
+                f"MembraneRemeshLoop at t = {t:g}: the moving membrane {membrane!r} needed renewing again before one "
+                f"stride's integration had completed on it (last renewed at t = {self.last:g}); the front moves too "
+                "far in one stride for this h (vcell-fenics ADR 028 increment 2b): try a smaller --dt or a finer h"
+            )
+        self.last, self.strides = t, 0
 
 
 def _remesh_trigger() -> str:

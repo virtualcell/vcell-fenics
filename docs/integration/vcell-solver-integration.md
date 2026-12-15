@@ -455,6 +455,9 @@ Newest first. One entry per landed step or notable finding.
     to 1.4e-14. The image furrow (voxel 1, h = 1): SurfaceNets membrane renewed before the run (quality 0.31 → 0.76),
     stops by name at t = 3.25 (−2.47 %, try h ≤ 0.34). The expanding sphere runs to R/R₀ = 2.67, ρ order 1.8
     (h 0.1 → 0.07), totals 1e-14. The 2a groove study's memory: 11.8 GB at h = 0.0625 (the transfer's candidate pairs and the remesher's placement candidates), 5.9 GB with both in blocks (the same result).
+  - **Fixed on the way:** the multi-compartment integrator's linear solve ran at PETSc's default relative tolerance
+    (1e-5), so at tight integrator tolerances (rtol = atol = 1e-9) totals drifted about 1e-13 per stride, on CSG
+    partitions as on images and with no mesh motion; `KSP_RTOL = 1e-10` keeps them to round-off.
   - **Not run:** the furrow at h = 0.125 and 0.0625 on the full partition (millions of tetrahedra, past rank 0's
     4M limit); the early state's convergence is 2a's groove study.
 

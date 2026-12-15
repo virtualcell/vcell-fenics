@@ -616,6 +616,8 @@ def remesh_partition_3d(
         from vcell_fenics.backend.partition_front_3d import rebased
 
         new.front_baseline = rebased(baseline, shared.membrane.measures)
+    if shared.membrane is not None and shared.membrane.realized_gap is not None:
+        new.realized_contact_gap = shared.membrane.realized_gap  # A7: the contact baseline from the realized gap
     shared.surface = surface_remesh if comm.rank == 0 else None
     return new, shared
 
@@ -738,10 +740,21 @@ def transfer_membrane_remeshed(
             scale = float(np.ptp(remesh.old_points, axis=0).max()) or 1.0
             gap_old, at_old = cKDTree(old[0]).query(remesh.old_points)
             gap_new, from_new = cKDTree(remesh.new_points).query(new[0])
-            if max(float(np.max(gap_old)), float(np.max(gap_new))) > _ON_OLD * scale:
+            # a one-to-one match both ways: every old node one of the old surface's points, each once, and every new
+            # node one of the remeshed surface's, each once (a lost or doubled node would lose or double its mass)
+            one_to_one = (
+                len(old[0]) == len(remesh.old_points)
+                and len(new[0]) == len(remesh.new_points)
+                and len(np.unique(at_old)) == len(at_old)
+                and len(np.unique(from_new)) == len(from_new)
+            )
+            if not one_to_one or max(float(np.max(gap_old)), float(np.max(gap_new))) > _ON_OLD * scale:
                 raise SkeletonChanged(
-                    "the renewed moving membrane's nodes do not coincide with the remeshed surface's "
-                    f"(by {max(float(np.max(gap_old)), float(np.max(gap_new))):.3g}; vcell-fenics ADR 028 increment 2b)"
+                    "the renewed moving membrane's nodes do not coincide one to one with the remeshed surface's "
+                    f"({len(old[0])} old nodes against {len(remesh.old_points)} points, {len(new[0])} new against "
+                    f"{len(remesh.new_points)}; off by up to {max(float(np.max(gap_old)), float(np.max(gap_new))):.3g};"
+                    " "
+                    "vcell-fenics ADR 028 increment 2b)"
                 )
             transfer = remesh.transfer
             values, kinds = [], []
@@ -983,7 +996,11 @@ def remesh_moving_partition(
             V = fem.functionspace(new.membranes[subdomain].mesh, ("Lagrange", 1))
             moved |= transfer_membrane_3d(species, V) if description.dim == 3 else transfer_membrane(species, V)
     by_name = {name: f for species in fields.values() for name, f in species.items()}
-    totals = {name: (_totals(by_name[name])[0], _totals(moved[name])[0]) for name in moved}  # collective, in order
+    totals: dict[str, tuple[float, float]] = {}
+    for name in moved:  # collective, in order: the assembled finite-element totals, asserted (decision 8)
+        before, after = _totals(by_name[name]), _totals(moved[name])
+        _check_total(name, before, after)
+        totals[name] = (before[0], after[0])
     carried = pending
     if renewed and pending is not None and not isinstance(pending, tuple):
         carried = _carry_pending(pending, remesh, comm)

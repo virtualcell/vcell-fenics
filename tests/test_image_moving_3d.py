@@ -156,9 +156,9 @@ def test_the_image_furrow_on_the_partition_renews_its_membrane_and_stops_by_name
     assert bundle.times[-1] >= 3.0
     membrane = bundle.stats("Cyt_EC_membrane", "B_pm")[:, 1]
     assert np.allclose(membrane, membrane[0], rtol=1e-12), membrane
-    # Dex drifts by about 1e-11 over three time units between remeshes (each remesh keeps it to round-off, logged):
-    # the integration's, not the transfers'; recorded in ADR 028's increment-2b notes
-    _assert_kept(bundle, rtol=1e-10)
+    # Dex to round-off too: it had drifted by 1e-11 at the integrator's default linear tolerance (1e-5), on the CSG
+    # partition as on the image one; `multi_compartment.KSP_RTOL` (ADR 028 increment 2b's notes)
+    _assert_kept(bundle)
 
 
 def test_the_loaders_shared_check_lets_a_3d_image_front_through(tmp_path: Path) -> None:

@@ -773,7 +773,8 @@ class MovingPartition:
                     (lo, hi),
                     h_mesh,
                     threshold=baseline.contact_threshold if baseline is not None else None,
-                    initial_gap=baseline.contact_gap if baseline is not None else None,
+                    # a membrane renewed before the run: the realized gap, never one the renewal narrowed (A7)
+                    initial_gap=baseline.contact_gap if baseline is not None else geometry.realized_contact_gap,
                 )
                 outcome = ("ok", (self._contact_3d.initial_gap, self._contact_3d.threshold, h_mesh))
             except Exception as error:  # broadcast, so no rank is left waiting

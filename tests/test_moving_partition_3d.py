@@ -672,6 +672,76 @@ def test_an_expanding_sphere_runs_past_twice_its_radius_and_its_density_converge
     assert errors[0] < 1e-2 and rate > 1.4
 
 
+def _image_expanding_geometry(h: float) -> str:
+    """The expanding sphere's ball (R₀ = 0.3) as a segmented image at voxels of h/2, as geometry YAML."""
+
+    from vcell_fenics.formalism import dump_geometry_yaml
+    from vcell_fenics.formalism.geometry_schema import GeometryImage, PixelClass
+
+    n = round(2.0 / (0.5 * h)) + 1
+    c = np.linspace(-1.0, 1.0, n)
+    xx, yy, zz = np.meshgrid(c, c, c, indexing="ij")
+    labels = np.where(xx**2 + yy**2 + zz**2 < 0.09, 1, 2).astype(np.uint8)
+    names = ("cyto", "ext")
+    return dump_geometry_yaml(
+        GeometryDescription(
+            name="cell",
+            dim=3,
+            extent=(2.0, 2.0, 2.0),
+            origin=(-1.0, -1.0, -1.0),
+            subvolumes=tuple(SubVolume(name, "image", pixel_value=k + 1) for k, name in enumerate(names)),
+            surfaces=(SurfaceClass(name="pm", inside="cyto", outside="ext"),),
+            image=GeometryImage.from_voxels(
+                "seg", labels.T, tuple(PixelClass(nm, k + 1) for k, nm in enumerate(names))
+            ),
+        )
+    )
+
+
+@pytest.mark.integration
+def test_an_expanding_sphere_on_an_image_skeleton_runs_through_a_renewal_and_converges(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # the image path end to end (decision 8 as the review recommended): the ball segmented at voxels of h/2, its
+    # SurfaceNets membrane renewed before the run, renewed again in the run as it doubles its radius, every total to
+    # round-off, and the density's error at t = 1 falling with h
+    r = "sqrt(geom.x[0]**2 + geom.x[1]**2 + geom.x[2]**2)"
+    expanding = _EXPANDING.replace("RADIAL", f"[0.5 * geom.x[0] / {r}, 0.5 * geom.x[1] / {r}, 0.5 * geom.x[2] / {r}]")
+    errors = []
+    for h in (0.1, 0.07):
+        out = tmp_path / f"h{h}"
+        out.mkdir()
+        argv = _argv(
+            out,
+            expanding,
+            _image_expanding_geometry(h),
+            "--h",
+            str(h),
+            "--dt",
+            "0.05",
+            "--t-final",
+            "1",
+            "--output-dt",
+            "0.1",
+        )
+        assert main([*argv, "--out", str(out / "out")]) == 0
+        log = capsys.readouterr().err
+        assert "before the run, the moving membrane 'pm' remeshed" in log, log[-3000:]
+        renewals = log.count("  the moving membrane 'pm' remeshed (")
+        assert renewals >= 1, log[-3000:]
+        bundle = Bundle.open(out / "out" / "results.fenics")
+        _assert_totals_kept(bundle, (("ext", "w"), ("pm", "rho")))
+        last = len(bundle.times) - 1
+        exact = (0.3 / (0.3 + 0.5 * bundle.times[last])) ** 2
+        errors.append(float(np.abs(bundle.field("pm", "rho", last) / exact - 1.0).max()))
+        print(f"image, h = {h}: {renewals} renewal(s) in the run, max |rho / exact - 1| at t = 1: {errors[-1]:.3e}")
+    rate = math.log(errors[0] / errors[1]) / math.log(0.1 / 0.07)
+    print(f"order {rate:.2f}")
+    # measured 8.5e-2 and 4.1e-2 (order 2.06): larger than the analytic run's, since the segmented ball's membrane is
+    # not a sphere of radius R₀ (its nodes' radii differ by about a voxel's share), which (R₀/R)² does not see
+    assert errors[0] < 0.15 and rate > 1.4
+
+
 # --- MPI --------------------------------------------------------------------------------------------------------
 
 
