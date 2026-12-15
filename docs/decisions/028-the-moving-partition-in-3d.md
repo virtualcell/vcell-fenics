@@ -1178,7 +1178,17 @@ conservative reading):
   The changes moved the t = 4 levels a little (the table's t = 4 rows are re-measured below) and cost speed:
   about 4.0–4.3k vertices/s at 14k and 50k vertices (from 5.2–5.4k), so about 5× the spike's (788–819, measured
   earlier the same day under similar load), further from the 10× asked.
-- **Questions for Jim** (A6 does not settle them):
+- **Jim's decisions on the questions below (2026-12-15).** 2a provides the measures; 2b applies the stops.
+  1. **The local stop bounds `max |c_const − 1|`** (how far a uniform species is distorted), **τ = 0.1**: past it a
+     run stops by name, giving the measured value and suggesting a finer h. Decision 8's "h and h/2" furrow tests
+     run at **h = 0.125 and 0.0625**. (On the table above, τ = 0.1 on the constant passes t = 1.4 at h = 0.0625
+     (0.036) and not at 0.125 (0.128); t = 4 at none of the levels (0.181 at 0.0625).)
+  2. **The global 1 % area stop is kept.**
+  3. **A poor triangle left by a refused operation is accepted;** A3's quality stop catches it.
+  4. **Edges at 1.35–1.5 L after the last smoothing are accepted.**
+  5. **The 6.5 GB peak** of the integration run is profiled in 2b.
+  6. **Speed is not pursued before 2b:** 6.6× accepted for now (about 5× after the review's fixes, measured above).
+- **Questions for Jim** (A6 does not settle them; answered above):
   1. **τ and its measure:** `max |w/m − 1|` (A6's stop) or `max |c_const − 1|` (what a species sees, about 1.5×
      larger here)? The table above is the evidence; decision 8's furrow test at "h and h/2" may need h = 0.125 and
      0.0625 to stay under a τ of, say, 0.1.
