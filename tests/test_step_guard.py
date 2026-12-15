@@ -8,7 +8,6 @@ species `m`) and `tests/test_moving_cell.py` (the material disk with a tension).
 
 from __future__ import annotations
 
-import gc
 import json
 import math
 from pathlib import Path
@@ -129,9 +128,6 @@ def _totals(geometry: Any, rows: list[float]) -> Any:
 def _species_run(
     dt: float, guard: StepGuard, *, h: float = 0.3, t_final: float = 0.15
 ) -> tuple[np.ndarray, list[np.ndarray], list[float], Any]:
-    # an earlier run's solvers finalized now, not during this run: their PETSc option prefixes are built from `id()`,
-    # which a new solver may reuse (one unexplained mismatch between two runs here, not reproduced in three reruns)
-    gc.collect()
     geometry = realize_multi_compartment(_disk(), h=h)
     rows: list[float] = []
     ends = _strides(t_final, dt)
