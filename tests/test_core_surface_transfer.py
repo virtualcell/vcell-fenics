@@ -133,3 +133,62 @@ def test_bad_input_is_named() -> None:
         st.project(np.ones(len(xo) + 1))
     with pytest.raises(SurfaceTransferError, match="unknown"):
         st.project(np.ones(len(xo)), variant="nearest")  # type: ignore[arg-type]
+
+
+def _spheres(h: float, factor: float, rotation: Rotation | None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Three sheets 0.08 and 0.07 apart: a sphere r = 1 (outward), a cavity r = 0.92 (inward) and a nested ball
+    r = 0.85 (outward, the same facing as the outer sheet); each vertex's sheet."""
+    xs: list[np.ndarray] = []
+    ts: list[np.ndarray] = []
+    sheet: list[np.ndarray] = []
+    for k, (radius, inward) in enumerate(((1.0, False), (0.92, True), (0.85, False))):
+        x, t = fibonacci_at(h, factor=factor, rotation=rotation)
+        t = t[:, ::-1] if inward else t
+        ts.append(t + int(sum(len(v) for v in xs)))
+        xs.append(radius * x)
+        sheet.append(np.full(len(x), k))
+    return np.vstack(xs), np.vstack(ts), np.concatenate(sheet)
+
+
+def test_no_mass_onto_another_membrane() -> None:
+    """The review's case (2026-12-15): with gap = h = 0.2, a field on the outer sheet only sent half its mass to the
+    nested ball 0.15 away (same facing, all corners within gap of the old plane). Now nothing leaves the outer sheet."""
+    xo, to, sheet_o = _spheres(0.2, 1.0, None)
+    xn, tn, sheet_n = _spheres(0.2, 1.13, ROTATION)
+    st = SurfaceTransfer(xo, to, xn, tn, gap=0.2)
+    c_old = (sheet_o == 0).astype(float)
+    for variant in ("conservative", "lumped"):
+        c = st.project(c_old, variant=variant)
+        mass = st.lumped_new * c
+        assert _relative_total_change(st, c_old, c) < 2e-15
+        assert abs(mass[sheet_n != 0].sum()) < 1e-12 * mass.sum()
+
+
+def test_thin_lamella_keeps_its_sides() -> None:
+    """A flattened ellipsoid 0.08 thick (a lamellipodium; thinner than gap = h = 0.2): a field on the upper face
+    stays on the upper face (the lower face faces the other way)."""
+    axes = (1.0, 1.0, 0.04)
+    xo, to = fibonacci_at(0.1, axes)
+    xn, tn = fibonacci_at(0.1, axes, factor=1.13, rotation=Rotation.from_euler("z", 0.7))
+    st = SurfaceTransfer(xo, to, xn, tn, gap=0.2)
+    c_old = (xo[:, 2] > 0.01).astype(float)
+    c = st.project(c_old, variant="lumped")
+    mass = st.lumped_new * c
+    assert _relative_total_change(st, c_old, c) < 2e-15
+    assert mass[xn[:, 2] < -0.01].sum() < 1e-12 * mass.sum()
+
+
+def test_nearest_layer_alone_keeps_a_stacked_sheet_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A same-facing sheet of the *same* membrane stacked 0.15 across (a fold over itself): the component rule cannot
+    tell it apart, so it is switched off here, and the nearest-layer rule alone keeps the mass on its sheet."""
+    import vcell_fenics.core.surface_transfer as module
+
+    monkeypatch.setattr(
+        module, "_components", lambda xo, to, xn, tn: (np.zeros(len(to), np.int64), np.zeros(len(tn), np.int64))
+    )
+    xo, to, sheet_o = _spheres(0.2, 1.0, None)
+    xn, tn, sheet_n = _spheres(0.2, 1.13, ROTATION)
+    st = SurfaceTransfer(xo, to, xn, tn, gap=0.2)
+    c_old = (sheet_o == 0).astype(float)
+    mass = st.lumped_new * st.project(c_old)
+    assert abs(mass[sheet_n != 0].sum()) < 1e-12 * mass.sum()

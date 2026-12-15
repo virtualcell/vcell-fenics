@@ -38,11 +38,17 @@ def fibonacci_surface(
     u = np.stack([np.cos(theta) * np.sin(phi), np.sin(theta) * np.sin(phi), np.cos(phi)], axis=1)
     if rotation is not None:
         u = rotation.apply(u)
+    x, t = fibonacci_surface_from(u)
+    return outward(x * np.asarray(axes), t)
+
+
+def fibonacci_surface_from(u: Floats) -> tuple[Floats, Ints]:
+    """The convex hull of the points ``u`` (around the origin), each facet oriented outward."""
     t = np.asarray(ConvexHull(u).simplices, dtype=np.int64)
     normal = np.cross(u[t[:, 1]] - u[t[:, 0]], u[t[:, 2]] - u[t[:, 0]])
     inward = np.einsum("ij,ij->i", normal, u[t].mean(axis=1)) < 0.0  # a hull's facets each oriented outward
     t[inward] = t[inward][:, ::-1]
-    return outward(u * np.asarray(axes), t)
+    return np.ascontiguousarray(u, dtype=np.float64), t
 
 
 def fibonacci_at(

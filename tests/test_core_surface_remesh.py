@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
-from tests.surface_membranes import fibonacci_at, furrow_membrane, image_ball_membrane
+from tests.surface_membranes import fibonacci_at, fibonacci_surface_from, furrow_membrane, image_ball_membrane
 from vcell_fenics.backend.remesh_3d import snap_to_surface
 from vcell_fenics.core.surface_remesh import (
     SurfaceNotClosed,
@@ -19,6 +19,7 @@ from vcell_fenics.core.surface_remesh import (
     sharpest_fold,
     smallest_angle,
     triangle_areas,
+    triangle_normals,
     triangle_quality,
     vertex_normals,
 )
@@ -51,7 +52,13 @@ def _check(old_x: np.ndarray, old_t: np.ndarray, r: SurfaceRemesh, h: float) -> 
     assert np.linalg.norm(on - r.on_old, axis=1).max() <= tol
     # the volume offset is uniform, along the vertex normals of the remeshed surface
     normals = vertex_normals(r.on_old, r.triangles)
-    assert np.abs(r.points - (r.on_old + r.offset * normals)).max() <= tol
+    assert np.abs(r.points - (r.on_old + r.vertex_offset[:, None] * normals)).max() <= tol
+    # placed facing the right way (never on the groove's other wall): the old surface's orientation where the vertex
+    # came from, or its old triangle's normal, agrees with the vertex's own normal
+    old_normal = vertex_normals(old_x, old_t)[old_t[r.old_triangle]]  # the old surface's orientation there
+    reference = np.einsum("ik,ikd->id", r.barycentric, old_normal)
+    facing = np.einsum("ij,ij->i", triangle_normals(old_x, old_t)[r.old_triangle], normals) > 0.0
+    assert ((np.einsum("ij,ij->i", reference, normals) > 0.0) | facing).all()
     # the enclosed volume restored
     assert abs(r.volume_new / r.volume_old - 1.0) <= 1e-12
     assert abs(enclosed_volume(r.points, r.triangles) / enclosed_volume(old_x, old_t) - 1.0) <= 1e-12
@@ -101,7 +108,7 @@ def test_degraded_csg_membrane_triangles_improved() -> None:
     assert q_new.min() > q_old.min()  # measured 0.246 -> 0.320
     assert np.percentile(q_new, 1) > 1.5 * np.percentile(q_old, 1)
     assert edge_lengths(r.points, r.triangles).max() < 0.5 * edge_lengths(x, t).max()
-    assert r.fold_new >= r.fold_old  # no sharper crease than the old surface's (cos −0.784)
+    assert r.fold_new >= min(r.fold_old, -0.9)  # no fold past A4's bound that the old surface did not have
     assert sharpest_fold(r.points, r.triangles) == pytest.approx(r.fold_new)
 
 
@@ -139,3 +146,65 @@ def test_two_components_and_far_from_the_origin() -> None:
     both_t = np.vstack([t, t + len(x)])
     r = remesh_surface(both_x, both_t, 0.2)
     _check(both_x, both_t, r, 0.2)
+
+
+def test_nested_surfaces_each_keep_their_volume() -> None:
+    """A sphere, a cavity in it (inward) and a ball inside: each connected surface's volume restored separately."""
+    parts, offset = [], 0
+    for radius, inward in ((1.0, False), (0.8, True), (0.6, False)):
+        x, t = fibonacci_at(0.15 / radius)
+        parts.append((radius * x, (t[:, ::-1] if inward else t) + offset))
+        offset += len(x)
+    x = np.vstack([p[0] for p in parts])
+    t = np.vstack([p[1] for p in parts])
+    r = remesh_surface(x, t, 0.15)
+    _check(x, t, r, 0.15)
+    from scipy.sparse import csr_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    n = len(r.points)
+    e = np.concatenate([r.triangles[:, [0, 1]], r.triangles[:, [1, 2]]])
+    _, label = connected_components(csr_matrix((np.ones(len(e)), (e[:, 0], e[:, 1])), shape=(n, n)), directed=False)
+    assert label.max() == 2
+    for c in range(3):
+        mine = r.triangles[label[r.triangles[:, 0]] == c]
+        radius = float(np.linalg.norm(r.points[np.unique(mine)], axis=1).mean())
+        k = int(np.argmin([abs(radius - q) for q in (1.0, 0.8, 0.6)]))
+        assert enclosed_volume(r.points, mine) == pytest.approx(enclosed_volume(x, parts[k][1]), rel=1e-12)
+        assert np.ptp(r.vertex_offset[label == c]) == 0.0
+
+
+def test_placement_beside_a_large_old_triangle() -> None:
+    """A Fibonacci sphere with a polar cap of points removed: the hull closes it with a few large triangles whose
+    centroids are far from points near their edges. `place` must still find the closest point (checked against every
+    old triangle)."""
+    from vcell_fenics.backend.remesh_3d import _closest_on_triangles
+    from vcell_fenics.core.surface_remesh import _OldSurface
+
+    x, t = fibonacci_at(0.08)
+    keep = x[:, 2] < 0.9
+    x, t = fibonacci_surface_from(x[keep])
+    old = _OldSurface(x, t)
+    rng = np.random.default_rng(1)
+    big = np.argsort(triangle_areas(x, t))[-3:]
+    w = rng.dirichlet((0.3, 0.3, 0.3), size=300)
+    tri = rng.choice(big, size=300)
+    q = np.einsum("ik,ikd->id", w, x[t[tri]]) + 1e-3 * triangle_normals(x, t)[tri]
+    p, _, _ = old.place(q, triangle_normals(x, t)[tri])
+    a, b, c = x[t[:, 0]], x[t[:, 1]], x[t[:, 2]]
+    best = np.full(len(q), np.inf)
+    for j in range(len(t)):
+        if triangle_normals(x, t)[j] @ np.array([0.0, 0.0, 1.0]) < -0.5:
+            continue  # the far side faces away
+        d = np.linalg.norm(
+            _closest_on_triangles(
+                q,
+                np.repeat(a[j : j + 1], len(q), 0),
+                np.repeat(b[j : j + 1], len(q), 0),
+                np.repeat(c[j : j + 1], len(q), 0),
+            )
+            - q,
+            axis=1,
+        )
+        best = np.minimum(best, d)
+    assert np.abs(np.linalg.norm(p - q, axis=1) - best).max() < 1e-12

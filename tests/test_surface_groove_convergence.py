@@ -1,7 +1,9 @@
 """ADR 028 A6's groove convergence study, the input to τ (increment 2a; an `integration` test, about two minutes).
 
 One front state, the 3D furrow's sphere moved by its ring velocity to t = 1.4 and to t = 4 (the groove 0.5 wide,
-creased), realized at h and remeshed by adapted (c2) at the same h, for h = 0.5, 0.25, 0.125 (A6's levels) and 0.0625
+creased), realized at h and remeshed by adapted (c2) at the same h (as A6 sets the study: each level moves a
+*different* discretisation of the sphere, so the old surface's resolution of the groove and the remesh's h both
+change with h; the measures converge in both together), for h = 0.5, 0.25, 0.125 (A6's levels) and 0.0625
 (added: the asymptotic rate shows only there). Per level: ``max |c_const − 1|`` (a constant's image under the
 conservative transfer), ``max |w_j/m_j − 1|``, ``A_new/A_old − 1`` and the relative L2 error of A6's smooth field for
 the conservative and consistent variants. A6 expected O(h²) (about 4× per halving) once h resolves the groove.
@@ -11,8 +13,8 @@ notes):**
 
 - t = 1.4: max|w/m − 1| 0.227, 0.181, 0.079, 0.022 (rates 0.33, 1.20, 1.84); max|c_const − 1| 0.351, 0.265, 0.128, 0.036
   (0.41, 1.05, 1.83); A − 1 −5.3e-3, −2.3e-3, −6.1e-4, −2.2e-4; L2 conservative 2.2e-2, 1.3e-2, 3.7e-3, 1.2e-3.
-- t = 4: max|w/m − 1| 0.705, 0.499, 0.278, 0.102 (0.50, 0.84, 1.45); max|c_const − 1| 1.282, 0.893, 0.479, 0.206
-  (0.52, 0.90, 1.22); A − 1 −1.2e-2, −4.6e-3, −1.5e-3, −2.1e-4; L2 conservative 5.2e-2, 2.7e-2, 1.0e-2, 1.9e-3.
+- t = 4: max|w/m − 1| 0.703, 0.503, 0.278, 0.110 (0.48, 0.85, 1.34); max|c_const − 1| 1.257, 0.922, 0.479, 0.181
+  (0.45, 0.95, 1.41); A − 1 −1.3e-2, −4.6e-3, −1.5e-3, −4.0e-4; L2 conservative 5.4e-2, 2.6e-2, 1.0e-2, 2.8e-3.
 - So the local concentration **does converge**, but is pre-asymptotic at A6's levels: about first order from
   h = 0.25 to 0.125, second order only from 0.125 to 0.0625 at t = 1.4, and not yet second order at t = 4 (the groove
   narrows and its bottom sharpens as the furrow pinches). Outside the groove (|y| ≥ 1) it is O(h²) throughout

@@ -38,7 +38,8 @@ groove's opposite wall. So the new triangles are chords of the old piecewise-fla
 prepared membrane displacement at those points.
 
 **The enclosed volume restored** (A6 (a)): the chords cut the old surface's convex parts, so the new surface encloses
-a little less; a uniform offset ``δ`` along the (area-weighted) vertex normals, found by Newton's method, makes the
+a little less; a uniform offset ``δ`` along the (area-weighted) vertex normals, one per connected surface (so a
+nested membrane's or a cavity's signed volume does not cancel another's), found by Newton's method, makes the
 enclosed volume equal the old to round-off. ``δ`` is ``O(ε)`` (A6 measured 0.002–0.023 h), and it moves the vertices
 off the old surface by ``|δ|``: the provenance is that of the position before the offset.
 
@@ -62,6 +63,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 from numpy.typing import NDArray
+from scipy.sparse import csr_matrix
+from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
 from vcell_fenics.backend.remesh_3d import _closest_on_triangles
@@ -77,6 +80,7 @@ COS_FLIP = 0.7  # a flip only between triangles within about 45° of each other 
 QUALITY_FLOOR = 0.3  # a collapse may not make its star poorer than min(the star's own, this)
 FLIP_GAIN = 1.5  # a flip that does not improve the valences must improve the pair's quality this much
 MAX_FOLD_COS = -0.9  # the output's sharpest fold may not pass min(the input's, this)
+LARGE_CANDIDATES = 4  # and the nearest large old triangles (reach above twice the median)
 CANDIDATES = 12  # the old triangles (nearest centroids) searched for a closest point (as the spike and snap_to_surface)
 
 
@@ -98,14 +102,15 @@ class SurfaceRemesh:
 
     ``points``/``triangles``: the new surface (outward oriented). ``on_old``: each new vertex's position before the
     volume offset, a point of old triangle ``old_triangle`` with ``barycentric`` coordinates there (its closest point
-    on the old surface, up to the candidates searched). ``offset``: the volume restore's normal offset ``δ``."""
+    on the old surface, up to the candidates searched). ``vertex_offset``: each vertex's volume-restoring normal
+    offset ``δ``, one value per connected surface."""
 
     points: Floats
     triangles: Ints
     on_old: Floats
     old_triangle: Ints
     barycentric: Floats
-    offset: float
+    vertex_offset: Floats
     volume_old: float
     volume_unrestored: float
     volume_new: float
@@ -117,6 +122,11 @@ class SurfaceRemesh:
     fold_new: float
     operations: dict[str, int] = field(default_factory=dict)
     seconds: float = 0.0
+
+    @property
+    def offset(self) -> float:
+        """The volume restore's largest normal offset (one per connected surface, ``vertex_offset`` per vertex)."""
+        return float(self.vertex_offset[np.argmax(np.abs(self.vertex_offset))]) if len(self.vertex_offset) else 0.0
 
     @property
     def area_ratio(self) -> float:
@@ -295,26 +305,68 @@ class _OldSurface:
         self.vertex_normal = vertex_normals(x, t)
         self.tree = cKDTree((self.a + self.b + self.c) / 3.0)
         self.k = min(candidates, len(t))
+        # each triangle's reach, the largest distance from its centroid to a point of it. The few large triangles
+        # (reach above twice the median) are searched separately, by their own k-d tree, so a point beside one whose
+        # centroid is far still finds it; for the rest, a triangle whose centroid is further than d + reach_small
+        # from q has no point within d of q (the certificate in `place`)
+        reach = np.linalg.norm(x[t] - ((self.a + self.b + self.c) / 3.0)[:, None, :], axis=2).max(axis=1)
+        limit = 2.0 * float(np.median(reach))
+        self.large = np.flatnonzero(reach > limit)
+        self.reach_small = float(reach[reach <= limit].max()) if (reach <= limit).any() else float(reach.max())
+        self.large_tree = cKDTree(((self.a + self.b + self.c) / 3.0)[self.large]) if self.large.size else None
+        self.reach_large = float(reach[self.large].max()) if self.large.size else 0.0
 
     def place(self, q: Floats, hint: Floats) -> tuple[Floats, Ints, Floats]:
         """The closest points to ``q`` on old triangles facing like ``hint`` (any triangle if none of the candidates
         does), the triangle and the barycentric coordinates there."""
         if len(q) == 0:
             return np.zeros((0, 3)), np.zeros(0, dtype=np.int64), np.zeros((0, 3))
-        _, near = self.tree.query(q, k=self.k)
+        far, near = self.tree.query(q, k=self.k)
         tri = np.asarray(near, dtype=np.int64).reshape(len(q), self.k)
-        qq = np.repeat(q, self.k, axis=0)
+        k_large = min(LARGE_CANDIDATES, self.large.size)
+        far_large = np.full(len(q), np.inf)
+        if self.large_tree is not None:
+            far_l, near_large = self.large_tree.query(q, k=k_large)
+            far_large = np.asarray(far_l).reshape(len(q), k_large)[:, -1]
+            tri = np.hstack([tri, self.large[np.asarray(near_large, dtype=np.int64).reshape(len(q), k_large)]])
+        best, best_t, distance = self._best(q, hint, tri)
+        # among the large triangles: every one whose centroid is within distance + reach_large, where the k_large
+        # nearest do not certify it (exact, and rare: the large triangles are few)
+        if self.large_tree is not None and k_large < self.large.size:
+            again = np.flatnonzero(far_large < distance + self.reach_large)
+            if again.size:
+                lists = self.large_tree.query_ball_point(q[again], distance[again] + self.reach_large)
+                width = max(max(len(c) for c in lists), 1)
+                rows = [
+                    self.large[c + [c[0]] * (width - len(c))] if c else tri[i, :1].repeat(width)
+                    for i, c in zip(again, lists, strict=True)
+                ]
+                ball = np.hstack([np.asarray(rows, dtype=np.int64), tri[again]])
+                best[again], best_t[again], distance[again] = self._best(q[again], hint[again], ball)
+        # the k nearest centroids are provably enough among the ordinary triangles unless the k-th is within
+        # distance + reach_small: those points are searched again among 4k
+        unsure = np.flatnonzero(np.asarray(far).reshape(len(q), self.k)[:, -1] < distance + self.reach_small)
+        k_wide = min(4 * self.k, len(self.t))
+        if unsure.size and k_wide > self.k:
+            _, near_wide = self.tree.query(q[unsure], k=k_wide)
+            wide = np.hstack([np.asarray(near_wide, dtype=np.int64).reshape(len(unsure), k_wide), tri[unsure]])
+            best[unsure], best_t[unsure], _ = self._best(q[unsure], hint[unsure], wide)
+        return np.ascontiguousarray(best), best_t, self.barycentric(best, best_t)
+
+    def _best(self, q: Floats, hint: Floats, tri: Ints) -> tuple[Floats, Ints, Floats]:
+        """Among the candidate triangles ``tri`` (rows), the closest point on one facing like ``hint`` (on any, if
+        none does), its triangle and its distance."""
+        k = tri.shape[1]
         flat = tri.ravel()
-        p = _closest_on_triangles(qq, self.a[flat], self.b[flat], self.c[flat]).reshape(len(q), self.k, 3)
+        p = _closest_on_triangles(np.repeat(q, k, axis=0), self.a[flat], self.b[flat], self.c[flat])
+        p = p.reshape(len(q), k, 3)
         d = ((p - q[:, None, :]) ** 2).sum(axis=2)
         facing = np.einsum("qkd,qd->qk", self.normal[tri], hint) > 0.0
-        d_facing = np.where(facing, d, np.inf)
-        j = np.argmin(d_facing, axis=1)
+        j = np.argmin(np.where(facing, d, np.inf), axis=1)
         none = ~facing.any(axis=1)
         j[none] = np.argmin(d[none], axis=1)
         rows = np.arange(len(q))
-        best, best_t = p[rows, j], tri[rows, j]
-        return np.ascontiguousarray(best), best_t, self.barycentric(best, best_t)
+        return p[rows, j], tri[rows, j], np.sqrt(d[rows, j])
 
     def reference(self, tri: Ints, bary: Floats) -> Floats:
         """The old surface's vertex normals interpolated at a point of old triangle ``tri`` (``bary``): a smooth
@@ -362,7 +414,14 @@ class _State:
         for k in range(3):
             at = t[first, k] == np.arange(len(x))
             self.bary[at, k] = 1.0
-        self.counts = {"split": 0, "collapse": 0, "flip": 0, "smooth_reverted": 0, "dropped": 0}
+        self.counts = {
+            "split": 0,
+            "collapse": 0,
+            "flip": 0,
+            "smooth_reverted": 0,
+            "smooth_all_reverted": 0,
+            "dropped": 0,
+        }
         self._edges: _Edges | None = None
         self.fold_limit = min(sharpest_fold(x, t), MAX_FOLD_COS)
 
@@ -370,9 +429,10 @@ class _State:
         """Apply the operations ``chosen`` (``build`` makes the trial surface, each new or changed triangle owned by
         its operation's position in ``chosen``), dropping every operation that leaves a triangle folded against a
         neighbour past ``fold_limit``, until none does; the count applied."""
-        for _ in range(4):
-            if chosen.size == 0:
-                return 0
+        rounds = 0
+        while chosen.size:
+            rounds += 1
+            self.counts["commit_rounds_max"] = max(self.counts.get("commit_rounds_max", 0), rounds)
             trial = build(chosen)
             edges = _edges(trial.t, len(trial.x))
             normal = triangle_normals(trial.x, trial.t)
@@ -385,7 +445,7 @@ class _State:
             drop = np.unique(np.concatenate([trial.owner[edges.t0[bad]], trial.owner[edges.t1[bad]]]))
             drop = drop[drop >= 0]
             self.counts["dropped"] += int(drop.size)
-            chosen = np.delete(chosen, drop)
+            chosen = np.delete(chosen, drop)  # only the offenders; the rest are tried again
         return 0
 
     def edges(self) -> _Edges:
@@ -670,7 +730,7 @@ class _State:
         quality = triangle_quality(self.x, self.t)
         moved_ref, current_ref = self.old.reference(tri, bary), self.references()
         moved = np.ones(n, dtype=bool)
-        for _ in range(6):
+        while moved.any():
             trial = np.where(moved[:, None], p, self.x)
             after = triangle_normals(trial, self.t)
             ref = np.where(moved[:, None], moved_ref, current_ref)[self.t]
@@ -680,17 +740,18 @@ class _State:
                 | ~self.agrees(trial[self.t], ref)
                 | (triangle_quality(trial, self.t) < np.minimum(quality, QUALITY_FLOOR))
             )
-            normal = after
-            folded = np.einsum("ij,ij->i", normal[e.t0], normal[e.t1]) < self.fold_limit
+            folded = np.einsum("ij,ij->i", after[e.t0], after[e.t1]) < self.fold_limit
             bad[e.t0[folded]] = True
             bad[e.t1[folded]] = True
+            bad &= moved[self.t].any(axis=1)  # only what this step changed: a triangle bad before blocks nothing
             if not bad.any():
                 break
             revert = np.unique(self.t[bad])
-            self.counts["smooth_reverted"] += int(moved[revert].sum())
+            revert = revert[moved[revert]]
+            self.counts["smooth_reverted"] += int(revert.size)
             moved[revert] = False
-        else:
-            moved[:] = False
+        if not moved.any():
+            self.counts["smooth_all_reverted"] += 1
         self.x[moved], self.tri[moved], self.bary[moved] = p[moved], tri[moved], bary[moved]
 
 
@@ -736,17 +797,8 @@ def remesh_surface(
         state.smooth()
     on_old = state.x.copy()
     volume_unrestored = enclosed_volume(state.x, state.t, about)
-    offset = 0.0
-    new_x = state.x
-    if restore_volume:
-        normals = vertex_normals(state.x, state.t)
-        for _ in range(12):
-            trial = state.x + offset * normals
-            volume = enclosed_volume(trial, state.t, about)
-            if abs(volume - volume_old) <= 1e-14 * abs(volume_old):
-                break
-            offset += (volume_old - volume) / float(triangle_areas(trial, state.t).sum())
-        new_x = state.x + offset * normals
+    offsets = _restore_volumes(x, t, state) if restore_volume else np.zeros(len(state.x))
+    new_x = state.x + offsets[:, None] * vertex_normals(state.x, state.t)
     _check_output(new_x, state.t, euler, fold_old)
     return SurfaceRemesh(
         points=new_x,
@@ -754,7 +806,7 @@ def remesh_surface(
         on_old=on_old,
         old_triangle=state.tri,
         barycentric=state.bary,
-        offset=offset,
+        vertex_offset=offsets,
         volume_old=volume_old,
         volume_unrestored=volume_unrestored,
         volume_new=enclosed_volume(new_x, state.t, about),
@@ -767,6 +819,44 @@ def remesh_surface(
         operations=dict(state.counts),
         seconds=time.perf_counter() - start,
     )
+
+
+def _component_labels(t: Ints, n: int) -> Ints:
+    rows = np.concatenate([t[:, 0], t[:, 1], t[:, 2]])
+    cols = np.concatenate([t[:, 1], t[:, 2], t[:, 0]])
+    _, labels = connected_components(csr_matrix((np.ones(len(rows)), (rows, cols)), shape=(n, n)), directed=False)
+    return np.asarray(labels, dtype=np.int64)
+
+
+def _restore_volumes(x: Floats, t: Ints, state: _State) -> Floats:
+    """Each connected surface's volume restored separately (a nested membrane's or a cavity's signed volume would
+    otherwise cancel another's): a uniform offset along its vertex normals, by Newton's method, matched to the old
+    component its vertices' provenance lies on. Each vertex's offset."""
+    old_label = _component_labels(t, len(x))
+    new_label = _component_labels(state.t, len(state.x))
+    from_old = old_label[t[state.tri, 0]]
+    match = np.array([np.bincount(from_old[new_label == c]).argmax() for c in range(new_label.max() + 1)])
+    if len(np.unique(match)) != len(match) or len(match) != old_label.max() + 1:
+        raise SurfaceRemeshFailed(
+            f"the remesh changed the membrane's connected surfaces ({old_label.max() + 1} → {new_label.max() + 1}, "
+            "or two matched to one)"
+        )
+    normals = vertex_normals(state.x, state.t)
+    offsets = np.zeros(len(state.x))
+    for c, o in enumerate(match):
+        tri_new = state.t[new_label[state.t[:, 0]] == c]
+        tri_old = t[old_label[t[:, 0]] == o]
+        about = x[old_label == o].min(axis=0)
+        target = enclosed_volume(x, tri_old, about)
+        delta = 0.0
+        for _ in range(12):
+            trial = state.x + delta * normals
+            volume = enclosed_volume(trial, tri_new, about)
+            if abs(volume - target) <= 1e-14 * abs(target):
+                break
+            delta += (target - volume) / float(triangle_areas(trial, tri_new).sum())
+        offsets[new_label == c] = delta
+    return offsets
 
 
 def _check_output(x: Floats, t: Ints, euler: int, fold_old: float) -> None:
