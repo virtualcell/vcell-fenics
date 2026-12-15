@@ -443,12 +443,15 @@ Newest first. One entry per landed step or notable finding.
     round-off, per-operation orientation, quality and fold rules, named errors) and `core/surface_transfer.py` (A6's
     planar surface supermesh through libsupermesh, conservative to round-off, the area ratio and the local
     concentration reported).
-  - **Measured:** SPEED_TRACKER; image membrane quality 0.23 → 0.69 (smallest angle 11.5° → 31°); the A6 groove
+  - **Measured:** about 5× the spike's remesher after the code review's fixes (4.0–4.3k vertices/s at 14k and 50k vertices; 6.6× before them; short of the 10× target); image membrane quality 0.23 → 0.69 (smallest angle 11.5° → 31°); the A6 groove
     (h = 0.5, t = 1.4) A − 1 = −0.53 %, max w/m 1.227 (spike 1.232); transfer totals ≤ 6e-16 everywhere, second
     order on the sphere and ellipsoid.
   - **The groove convergence study (for τ):** the local concentration converges but is pre-asymptotic at A6's
-    levels: max|w/m − 1| 0.227, 0.181, 0.079, 0.022 at t = 1.4 (h = 0.5 … 0.0625) and 0.705, 0.499, 0.278, 0.102 at
+    levels: max|w/m − 1| 0.227, 0.181, 0.079, 0.022 at t = 1.4 (h = 0.5 … 0.0625) and 0.703, 0.503, 0.278, 0.110 at
     t = 4. τ is Jim's to set.
+  - **Code review (2026-12-15):** eight findings fixed, the major one the transfer sending mass to a nested
+    same-facing sheet within `gap` (half of it, in the reviewer's three-sphere case); now restricted to the same
+    membrane and its nearest layer.
 
 - **2026-12-13** — **ADR 029 built: the fitted 3D normal; the 3D normal-law refusal removed** (branch
   `feat/029-fitted-normal`, not yet a PR; ADR 029's implementation notes hold the details).
