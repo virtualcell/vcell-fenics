@@ -12,7 +12,8 @@ A direct ``lu`` needs no substitution: in parallel PETSc picks a distributed fac
 (MUMPS in the conda-forge build) on its own.
 
 The direct-solve options `direct_lu` (under MPI) and `DIRECT_MUMPS` turn off MUMPS's OpenMP tree parallelism
-(`MUMPS_REPRODUCIBLE`), so a MUMPS solve gives the same bits on every run.
+(`MUMPS_REPRODUCIBLE`), so a MUMPS solve gives the same bits on every run. Every CG + GAMG solve carries
+`GAMG_REPRODUCIBLE`, for the same reason.
 """
 
 from __future__ import annotations
@@ -30,6 +31,16 @@ from petsc4py import PETSc
 # unstable model grew that into different results from run to run. With it off, that solve is bit-reproducible
 # (measured); MUMPS's MPI parallelism is not affected.
 MUMPS_REPRODUCIBLE: dict[str, Any] = {"mat_mumps_icntl_48": 0}
+
+# GAMG's interpolation is rebuilt at every set-up rather than reused. The mesh motion's harmonic extension (CG + GAMG)
+# is set up again after each move on the moved mesh, and then, with PETSc's default, it differed between runs in the
+# last bits (1e-17 to 1e-14; a small fixed set of outcomes recurs) in about 2 to 4 % of runs (diagnosis of
+# 2026-12-14/15 on a solve, move, re-set-up, solve loop of 300 runs per option set: the default 4/300 differed,
+# `pc_gamg_reuse_interpolation` on 17/300, off 0/300, `pc_gamg_use_sa_esteig` off 0/300; OMP_NUM_THREADS=1 did not
+# help; fresh set-ups each time, 0/2400). In the moving-partition model it took the differing runs from 4/60 to 0/120.
+# Inferred, not checked in PETSc's source: the eigenvalue estimate made with a reused interpolation reads stale or
+# uninitialised state. The cost is a new interpolation at each set-up.
+GAMG_REPRODUCIBLE: dict[str, Any] = {"pc_gamg_reuse_interpolation": False}
 
 # Every solver's PETSc options prefix is unique for the life of the process. PETSc's options database is global to
 # the process, and dolfinx's LinearProblem/NonlinearProblem set their options under the prefix they are given (and

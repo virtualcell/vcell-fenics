@@ -74,7 +74,7 @@ from vcell_fenics.backend.front_update import (
 )
 from vcell_fenics.backend.geometry import prescribed_velocity
 from vcell_fenics.backend.interface_coupled import _param_symbols
-from vcell_fenics.backend.linear_solvers import unique_prefix
+from vcell_fenics.backend.linear_solvers import GAMG_REPRODUCIBLE, unique_prefix
 from vcell_fenics.backend.solver_checks import solve_checked
 from vcell_fenics.formalism.linearity import reads
 from vcell_fenics.formalism.parser import parse
@@ -643,7 +643,7 @@ class MovingPartition:
             # CG with algebraic multigrid: a direct solve grows as (cells)^2.5 in 3D (46 s per move at 136k cells,
             # against 0.8 s here, ADR 015). Each move's moments are carried exactly whatever mesh this yields, so
             # the extension need not be solved tightly.
-            petsc_options={"ksp_type": "cg", "pc_type": "gamg", "ksp_rtol": 1.0e-10},
+            petsc_options={"ksp_type": "cg", "pc_type": "gamg", "ksp_rtol": 1.0e-10, **GAMG_REPRODUCIBLE},
         )
         self.parent_velocity = fem.Function(V_p, name="w")
 
