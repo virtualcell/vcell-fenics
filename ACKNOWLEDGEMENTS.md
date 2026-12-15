@@ -67,6 +67,18 @@ VCell's solvers are its comparison baselines, and VCell users' models are its su
   checked against Crossref (2026-12-13). *Use:* the least-squares local polynomial (height-function) fit
   whose normal replaces the area-weighted vertex normal on a 3D normal-law front.
 
+- **The 3D moving membrane's remesh by local edge operations** (ADR 028 A6 (c2), increment 2;
+  `core/surface_remesh.py`). Botsch M, Kobbelt L. A remeshing approach to multiresolution modeling.
+  *Proc. Eurographics/ACM SIGGRAPH Symp. Geometry Processing (SGP '04)* 185–192 (2004).
+  doi:10.1145/1057432.1057457. *Not read; cited from memory* (as ADR 028 does), details unverified.
+  *Use:* the split (4/3 L) / collapse (4/5 L) / valence-flip / tangential-smoothing loop.
+- **The membrane species' transfer by a common refinement** (ADR 028 A6, increment 2;
+  `core/surface_transfer.py`, through libsupermesh's planar kernel). Jiao X, Heath MT.
+  Common-refinement-based data transfer between non-matching meshes in multiphysics simulations. *Int.
+  J. Numer. Methods Eng.* 61:2402–2427 (2004). doi:10.1002/nme.1147. *Not read; cited from memory*,
+  details unverified. *Use:* the idea of transferring through the two surfaces' common refinement, here
+  approximated per old triangle in its own plane.
+
 **Flow and phase field**
 - **Weak slip conditions** (`backend/slip.py`, `stokes.py`, `multiphase.py`). Nitsche J. Über ein
   Variationsprinzip zur Lösung von Dirichlet-Problemen bei Verwendung von Teilräumen, die keinen

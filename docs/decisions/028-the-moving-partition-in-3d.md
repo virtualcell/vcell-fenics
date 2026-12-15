@@ -1071,6 +1071,133 @@ was done:
     (`tests/test_simtask.py`), the same limitation, so the refusal covers every source until ADR 029 lands and
     removes it (its decision 8).
 
+## Implementation notes (increment 2a, 2026-12-15)
+
+Increment 2 is built in two phases (Jim, 2026-12-15): **2a**, the membrane remesher and the membrane transfer as
+standalone tools with their tests (`core/surface_remesh.py`, `core/surface_transfer.py`); **2b**, wiring them into
+the partition remesh and lifting the refusals. 2a changes no solver path. Everything below is *measured* on this Mac
+(arm64, loaded by other jobs) unless marked. Deviations from A6, and choices A6 left open (each the most
+conservative reading):
+
+- **The remesher (A6 (c2)) is vectorized:** each pass applies an independent set of operations at once (no two
+  splits or flips on one triangle, no two collapses with a shared star triangle), not the spike's edge-by-edge
+  loop. Same thresholds (split above 4/3 L, collapse below 4/5 L, valence flips, half-weight tangential smoothing,
+  6 iterations), same size field `clip(√(8ε/κ), h/4, h)`, `ε = 0.025 h`, same curvature. The target length is
+  interpolated to each new vertex on its old triangle and averaged over an edge's ends (the spike took the old vertex
+  nearest the midpoint).
+- **Placement:** the closest point on old triangles that face the vertex's own normal (the spike searched every
+  candidate): a vertex in the groove is not placed on the opposite wall.
+- **Robustness rules A7 asked for**, none in the spike: every operation must leave each touched triangle facing like
+  the old surface (its normal along the sum of its vertices' old vertex normals, interpolated at their provenance:
+  the bisector at a crease), no poorer than min(its parent's or star's quality, 0.3), turned by under 60° (45° and
+  near-coplanar for a flip); flips also when they improve a pair's quality 1.5× (not only valence); and **every pass
+  drops the operations that leave a dihedral sharper than min(the input's sharpest, cos −0.9)**, so a remesh does not
+  make a fold past −0.9, the bound A4's pre-check (`check_folds`) refuses, that the input did not have (the final
+  check catches one the volume offset might make). The output is checked closed,
+  oriented, with the input's Euler characteristic, no zero-area triangle and that fold bound
+  (`SurfaceRemeshFailed`); an input that is not a closed outward 2-manifold is `SurfaceNotClosed`. **No global
+  self-intersection check** (A6 does not ask for one); near-contact with a nested membrane or the box (A7) is 2b's.
+  Without these rules this module's first version folded the furrow at h = 0.25, t = 4 (cos −0.998) and drove a
+  triangle's quality to 0.016 by repeated splits.
+- **The volume restore:** a uniform offset along the remeshed surface's area-weighted vertex normals, by Newton's
+  method, to `|V − V_old| ≤ 1e-14 V_old` (measured ≤ 4e-15). The provenance returned (old triangle, barycentric) is
+  the position **before** the offset, A1's closest point.
+- **The transfer** is the spike's matrix: candidates are also cut by an exact in-plane reach test (centroid
+  distances within the two triangles' reaches), which removes only non-overlapping pairs (7× faster at 9k
+  vertices), the projection solved by a sparse LU (the spike: CG); the **lumped variant takes back** the mass an
+  uncovered node's extrapolated value adds (`take_back`, as `Transfer3D`), which the spike did not (non-negative
+  fields only, else `SurfaceTransferError`). The transfer reports `A_new/A_old`, `max |w/m − 1|`,
+  `max |c_const − 1|`, the w/m range, uncovered nodes and the old coverage, for 2b's stops.
+- **The test membranes:** the furrow's sphere as Netgen's CSG meshes it alone (1591 vertices at h = 0.5), not the
+  task's realization (1431), for speed; the realized membrane is reproduced in an integration test.
+- **Speed (A7: "vectorized or compiled inner loops"):** the spike's `isoremesh.py` and this module run back to back on the
+  same furrow membranes (t = 1.4, adapted), the machine loaded by other jobs: about 14k output vertices (h = 0.2)
+  788 against 5,230–5,280 vertices/s (17.9 s against 2.6 s), about 50k (h = 0.095) 819 against 5,420–5,450 (61.3 s
+  against 9.0 s): **6.6–6.7×, short of the 10× asked** (before the code review's fixes, which cost more: see
+  there). Before the robustness rules above it measured 8–11×; the remaining time is spread over the passes
+  (closest-point placement about a quarter, the collapse's star tests, normals and qualities). A compiled kernel,
+  or fewer passes, would be the next step (not done). The transfer: 0.2 s at 3k, 0.7 s at 12k new vertices.
+- **The groove convergence study (A6, the input to τ)**, `tests/test_surface_groove_convergence.py` (integration),
+  levels h = 0.5, 0.25, 0.125 as A6 asked and 0.0625 added:
+
+  | t | measure | h = 0.5 | 0.25 | 0.125 | 0.0625 | rates |
+  |---|---|---|---|---|---|---|
+  | 1.4 | max\|w/m − 1\| | 0.227 | 0.181 | 0.079 | 0.022 | 0.33, 1.20, 1.84 |
+  | 1.4 | max\|c_const − 1\| | 0.351 | 0.265 | 0.128 | 0.036 | 0.41, 1.05, 1.83 |
+  | 1.4 | A_new/A_old − 1 | −5.3e-3 | −2.3e-3 | −6.1e-4 | −2.2e-4 | |
+  | 1.4 | L2 conservative / consistent | 2.2e-2 / 1.9e-3 | 1.3e-2 / 5.3e-4 | 3.7e-3 / 1.5e-4 | 1.2e-3 / 3.8e-5 | |
+  | 4 | max\|w/m − 1\| | 0.703 | 0.503 | 0.278 | 0.110 | 0.48, 0.85, 1.34 |
+  | 4 | max\|c_const − 1\| | 1.257 | 0.922 | 0.479 | 0.181 | 0.45, 0.95, 1.41 |
+  | 4 | A_new/A_old − 1 | −1.3e-2 | −4.6e-3 | −1.5e-3 | −4.0e-4 | |
+  | 4 | L2 conservative / consistent | 5.4e-2 / 4.5e-3 | 2.6e-2 / 1.2e-3 | 1.0e-2 / 3.2e-4 | 2.8e-3 / 7.8e-5 | |
+
+  (L2 relative to the field's mean, 2; totals kept to ≤ 7e-16 at every level; the t = 4 rows re-measured after the code
+  review below.) **The local concentration converges,
+  but A6's expected O(h²) appears only from h = 0.125 → 0.0625 at t = 1.4, and not yet at t = 4**: the maxima sit
+  in the groove (|y| < 0.1), whose bottom is curved far more sharply than its 0.5 width (*inferred*: the old
+  triangles there still meet at 53° at h = 0.125, `sharpest_fold` cos 0.60); outside the groove (|y| ≥ 1) the same
+  quantity is O(h²) at every level (0.052, 0.012, 0.003 at t = 1.4). For example, τ = 0.1 on `max |w/m − 1|`
+  passes the t = 1.4 state from h = 0.125 and the t = 4 state at none of the four levels (0.110 at h = 0.0625);
+  τ = 0.3 passes t = 1.4 at every level and t = 4 from h = 0.125. τ is Jim's (question below).
+- **A6's own membrane reproduced** (the furrow task's CSG realization at h = 0.5, 1431 vertices, moved to t = 1.4;
+  the integration test): 3033 vertices (spike 3217), quality 0.650 → 0.748 (spike's output 0.423), offset 3.2e-3 h
+  (4.2e-3), A − 1 = −0.60 % before the restore (−0.59 %) and −0.54 % after (−0.51 %); before the restore max w/m
+  1.287 (1.232) and a constant's image [0.93, 1.50] ([0.92, 1.38]); after it, max|w/m − 1| 0.298 and
+  max|c_const − 1| 0.513. So the global numbers match the spike's, the triangles are better, and the local
+  concentration is somewhat **worse** (*inferred*: the stricter rules refuse some operations in the groove, and the
+  volume offset adds about 0.01).
+- **Code review (2026-12-15).** An independent reviewer found the independent sets, topology checks, provenance,
+  the Newton volume step and the transfer's conservation sound, and eight findings, each fixed and tested:
+  1. *(major)* The transfer sent mass to another sheet of the same facing within `gap`: three spheres (r = 1, a
+     cavity at 0.92, a nested ball at 0.85), gap = h = 0.2, a field on the outer sheet: half its mass landed on
+     the ball 0.15 away, the total still kept (re-measured here on the committed code: 0.500). Now a pair is cut only
+     between triangles of the same membrane (connected components, each new one matched to the old one most of its
+     vertices are nearest) and only from the **nearest layer**: a same-facing candidate further across the old
+     triangle's plane than the nearest one plus the old surface's own relief there (the largest height of its
+     neighbours' vertices) takes nothing. `gap` stays as an outer bound (2b passes h). Tested: the three spheres
+     (0 on the wrong sheets, both variants), the nearest-layer rule alone with the component rule switched off, and
+     a lamella 0.08 thick (thinner than gap) keeping a field on its upper face.
+  2. *(minor)* The tests now check placement facing (the old surface's interpolated orientation, or the vertex's old
+     triangle's normal, agrees with the vertex's normal). `place` searches the large old triangles (reach above
+     twice the median) through their own k-d tree with an exact certificate and ball fallback, and widens to 4k
+     ordinary candidates where the k nearest centroids do not certify the result; tested against every old triangle
+     beside the large triangles that close a sphere with its polar cap removed (it failed before: 0.03–0.09 off).
+     *Residual:* for ordinary triangles the 4k widening is not certified.
+  3. *(minor)* Smoothing judges only triangles with a moved vertex (a triangle bad before blocks nothing), reverts
+     only the moved offenders until none is left, and counts a step that reverts everything
+     (`operations["smooth_all_reverted"]`).
+  4. *(minor)* A pass drops only its offending operations and retries the rest until none offends (no 4-round
+     cut-off); `operations["commit_rounds_max"]` reports the rounds.
+  5. *(minor)* The volume is restored per connected surface (`SurfaceRemesh.vertex_offset`; `offset` is now the
+     largest), each matched to its old component through the provenance; a changed component count is
+     `SurfaceRemeshFailed`. Tested on a sphere, a cavity and a ball.
+  6. *(minor)* The lumped variant treats nodes with `w < 0.5 m` (not only `w = 0`) as uncovered: their value is
+     raised to the nearest well covered node's, the mass that adds taken back from its neighbours.
+  7. *(nit)* The block spacing scales with the triangles' reach (no absolute `+1`).
+  8. *(nit)* The groove study's docstring says each level moves a different discretisation of the sphere.
+  The changes moved the t = 4 levels a little (the table's t = 4 rows are re-measured below) and cost speed:
+  about 4.0–4.3k vertices/s at 14k and 50k vertices (from 5.2–5.4k), so about 5× the spike's (788–819, measured
+  earlier the same day under similar load), further from the 10× asked.
+- **Jim's decisions on the questions below (2026-12-15).** 2a provides the measures; 2b applies the stops.
+  1. **The local stop bounds `max |c_const − 1|`** (how far a uniform species is distorted), **τ = 0.1**: past it a
+     run stops by name, giving the measured value and suggesting a finer h. Decision 8's "h and h/2" furrow tests
+     run at **h = 0.125 and 0.0625**. (On the table above, τ = 0.1 on the constant passes t = 1.4 at h = 0.0625
+     (0.036) and not at 0.125 (0.128); t = 4 at none of the levels (0.181 at 0.0625).)
+  2. **The global 1 % area stop is kept.**
+  3. **A poor triangle left by a refused operation is accepted;** A3's quality stop catches it.
+  4. **Edges at 1.35–1.5 L after the last smoothing are accepted.**
+  5. **The 6.5 GB peak** of the integration run is profiled in 2b.
+  6. **Speed is not pursued before 2b:** 6.6× accepted for now (about 5× after the review's fixes, measured above).
+- **Questions for Jim** (A6 does not settle them; answered above):
+  1. **τ and its measure:** `max |w/m − 1|` (A6's stop) or `max |c_const − 1|` (what a species sees, about 1.5×
+     larger here)? The table above is the evidence; decision 8's furrow test at "h and h/2" may need h = 0.125 and
+     0.0625 to stay under a τ of, say, 0.1.
+  2. **The global 1e-2 area bound** passes from h = 0.25 at both states, and fails at h = 0.5, t = 4 (−1.29 %).
+  3. **Edges after the last smoothing** reach 1.35–1.5 L (A6 gives no bound): accepted as is.
+  4. **A refused operation leaves a poor triangle:** at h = 0.0625, t = 4 the output's smallest quality was 0.220 (before the review below)
+     (0.32–0.78 at the other levels), where the neck's operations were all refused by the fold rules. 2b's
+     quality stop (A3, 0.5× as built, floor 0.1) would see it; nothing here retries.
+
 ## References
 
 - **This repository** at `fcdf62b`: `backend/moving_partition.py`, `backend/partition_remesh.py`,
