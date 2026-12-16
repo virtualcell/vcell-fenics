@@ -42,6 +42,18 @@ MUMPS_REPRODUCIBLE: dict[str, Any] = {"mat_mumps_icntl_48": 0}
 # uninitialised state. The cost is a new interpolation at each set-up.
 GAMG_REPRODUCIBLE: dict[str, Any] = {"pc_gamg_reuse_interpolation": False}
 
+# The relative tolerance of the method-of-lines integrators' inner linear solve (GMRES + ILU by default) in
+# `multi_compartment` and `interface_coupled`. Each step's unconverged linear residual is a small mass error. At PETSc's
+# default 1e-5, with rtol = atol = 1e-9 (measured 2026-12-15): the nested two-membrane exchange of
+# `tests/test_multi_compartment.py` lost 4.0e-13 of its total (2.10) by t = 0.5 and 2.7e-12 by t = 2, growing with the
+# step count; `integrate_interface_coupled`'s permeability pair drifted 7.9e-13 and 2.7e-12, and
+# `integrate_membrane_coupled`'s binding model 1.7e-12 and -2.9e-12; and the ADR 028 increment-2b runs saw about 1e-13
+# per CLI stride of 0.05 on fixed and moving partitions. At 1e-10, or with a direct LU, every case was back to round-off
+# (<= 3e-14). The integrators set it before `ts.setFromOptions()`, so a PETSc `-ksp_rtol` option still overrides it.
+# (`reaction_diffusion` has its own `ksp_rtol`, 1e-9 by default, which measured at round-off: its drift did not change
+# at 1e-12.)
+KSP_RTOL = 1.0e-10
+
 # Every solver's PETSc options prefix is unique for the life of the process. PETSc's options database is global to
 # the process, and dolfinx's LinearProblem/NonlinearProblem set their options under the prefix they are given (and
 # clear them when the problem is destroyed). The prefixes were once built from Python's `id()` of an object, which

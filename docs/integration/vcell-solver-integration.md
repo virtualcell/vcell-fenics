@@ -435,6 +435,13 @@ subvolumes meet. Design: [ADR 012](../decisions/012-image-geometry-realization.m
 
 Newest first. One entry per landed step or notable finding.
 
+- **2026-12-15** — **The method of lines' linear solve tightened to `KSP_RTOL` = 1e-10** (branch `fix/mc-ksp-rtol`;
+  `linear_solvers.KSP_RTOL`, set in `multi_compartment` and both `interface_coupled` integrators, still overridable by
+  `-ksp_rtol`). At PETSc's default 1e-5 each step's GMRES residual leaked mass: about 1e-12 of a fixed total by t = 2 at
+  rtol = atol = 1e-9, found by the ADR 028 increment-2b investigation; now round-off
+  (`test_a_tight_integration_keeps_the_total_to_round_off`). The wall time did not grow: fewer Newton iterations
+  outweigh the extra Krylov ones (CLI receptor 2D and tutorial-image 3D runs, median 25.7→24.6 s and 28.2→25.0 s).
+  `reaction_diffusion` already set 1e-9 and measured at round-off.
 - **2026-12-15** — **ADR 028 increment 2a: the membrane remesher and transfer, standalone** (branch
   `feat/028-inc2a-surface-tools`, not yet a PR; ADR 028's increment-2a notes hold the details). Jim chose increment 2
   for 0.4.1 (3D image moving boundaries); 2b wires these into the partition remesh and lifts the refusals.
