@@ -100,7 +100,7 @@ from vcell_fenics.backend.interface_coupled import (
     _refuse_lab_frame_advection,
     connected_region_count,
 )
-from vcell_fenics.backend.linear_solvers import set_preconditioner
+from vcell_fenics.backend.linear_solvers import KSP_RTOL, set_preconditioner
 from vcell_fenics.backend.output_times import OutputMonitor
 from vcell_fenics.backend.realize import (
     _FACE_NAMES_2D,
@@ -1008,6 +1008,7 @@ def integrate_multi_compartment(
         snes = ts.getSNES()
         snes.setUseEW(False)
         snes.getKSP().setType(ksp_type)
+        snes.getKSP().setTolerances(rtol=KSP_RTOL)  # not PETSc's 1e-5: each step's residual is a mass error
         set_preconditioner(snes.getKSP(), pc_type)  # ILU → block-Jacobi/ILU(0) under MPI
         ts.setFromOptions()
         return ts

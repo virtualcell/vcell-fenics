@@ -63,7 +63,7 @@ from vcell_fenics.backend.diagnostics import NonlinearTermError
 from vcell_fenics.backend.discrete import CellOrientation
 from vcell_fenics.backend.equations import as_field_equation
 from vcell_fenics.backend.geometry import InterfaceCoupledGeometry, membrane_trace
-from vcell_fenics.backend.linear_solvers import direct_lu, set_preconditioner, unique_prefix
+from vcell_fenics.backend.linear_solvers import KSP_RTOL, direct_lu, set_preconditioner, unique_prefix
 from vcell_fenics.backend.output_times import OutputMonitor
 from vcell_fenics.backend.solver_checks import check_ksp, solve_checked
 from vcell_fenics.backend.stokes import solve_incompressible_stokes_surface_tension
@@ -1177,6 +1177,7 @@ def integrate_interface_coupled(
     # MOL uses and as VCell's CVODE uses SPGMR+ILU. A *direct* sparse LU (`ksp_type="preonly"`,
     # `pc_type="lu"`) is robust for small problems but its 2D fill-in does not scale to large meshes.
     snes.getKSP().setType(ksp_type)
+    snes.getKSP().setTolerances(rtol=KSP_RTOL)  # not PETSc's 1e-5: each step's residual is a mass error
     set_preconditioner(snes.getKSP(), pc_type)  # ILU → block-Jacobi/ILU(0) under MPI
     ts.setFromOptions()
 
@@ -2090,6 +2091,7 @@ def integrate_membrane_coupled(
         snes = ts.getSNES()
         snes.setUseEW(False)
         snes.getKSP().setType(ksp_type)
+        snes.getKSP().setTolerances(rtol=KSP_RTOL)  # not PETSc's 1e-5: each step's residual is a mass error
         set_preconditioner(snes.getKSP(), pc_type)  # ILU → block-Jacobi/ILU(0) under MPI
         ts.setFromOptions()
         return ts

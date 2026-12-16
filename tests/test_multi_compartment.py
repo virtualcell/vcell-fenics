@@ -137,6 +137,18 @@ def test_an_exchange_across_two_membranes_conserves(nested: MultiCompartmentGeom
     assert after["e"] > 0.05 * _total(before)  # it crossed both membranes
 
 
+def test_a_tight_integration_keeps_the_total_to_round_off(nested: MultiCompartmentGeometry) -> None:
+    # The inner GMRES solve's residual is a mass error each step. At PETSc's default ksp_rtol (1e-5) and the CLI's
+    # rtol = atol = 1e-9 this run lost 2.7e-12 of 2.10 (1.3e-12 relative) by t = 2; at `KSP_RTOL` (1e-10) it is
+    # round-off, -2.7e-15 (measured 2026-12-15). The bound sits ten times under the old drift.
+    md = _exchange(1.0)
+    start = integrate_multi_compartment(md, nested, t_final=1e-9)
+    end = integrate_multi_compartment(md, nested, t_final=2.0, rtol=1e-9, atol=1e-9)
+    before = _total({name: species_mass(start, name) for name in "nce"})
+    after = _total({name: species_mass(end, name) for name in "nce"})
+    assert abs(after - before) < 1e-13 * before
+
+
 def test_fast_diffusion_approaches_the_three_pool_exchange(nested: MultiCompartmentGeometry) -> None:
     s = nested.sizes
     vn, vc, ve, a1, a2 = s["nuc"], s["cyt"], s["ec"], s["ne"], s["pm"]
