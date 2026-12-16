@@ -36,6 +36,16 @@ membrane kept exactly, every species transferred with its total kept.
    coordinate (decision 3 (a)), gathered to rank 0; every new node must coincide with an old one (`SkeletonChanged`),
    and the total is checked. No dilution at a remesh: it is a fixed-time geometry swap.
 
+**Increment 2b: the moving membrane renewed** (`membrane_policy`; `partition_membrane_3d`). When the moving membrane
+has passed A3's limits (or the refill's smallest dihedral angle would stop the run, A3 (b)), its triangles are
+replaced in the skeleton, before the pre-checks, by the membrane remesher's (`core.surface_remesh`, the enclosed volume
+kept), with the remesh's own stops by name (the global area and local τ stops, A3's quality floor, the contact
+threshold). The two compartments beside it then differ from the old ones by slivers, so their species take
+`Transfer3D`'s sliver correction (decision 2 (b), each compartment alone: the total kept, no mass across the membrane);
+its species take `core.surface_transfer.SurfaceTransfer`'s conservative projection (decision 3 (b) as A6 settled it);
+a pending half-move is carried to the new vertices' provenance (A1); every other compartment and membrane is as
+above. A 3D image partition's membrane is renewed so before the run (`runner._renew_an_image_membrane`).
+
 The runner drives it in segments (`runner._run_moving_partition`); `remesh_moving_partition` is the dimension-free
 entry point the runner and the tests call.
 """
@@ -50,7 +60,7 @@ import time
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import ufl
@@ -133,6 +143,8 @@ class RemeshReport:
     fresh_min_dihedral: float = 180.0
     fresh_min_dihedral_at: tuple[float, float, float] = (0.0, 0.0, 0.0)
     seconds: dict[str, float] = field(default_factory=dict)
+    membrane: Any = None  # the membrane remesh's `partition_membrane_3d.MembraneRemeshReport`, if one was made
+    surface: Any = field(default=None, repr=False)  # rank 0 only: its `MembraneRemesh`, for the transfers
 
     def line(self) -> str:
         """One line for the run log."""
@@ -435,6 +447,9 @@ def check_skeleton_kept(boundary: LabelBoundary, points: Floats, cells: Ints, ma
 # -- the remesh ----------------------------------------------------------------------------------------------------
 
 
+MembranePolicy = Literal["never", "degraded", "always"]
+
+
 def remesh_partition_3d(
     geometry: MultiCompartmentGeometry,
     description: GeometryDescription,
@@ -444,6 +459,9 @@ def remesh_partition_3d(
     realized_min_dihedral: float | None = None,
     child_timeout: float = 3600.0,
     moving: Collection[str] = (),
+    membrane_policy: MembranePolicy = "never",
+    membrane_stops: bool = True,
+    t: float | None = None,
     comm: MPI.Comm = MPI.COMM_WORLD,
 ) -> tuple[MultiCompartmentGeometry, RemeshReport]:
     """A fresh mesh of the moved 3D partition from its own skeleton (the module docstring, items 1–5): every region
@@ -455,13 +473,76 @@ def remesh_partition_3d(
     ``moving`` names the moving membranes: only the regions they bound are refilled (`refilled_regions`); every other
     region keeps its tetrahedra and coordinates exactly, its surfaces fixed walls for Netgen, and the two are stitched
     on their shared nodes, which are bit for bit the same (Jim, 2026-12-13, option (b)). The whole stitched
-    skeleton, region pairs included, is then checked against the old one."""
+    skeleton, region pairs included, is then checked against the old one.
+
+    ``membrane_policy`` (increment 2b; one moving membrane, the one ``moving`` names): ``"degraded"`` renews the
+    moving membrane (`partition_membrane_3d`) when it has passed A3's limits against ``geometry.front_baseline``, or
+    when the refill's smallest dihedral angle would stop the run (A3 (b): "in increment 2 the same condition triggers
+    a membrane remesh instead"); ``"always"`` renews it whatever its state (an image membrane before the run, with
+    ``membrane_stops=False``); ``"never"`` is increment 1. The renewed membrane replaces the old in the skeleton before
+    the refill; the report's ``membrane`` says what it measured, and on rank 0 its ``surface`` holds the remesh for the
+    transfers. ``t`` is the time the stops' messages name."""
+
+    from vcell_fenics.backend.partition_membrane_3d import membrane_needs_remesh, remesh_membrane
 
     report = RemeshReport()
     start = time.perf_counter()
     x, cells, region = gather_partition(geometry)
     report.seconds["gather"] = time.perf_counter() - start
     maxh = (_CSG_MAXH if geometry.route == "csg" else 1.0) * h
+    baseline = geometry.front_baseline
+    index = {sv.name: k for k, sv in enumerate(description.subvolumes)}
+    sides: tuple[str, int, int] | None = None
+    if membrane_policy != "never":
+        if len(moving) != 1:
+            raise ValueError("a membrane remesh renews one moving membrane (vcell-fenics ADR 028 decision 7)")
+        name = next(iter(moving))
+        surface = next(s for s in description.surfaces if s.name == name)
+        sides = (name, index[surface.inside], index[surface.outside])
+    surface_remesh: Any = None
+
+    def fill(boundary: LabelBoundary, whole: LabelBoundary) -> tuple[Floats, Ints, NDArray[np.int32], float, Any]:
+        """The pre-checks, the refill, the checks on it and the stitch; and the refilled tetrahedra's smallest
+        dihedral angle and where it is."""
+        clock = time.perf_counter()
+        report.smallest_area, report.fold_cos = precheck(
+            boundary, region[refill], tetrahedron_volumes(x, cells[refill]), h
+        )
+        report.seconds["pre-checks"] = report.seconds.get("pre-checks", 0.0) + time.perf_counter() - clock
+        points, new_cells, material = refill_in_child(boundary, maxh, timeout=child_timeout, seconds=report.seconds)
+        clock = time.perf_counter()
+        check_skeleton_kept(boundary, points, new_cells, material)
+        report.refill_tets = len(new_cells)
+        dihedral, at = _smallest_dihedral(points, new_cells)  # the refilled tetrahedra only
+        if report.kept_tets:
+            points, new_cells, material = _stitch(x, cells[~refill], region[~refill], points, new_cells, material)
+            check_skeleton_kept(whole, points, new_cells, material)
+        report.seconds["fill checks"] = time.perf_counter() - clock
+        return points, new_cells, material, dihedral, at
+
+    def renew(boundary: LabelBoundary, whole: LabelBoundary, why: str) -> tuple[LabelBoundary, LabelBoundary]:
+        nonlocal surface_remesh
+        assert sides is not None
+        name, inside, outside = sides
+        surface_remesh, boundary, whole = remesh_membrane(
+            boundary,
+            whole,
+            membrane=name,
+            inside=inside,
+            outside=outside,
+            h=h,
+            baseline=baseline,
+            why=why,
+            t=t,
+            stops=membrane_stops,
+        )
+        report.membrane = surface_remesh.report
+        report.skeleton_triangles = len(boundary.elements)
+        report.membrane_triangles = int(np.count_nonzero((boundary.pairs >= 0).all(axis=1)))
+        return boundary, whole
+
+    def poor(dihedral: float) -> bool:
+        return realized_min_dihedral is not None and dihedral < FRESH_DIHEDRAL_FRACTION * realized_min_dihedral
 
     def build() -> tuple[Floats, Ints, NDArray[np.int32]]:
         report.gathered_tets = len(cells)
@@ -472,7 +553,6 @@ def remesh_partition_3d(
                 "may remesh (vcell-fenics ADR 028 decision 6): use a coarser h"
             )
         clock = time.perf_counter()
-        refill = np.isin(region, sorted(refilled))
         report.kept_tets = int(np.count_nonzero(~refill))
         whole = skeleton(x, cells, region)
         # the refilled regions' own skeleton: a face against a kept region is a wall, its far side "outside" (−1)
@@ -480,31 +560,41 @@ def remesh_partition_3d(
         report.skeleton_triangles = len(boundary.elements)
         report.membrane_triangles = int(np.count_nonzero((boundary.pairs >= 0).all(axis=1)))
         report.seconds["skeleton"] = time.perf_counter() - clock
-        clock = time.perf_counter()
-        report.smallest_area, report.fold_cos = precheck(
-            boundary, region[refill], tetrahedron_volumes(x, cells[refill]), h
-        )
-        report.seconds["pre-checks"] = time.perf_counter() - clock
-        points, new_cells, material = refill_in_child(boundary, maxh, timeout=child_timeout, seconds=report.seconds)
-        clock = time.perf_counter()
-        check_skeleton_kept(boundary, points, new_cells, material)
-        report.refill_tets = len(new_cells)
-        dihedral, at = _smallest_dihedral(points, new_cells)  # the refilled tetrahedra only
-        if report.kept_tets:
-            points, new_cells, material = _stitch(x, cells[~refill], region[~refill], points, new_cells, material)
-            check_skeleton_kept(whole, points, new_cells, material)
+        if sides is not None:
+            if membrane_policy == "always":
+                boundary, whole = renew(boundary, whole, "before the run: an image membrane's SurfaceNets triangles")
+            elif baseline is not None:
+                reasons = membrane_needs_remesh(boundary, sides[1], sides[2], baseline)
+                if reasons:
+                    boundary, whole = renew(boundary, whole, "; ".join(reasons))
+        points, new_cells, material, dihedral, at = fill(boundary, whole)
+        if poor(dihedral) and sides is not None and surface_remesh is None:
+            assert realized_min_dihedral is not None
+            boundary, whole = renew(
+                boundary,
+                whole,
+                f"the refill's smallest dihedral angle {dihedral:.3g} degrees, under {FRESH_DIHEDRAL_FRACTION:g} times "
+                f"the realized mesh's {realized_min_dihedral:.3g} (A3 (b))",
+            )
+            points, new_cells, material, dihedral, at = fill(boundary, whole)
         report.fresh_min_dihedral, report.fresh_min_dihedral_at = dihedral, at
-        report.seconds["fill checks"] = time.perf_counter() - clock
-        if realized_min_dihedral is not None and dihedral < FRESH_DIHEDRAL_FRACTION * realized_min_dihedral:
+        if poor(dihedral):
+            assert realized_min_dihedral is not None
             raise RefillTooPoor(
                 f"the refilled partition's smallest dihedral angle is {dihedral:.3g}° at ({at[0]:.3g}, {at[1]:.3g}, "
                 f"{at[2]:.3g}), under {FRESH_DIHEDRAL_FRACTION:g} times the realized mesh's "
-                f"{realized_min_dihedral:.3g}°: the kept skeleton (the moving membrane) has degraded, and the 3D "
-                "partition does not yet remesh its moving membrane (vcell-fenics ADR 028 A3 (b), increment 1)"
+                f"{realized_min_dihedral:.3g}°: "
+                + (
+                    "the kept skeleton (the moving membrane) has degraded, and this run does not remesh its moving "
+                    "membrane (vcell-fenics ADR 028 A3 (b))"
+                    if sides is None
+                    else "even with the moving membrane renewed (vcell-fenics ADR 028 A3 (b)); a finer h may resolve it"
+                )
             )
         return points, new_cells, material
 
     refilled = refilled_regions(description, moving)
+    refill = np.isin(region, sorted(refilled))
     clock = time.perf_counter()
     parent, material_tags = _mesh_on_rank0(comm, build, cell="tetrahedron", gdim=3)
     report.seconds["refill and distribute"] = time.perf_counter() - clock
@@ -521,6 +611,14 @@ def remesh_partition_3d(
     tags_seconds = time.perf_counter() - clock
     shared: RemeshReport = comm.bcast(report if comm.rank == 0 else None, root=0)
     shared.seconds["tags and submeshes"] = tags_seconds
+    if shared.membrane is not None and baseline is not None and shared.membrane.measures is not None:
+        # decision 5: the edge limits relative to the last membrane remesh from now on (`rebased`)
+        from vcell_fenics.backend.partition_front_3d import rebased
+
+        new.front_baseline = rebased(baseline, shared.membrane.measures)
+    if shared.membrane is not None and shared.membrane.realized_gap is not None:
+        new.realized_contact_gap = shared.membrane.realized_gap  # A7: the contact baseline from the realized gap
+    shared.surface = surface_remesh if comm.rank == 0 else None
     return new, shared
 
 
@@ -579,29 +677,123 @@ def _totals(u: fem.Function) -> tuple[float, float]:
 
 
 def transfer_compartment_3d(
-    fields: Mapping[str, fem.Function], V_new: fem.FunctionSpace
+    fields: Mapping[str, fem.Function], V_new: fem.FunctionSpace, *, slivers: bool = False
 ) -> tuple[dict[str, fem.Function], dict[str, str]]:
     """Every species of one compartment onto ``V_new`` (the module docstring, item 6): `Transfer3D`'s projection,
-    or the lumped variant, with no sliver correction; each total checked (`RemeshLostMass`). Returns the new fields
-    and, per field, which transfer it took (rank 0's; "projection" on the others). Collective."""
+    or the lumped variant; each total checked (`RemeshLostMass`). Returns the new fields and, per field, which
+    transfer it took (rank 0's; "projection" on the others). Collective.
+
+    ``slivers``: the compartment's shape changed (a compartment beside a renewed moving membrane, increment 2b), so
+    `Transfer3D`'s sliver correction puts the mass of the old-only slivers back on the new boundary nodes beside them,
+    facing their way, and takes back the lumped variant's extrapolation (decision 2 (b), ADR 025 decision 3.2): the
+    total kept, no mass across the membrane (each compartment alone). Without it the compartments are the same
+    polyhedron and the raw projection keeps the total (decision 2 (a))."""
 
     from vcell_fenics.core.supermesh_transfer_3d import Transfer3D, take_reports
 
     if not fields:
         return {}, {}
     V_old = next(iter(fields.values())).function_space
-    transfer = Transfer3D(V_old.mesh, V_new.mesh, correction=False)
+    transfer = Transfer3D(V_old.mesh, V_new.mesh, correction=slivers)
     out: dict[str, fem.Function] = {}
     kinds: dict[str, str] = {}
     take_reports()
     for name, u in fields.items():
-        v = transfer.apply(u, V_new, conserve=False)
+        v = transfer.apply(u, V_new, conserve=slivers)
         reports = take_reports()
         kinds[name] = "lumped" if reports and reports[0].projection == "lumped" else "projection"
+        if slivers and reports:
+            kinds[name] += f", {reports[0].how} sliver correction ({reports[0].uncorrected:+.2e} uncorrected)"
         before, after = _totals(u), _totals(v)
         _check_total(name, before, after)
         out[name] = v
     return out, kinds
+
+
+def transfer_membrane_remeshed(
+    fields: Mapping[str, fem.Function], V_new: fem.FunctionSpace, remesh: Any
+) -> tuple[dict[str, fem.Function], dict[str, str]]:
+    """Every species of the renewed moving membrane onto ``V_new`` (increment 2b; decision 3 (b) as A6 settled it):
+    `core.surface_transfer.SurfaceTransfer`'s conservative projection, or its lumped variant for a non-negative field
+    the projection would make negative (ADR 016 decision 3's rule); each total checked (`RemeshLostMass`). ``remesh``
+    is rank 0's `partition_membrane_3d.MembraneRemesh` (None on the others); the old and new membrane nodes are
+    matched to its surfaces by coordinate (the refill gives the skeleton's points back bit for bit). Collective."""
+
+    from vcell_fenics.core.supermesh_transfer_3d import NEGATIVE
+
+    if not fields:
+        return {}, {}
+    names = list(fields)
+    V_old = fields[names[0]].function_space
+    comm = V_new.mesh.comm
+    old = _gather_p1(V_old, [np.asarray(fields[n].x.array, dtype=np.float64) for n in names])
+    index_map = V_new.dofmap.index_map
+    new_globals = np.asarray(
+        index_map.local_to_global(np.arange(index_map.size_local + index_map.num_ghosts, dtype=np.int32)),
+        dtype=np.int64,
+    )
+    new = _gather_p1(V_new, [])
+    result: tuple[str, Any] | None = None
+    if comm.rank == 0:
+        assert old is not None and new is not None and remesh is not None
+        try:
+            scale = float(np.ptp(remesh.old_points, axis=0).max()) or 1.0
+            gap_old, at_old = cKDTree(old[0]).query(remesh.old_points)
+            gap_new, from_new = cKDTree(remesh.new_points).query(new[0])
+            # a one-to-one match both ways: every old node one of the old surface's points, each once, and every new
+            # node one of the remeshed surface's, each once (a lost or doubled node would lose or double its mass)
+            one_to_one = (
+                len(old[0]) == len(remesh.old_points)
+                and len(new[0]) == len(remesh.new_points)
+                and len(np.unique(at_old)) == len(at_old)
+                and len(np.unique(from_new)) == len(from_new)
+            )
+            if not one_to_one or max(float(np.max(gap_old)), float(np.max(gap_new))) > _ON_OLD * scale:
+                raise SkeletonChanged(
+                    "the renewed moving membrane's nodes do not coincide one to one with the remeshed surface's "
+                    f"({len(old[0])} old nodes against {len(remesh.old_points)} points, {len(new[0])} new against "
+                    f"{len(remesh.new_points)}; off by up to {max(float(np.max(gap_old)), float(np.max(gap_new))):.3g};"
+                    " "
+                    "vcell-fenics ADR 028 increment 2b)"
+                )
+            transfer = remesh.transfer
+            values, kinds = [], []
+            for name, c_full in zip(names, old[2], strict=True):
+                c_old = c_full[np.asarray(at_old)]
+                c_new = transfer.project(c_old)
+                kind = "conservative"
+                largest = float(np.abs(c_old).max()) if c_old.size else 0.0
+                if c_old.size and c_old.min() >= 0.0 and c_new.min() < -NEGATIVE * largest:
+                    c_new, kind = transfer.project(c_old, variant="lumped"), "lumped"
+                before, after = transfer.totals(c_old, c_new)
+                _check_total(
+                    name,
+                    (before, float(transfer.lumped_old @ np.abs(c_old))),
+                    (after, float(transfer.lumped_new @ np.abs(c_new))),
+                )
+                values.append(c_new[np.asarray(from_new)])
+                kinds.append(f"surface {kind}")
+            result = ("ok", (values, kinds))
+        except PartitionRemeshError as error:
+            result = (type(error).__name__, str(error))
+        except Exception as error:  # shared as a message, so no rank waits
+            result = ("error", f"{type(error).__name__}: {error}")
+    kind, payload = comm.bcast(result, root=0)
+    if kind == "SkeletonChanged":
+        raise SkeletonChanged(payload)
+    if kind == "RemeshLostMass":
+        from vcell_fenics.backend.partition_remesh import RemeshLostMass
+
+        raise RemeshLostMass(payload)
+    if kind != "ok":
+        raise PartitionRemeshError(f"the membrane transfer failed: {payload}")
+    values, kinds_out = payload
+    out: dict[str, fem.Function] = {}
+    for k, name in enumerate(names):
+        v = fem.Function(V_new, name=fields[name].name)
+        v.x.array[:] = values[k][new_globals]
+        out[name] = v
+    return out, dict(zip(names, kinds_out, strict=True))
 
 
 def _gather_p1(V: fem.FunctionSpace, values: list[Floats]) -> tuple[Floats, Ints, list[Floats], Ints] | None:
@@ -723,6 +915,8 @@ class PartitionRemesh:
     report: RemeshReport | None
     transfer_seconds: float
     peak_after_refill: float = 0.0  # this process's peak memory (GB) after the refill, before the transfer
+    pending: Any = None  # the pending half-move carried onto the renewed membrane (A1), as given if none was renewed
+    totals: dict[str, tuple[float, float]] = field(default_factory=dict)  # each species' total before and after
 
 
 def remesh_moving_partition(
@@ -733,11 +927,20 @@ def remesh_moving_partition(
     h: float,
     compartments: Collection[str] | None = None,
     moving: Collection[str] = (),
+    membrane_policy: MembranePolicy = "never",
+    t: float | None = None,
+    pending: Any = None,
     comm: MPI.Comm = MPI.COMM_WORLD,
 ) -> PartitionRemesh:
     """Remesh the moved partition and transfer every species (``fields``: per subdomain, its species by name): ADR
     016's 2D remesh (serial) or this module's 3D one. In 3D ``moving`` names the moving membranes: a compartment no
-    moving surface bounds is kept exactly and its species copied (`refilled_regions`). Collective."""
+    moving surface bounds is kept exactly and its species copied (`refilled_regions`). Collective.
+
+    ``membrane_policy`` (3D, increment 2b; `remesh_partition_3d`): ``"degraded"`` renews the moving membrane when it
+    has passed its limits; then the two compartments beside it take `Transfer3D`'s sliver correction, its species
+    the conservative surface transfer, and ``pending`` (a `moving_partition.PendingMove`) is carried onto the new
+    membrane at its vertices' provenance (A1); every total is checked and returned in ``totals``. ``t`` is the time
+    the stops name."""
 
     from vcell_fenics.backend.partition_remesh import remesh_partition, transfer_compartment, transfer_membrane
 
@@ -751,6 +954,8 @@ def remesh_moving_partition(
             compartments=compartments,
             realized_min_dihedral=baseline.realized_min_dihedral if baseline is not None else None,
             moving=moving,
+            membrane_policy=membrane_policy,
+            t=t,
             comm=comm,
         )
     else:
@@ -761,6 +966,8 @@ def remesh_moving_partition(
     if description.dim == 3:
         refilled = refilled_regions(description, moving)
         kept_compartments = {sv.name for k, sv in enumerate(description.subvolumes) if k not in refilled}
+    renewed = report is not None and report.membrane is not None
+    remesh = report.surface if report is not None else None
     start = time.perf_counter()
     moved: dict[str, fem.Function] = {}
     kinds: dict[str, str] = {}
@@ -774,14 +981,55 @@ def remesh_moving_partition(
         elif subdomain in new.compartments:
             V = fem.functionspace(new.compartments[subdomain].mesh, ("Lagrange", 1))
             out, kind = (
-                transfer_compartment_3d(species, V) if description.dim == 3 else transfer_compartment(species, V)
+                transfer_compartment_3d(species, V, slivers=renewed)
+                if description.dim == 3
+                else transfer_compartment(species, V)
             )
+            moved |= out
+            kinds |= kind
+        elif renewed and subdomain in moving:  # the renewed moving membrane: the surface transfer
+            V = fem.functionspace(new.membranes[subdomain].mesh, ("Lagrange", 1))
+            out, kind = transfer_membrane_remeshed(species, V, remesh)
             moved |= out
             kinds |= kind
         else:
             V = fem.functionspace(new.membranes[subdomain].mesh, ("Lagrange", 1))
             moved |= transfer_membrane_3d(species, V) if description.dim == 3 else transfer_membrane(species, V)
-    return PartitionRemesh(new, moved, kinds, report, time.perf_counter() - start, peak_after_refill)
+    by_name = {name: f for species in fields.values() for name, f in species.items()}
+    totals: dict[str, tuple[float, float]] = {}
+    for name in moved:  # collective, in order: the assembled finite-element totals, asserted (decision 8)
+        before, after = _totals(by_name[name]), _totals(moved[name])
+        _check_total(name, before, after)
+        totals[name] = (before[0], after[0])
+    carried = pending
+    if renewed and pending is not None and not isinstance(pending, tuple):
+        carried = _carry_pending(pending, remesh, comm)
+    return PartitionRemesh(
+        new, moved, kinds, report, time.perf_counter() - start, peak_after_refill, pending=carried, totals=totals
+    )
+
+
+def _carry_pending(pending: Any, remesh: Any, comm: MPI.Comm) -> Any:
+    """A pending half-move carried onto the renewed membrane (`partition_membrane_3d.remap_pending`), on rank 0, the
+    same on every rank. Collective."""
+
+    from vcell_fenics.backend.moving_partition import PendingMoveLost
+    from vcell_fenics.backend.partition_membrane_3d import remap_pending
+
+    result: tuple[str, Any] | None = None
+    if comm.rank == 0:
+        try:
+            result = ("ok", remap_pending(pending, remesh))
+        except PendingMoveLost as error:
+            result = ("lost", str(error))
+        except Exception as error:  # shared as a message, so no rank waits
+            result = ("error", f"{type(error).__name__}: {error}")
+    kind, payload = comm.bcast(result, root=0)
+    if kind == "lost":
+        raise PendingMoveLost(payload)
+    if kind != "ok":
+        raise PartitionRemeshError(f"carrying the pending half-move onto the renewed membrane failed: {payload}")
+    return payload
 
 
 def peak_memory_gb() -> float:
@@ -818,4 +1066,5 @@ __all__ = [
     "skeleton",
     "transfer_compartment_3d",
     "transfer_membrane_3d",
+    "transfer_membrane_remeshed",
 ]

@@ -185,8 +185,6 @@ def run_model(
     if moving_partition is not None:
         moving = []
     _refuse_a_normal_law_on_a_lone_moving_membrane(model, moving)
-    if moving_partition is not None:
-        _refuse_a_3d_image_partition(model)
     if not multi and force_balance is None:
         _refuse_region_variables(model.math)
         options = _scheme_for_nonlinear(model, options)
@@ -894,24 +892,6 @@ def _refuse_a_normal_law_on_a_lone_moving_membrane(model: ModelInput, moving: li
             )
 
 
-def _refuse_a_3d_image_partition(model: ModelInput) -> None:
-    """A moving partition on a 3D image geometry (species outside the cell or on its membrane) is refused here,
-    before anything is realized or written, whichever loader the model came through. The 3D partition remeshes its
-    tetrahedra from its own skeleton but never renews the moving membrane's own triangles (ADR 028 increment 1), and
-    an image membrane starts with SurfaceNets triangles it would keep for good: the refusal stays until the membrane
-    remesh of increment 2 (ADR 028 decision 7). A 3D image with its species inside the front runs on the
-    single-domain path (ADR 025 decision 3 (b))."""
-
-    images = [sv.name for sv in model.geometry.subvolumes if sv.type == "image"]
-    if model.geometry.dim == 3 and images:
-        raise RunError(
-            f"a moving membrane with species outside it or on it, on a 3D image-based geometry (subvolumes "
-            f"{', '.join(images)}), is not run: the moving partition does not remesh in 3D the moving membrane's own "
-            "triangles, which an image geometry needs (vcell-fenics ADR 028 decision 7); a 3D image runs when its "
-            "species live only inside the moving front"
-        )
-
-
 def _check_thick_enough_to_remesh(model: ModelInput, mesh: Any, h: float) -> None:
     """Refuse, at t = 0, a 3D moving region thinner somewhere than its remesh can carry (ADR 025 decision 2 in 3D):
     `remesh_3d.remesh_region_3d` stops where the region is under twice its finest mesh size (h / 2), with a message
@@ -1109,6 +1089,7 @@ def _run_multi_compartment(
             geometry = realize_multi_compartment(model.geometry, h=options.h, compartments=wanted, comm=comm)
         if motion_membrane is not None and motion_membrane in geometry.membranes:
             _check_moving_membrane_shape(model, geometry.membranes[motion_membrane].mesh, motion_membrane)
+            geometry = _renew_an_image_membrane(model, options, geometry, wanted, motion_membrane, comm)
     missing = sorted(name for name in variables if name not in geometry.compartments and name not in geometry.membranes)
     if missing:
         raise RunError(
@@ -1223,6 +1204,48 @@ def _run_multi_compartment(
     return cells, steps, strides, counts
 
 
+def _renew_an_image_membrane(
+    model: ModelInput,
+    options: RunOptions,
+    geometry: MultiCompartmentGeometry,
+    compartments: Collection[str],
+    membrane: str,
+    comm: MPI.Comm,
+) -> MultiCompartmentGeometry:
+    """A 3D image partition's moving membrane renewed before the run (vcell-fenics ADR 028 increment 2b): the image
+    realization's SurfaceNets triangles (quality about 0.25, edges from 0.2 h; A3) are replaced by the membrane
+    remesher's (`core.surface_remesh`, the enclosed volume kept) and the partition refilled around them, before any
+    species is set, so no transfer is made and the run starts, and is measured (A3's baseline), on the renewed
+    membrane. Any other geometry as it is."""
+
+    if model.geometry.dim != 3 or not any(sv.type == "image" for sv in model.geometry.subvolumes):
+        return geometry
+    from vcell_fenics.backend.partition_remesh import PartitionRemeshError
+    from vcell_fenics.backend.partition_remesh_3d import remesh_partition_3d
+
+    try:
+        renewed, report = remesh_partition_3d(
+            geometry,
+            model.geometry,
+            h=options.h,
+            compartments=compartments,
+            moving=[membrane],
+            membrane_policy="always",
+            membrane_stops=False,
+            t=0.0,
+            comm=comm,
+        )
+    except PartitionRemeshError as error:
+        raise RunError(
+            f"renewing the image membrane {membrane!r} before the run failed ({type(error).__name__}): {error}"
+        ) from error
+    if report.membrane is not None:
+        log(f"before the run, {report.membrane.line()}")
+    log(f"  the 3D refill: {report.line()}")
+    _check_moving_membrane_shape(model, renewed.membranes[membrane].mesh, membrane)
+    return renewed
+
+
 def _run_moving_partition(
     model: ModelInput,
     options: RunOptions,
@@ -1239,11 +1262,14 @@ def _run_moving_partition(
     *,
     step_guard: Any = None,
 ) -> tuple[int, int, dict[str, int]]:
-    """A moving partition in segments (vcell-fenics ADR 016 decision 4, ADR 028 increment 1 in 3D): integrate until
-    the mesh needs a remesh (a cell shrunk below a quarter of its as-built volume, in 3D also the smallest dihedral
-    angle below a quarter of the fresh mesh's, or a move that would tangle it, undone), remesh the whole partition from
-    its own skeleton, transfer every species with its total kept, start a new bundle segment and continue, carrying
-    the step size and any half-move left undone (with the membrane's move as the stride prepared it, ADR 028 A1). In 3D
+    """A moving partition in segments (vcell-fenics ADR 016 decision 4, ADR 028 increments 1 and 2b in 3D): integrate
+    until the mesh needs a remesh (a cell shrunk below a quarter of its as-built volume, in 3D also the smallest
+    dihedral angle below a quarter of the fresh mesh's or the moving membrane past its limits, or a move that would
+    tangle it, undone), remesh the whole partition from its own skeleton (in 3D renewing the moving membrane when it
+    has degraded, with the membrane remesh's stops by name, and two renewals with no whole stride between a stop,
+    `MembraneRemeshLoop`), transfer every species with its total kept (each logged), start a new bundle segment and
+    continue, carrying the step size and any half-move left undone (with the membrane's move as the stride prepared
+    it, ADR 028 A1, at the renewed membrane's provenance). In 3D
     on any number of processes (the partition gathered to rank 0, ADR 028 decision 6); in 2D on one process (under MPI a
     2D tangle stops the run as before). ``extra`` counts each domain's channels beyond its species (a moving cell's
     velocity components), which every new segment carries too. ``step_guard``, a moving cell's (ADR 030), is carried
@@ -1260,7 +1286,8 @@ def _run_moving_partition(
     can_remesh = model.geometry.dim == 3 or comm.size == 1
     domains = list(recorder.domain_names())
     stride_ends = _stride_ends(options)
-    t, steps, strides, solves, remeshes = 0.0, 0, 0, 0, 0
+    t, steps, strides, solves, remeshes, membrane_remeshes = 0.0, 0, 0, 0, 0, 0
+    guard = RenewalGuard()
     initial: dict[str, Any] | None = None
     pending: PendingMove | tuple[float, float] | None = None
     dt: float | None = None
@@ -1283,6 +1310,8 @@ def _run_moving_partition(
                 initial=initial,
                 pending_move=pending,
                 stop_for_remesh=can_remesh,
+                # 3D: a degraded membrane asks for a remesh that renews it (ADR 028 increment 2b)
+                renew_membrane=model.geometry.dim == 3,
                 tolerance_scaling=options.tolerance_scaling,
                 tolerance_scales=scales,
                 step_guard=step_guard,
@@ -1303,7 +1332,10 @@ def _run_moving_partition(
         strides += int(result.strides)
         solves += int(result.solves)
         if not result.needs_remesh:
-            return steps, strides, {"solves": solves, "remeshes": remeshes}
+            counts = {"solves": solves, "remeshes": remeshes}
+            if model.geometry.dim == 3:
+                counts["membrane_remeshes"] = membrane_remeshes
+            return steps, strides, counts
         t, pending, dt = result.final_time, result.pending_move, result.last_dt
         trigger, peak_before = _remesh_trigger(), peak_memory_gb()
         try:
@@ -1314,14 +1346,26 @@ def _run_moving_partition(
                 h=options.h,
                 compartments=compartments,
                 moving=[motion_membrane],  # a compartment no moving surface bounds is kept exactly (3D)
+                # 3D: the moving membrane renewed when it has degraded (ADR 028 increment 2b)
+                membrane_policy="degraded" if model.geometry.dim == 3 else "never",
+                t=t,
+                pending=pending,
                 comm=comm,
             )
-        except (PartitionRemeshError, TransferError) as error:
-            raise RunError(f"remeshing the moving partition at t = {t:g} failed: {error}") from error
+        except (PartitionRemeshError, TransferError, MeshQualityError) as error:
+            raise RunError(
+                f"remeshing the moving partition at t = {t:g} failed ({type(error).__name__}): {error}"
+            ) from error
         front_step.forget_failed()  # recovered: a move undone for this remesh no longer explains a later stop
         new = remeshed.geometry
         initial = remeshed.fields
+        pending = remeshed.pending
         remeshes += 1
+        renewed = remeshed.report is not None and remeshed.report.membrane is not None
+        guard.segment(int(result.strides))
+        if renewed:
+            membrane_remeshes += 1
+            guard.renewed(t, motion_membrane)
         lumped = sorted(name for name, kind in remeshed.kinds.items() if kind == "lumped")
         shares = comm.gather(int(new.parent_mesh.topology.index_map(new.parent_mesh.topology.dim).size_local), root=0)
         log(
@@ -1333,10 +1377,20 @@ def _run_moving_partition(
             + ("; the stride's second half-move follows on the new mesh" if pending is not None else "")
         )
         if remeshed.report is not None:  # decision 8: the gathered size, the times and rank 0's peak memory
+            if remeshed.report.membrane is not None:
+                log(f"  {remeshed.report.membrane.line()}")
             log(
                 f"  the 3D refill: {remeshed.report.line()}; transfer {remeshed.transfer_seconds:.2f} s; "
                 f"rank 0's peak memory {peak_before:.2f} GB before the remesh, {remeshed.peak_after_refill:.2f} GB "
                 f"after the refill, {peak_memory_gb():.2f} GB after the transfer"
+            )
+            # every total, before and after (decision 8: kept to round-off at every remesh); each transfer checks it
+            log(
+                "  totals: "
+                + ", ".join(
+                    f"{name} {before:.15g} → {after:.15g} ({remeshed.kinds.get(name, 'copied')})"
+                    for name, (before, after) in remeshed.totals.items()
+                )
             )
         recorder.start_segment(
             {
@@ -1345,6 +1399,31 @@ def _run_moving_partition(
             }
         )
         geometry = new
+
+
+class RenewalGuard:
+    """`MembraneRemeshLoop` (vcell-fenics ADR 028 increment 2b): a renewal of the moving membrane needed again before
+    one stride's integration has completed on the renewed membrane is a stop. The integrations completed since the
+    last renewal are counted across segments (a volume-only remesh in between neither resets nor hides them); a
+    segment's count includes a stride whose second half-move was left pending, since its integration completed."""
+
+    def __init__(self) -> None:
+        self.last: float | None = None
+        self.strides = 0
+
+    def segment(self, strides: int) -> None:
+        """A segment ended after ``strides`` integrations."""
+        self.strides += strides
+
+    def renewed(self, t: float, membrane: str) -> None:
+        """The membrane was renewed at ``t``: a stop if none was integrated since the last renewal."""
+        if self.last is not None and self.strides == 0:
+            raise RunError(
+                f"MembraneRemeshLoop at t = {t:g}: the moving membrane {membrane!r} needed renewing again before one "
+                f"stride's integration had completed on it (last renewed at t = {self.last:g}); the front moves too "
+                "far in one stride for this h (vcell-fenics ADR 028 increment 2b): try a smaller --dt or a finer h"
+            )
+        self.last, self.strides = t, 0
 
 
 def _remesh_trigger() -> str:

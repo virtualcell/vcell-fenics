@@ -183,6 +183,9 @@ class MultiCompartmentGeometry:
     # the 3D moving front's as-built baseline (`partition_front_3d.FrontBaseline`), measured on the realized partition
     # and carried across every remesh (ADR 028 decision 5, A3)
     front_baseline: FrontBaseline | None = None
+    # the moving membrane's narrowest gap as realized, when a renewal before the run replaced it (ADR 028 increment 2b,
+    # A7): the contact threshold is taken from it, never from a gap the renewal narrowed
+    realized_contact_gap: float | None = None
 
     def mesh_of(self, subdomain: str) -> Mesh:
         if subdomain in self.compartments:
@@ -374,6 +377,7 @@ def integrate_multi_compartment(
     initial: Mapping[str, fem.Function] | None = None,
     pending_move: PendingMove | tuple[float, float] | None = None,
     stop_for_remesh: bool = False,
+    renew_membrane: bool = False,
     velocity_override: Callable[[float, fem.Function], None] | None = None,
     persistent_integrator: bool = False,
     tolerance_scaling: ToleranceScaling = "species",
@@ -640,6 +644,9 @@ def integrate_multi_compartment(
             motion = MovingPartition(
                 md, geometry, motion_membrane, traces={name: views.function(name) for name in bulk_species}
             )
+            # 3D: a driver whose remesh renews the moving membrane (``renew_membrane``, ADR 028 increment 2b) is
+            # asked for a remesh when it degrades; any other stops by name (`MembraneDegraded`), as in increment 1
+            motion.remesh_membrane = stop_for_remesh and renew_membrane
             # a prescribed front's stride velocities (ADR 027 decision 2), read by the forms in place of the
             # motion's own, which each `prepare` overwrites: the bulk's mesh velocity, the membrane's material velocity
             # and its slid nodes' velocity, each over the stride's whole displacement

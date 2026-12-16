@@ -121,12 +121,12 @@ the expected convergence, a manufactured solution where one can be built, and a 
 oracle that fits. This matrix records how far each problem class is from that, **from the tests, not the
 design notes**: a mark means a test, the `mms/` gate or a `cross_validation/` script shows it. It was built on
 2026-12-09 at `22321a0` and updated 2026-12-10 for ADR 025 (accepted, then part 1 built) and 2026-12-12 for ADR 028
-increment 1 (rows 8 and 9), then 2026-12-13 for increment 1 as merged (#293) and the solver checks (#291), and 2026-12-14 for ADR 029 (rows 7 and 8). Update it
+increment 1 (rows 8 and 9), then 2026-12-13 for increment 1 as merged (#293) and the solver checks (#291), 2026-12-14 for ADR 029 (rows 7 and 8), and 2026-12-15 for ADR 028 increment 2b (rows 8, 9 and 16). Update it
 when a PR changes a cell; the table [after it](#where-the-matrix-is-heading) says which planned work will change which cells.
 
 Codes: ✓ tested · ~ partial · ✗ none found · R refused by name. Conservation: **L** local (nodal moments or
 per-cell volume, kept through moves), **G** only the total is tested. MMS: **S** in the `mms/` suite and gate,
-**E** a manufactured or exact solution in `tests/` only. ‡ analytic geometries only. Oracles: **fv** fvsolver and **mb** mbsolver through
+**E** a manufactured or exact solution in `tests/` only. Oracles: **fv** fvsolver and **mb** mbsolver through
 `cross_validation/` (hand-run, point-in-time numbers), **E1…E5** vcell-core's conformance cases, **exact** an
 analytic solution.
 
@@ -139,7 +139,7 @@ analytic solution.
 | 5 | Region variables (T5) | ✓ | ✗ | ✓ 2D | ~ | G | ✗ | exact |
 | 6 | Image geometry, fixed | ~ | ✓ | ~ | ✓ | G | ✗ | fv 3D |
 | 7 | Prescribed front, species in its volume (one domain) | ✓ | ✓ | ✓ | ✓ | L (BE); G 1e-4 (MOL) | S | mb 2D, E1, exact |
-| 8 | Moving partition, membrane species with dilution | ✓ | ✓‡ | ✓ | ✓ | L | E | none (mb has no membrane state) |
+| 8 | Moving partition, membrane species with dilution | ✓ | ✓ | ✓ | ✓ | L | E | none (mb has no membrane state) |
 | 9 | Remeshing and transfer | ✓ | ✓ | ~ | ✓ | L | E | mb 2D (weak), exact waist 3D |
 | 10 | T9 on a fixed skeleton, with species | ✓ | ✗ | ~ | ~ | G | S | E2, E4a |
 | 11 | T9 moving, no species | ✓ | R | R | ~ | n/a | ✗ | E3 |
@@ -147,7 +147,7 @@ analytic solution.
 | 13 | Unknown motion, curvature forces | ✓ | R | ✗ | driver only | G | S | exact |
 | 14 | Stokes / FSI / multiphase | ✓ | ✗ | ✗ | driver only | G | E | exact |
 | 15 | Cahn–Hilliard | ✓ | ✗ | ✗ | driver only | G | ✗ | exact |
-| 16 | Moving boundary on an image geometry | ✓ | ✓† | ✓ | ~ | L | ✗ | rasterized twins (mb refuses images) |
+| 16 | Moving boundary on an image geometry | ✓ | ✓ | ✓ | ~ | L | ✗ | rasterized twins (mb refuses images) |
 
 Of 16 rows: 2D ✓ 15, 3D ✓ 6, MPI ✓ 8 (four of them moving: in 3D the single-domain path and the partition, both
 remeshed on rank 0; in 2D the partition without its remesh), local conservation 5 (all moving), the MMS
@@ -182,7 +182,7 @@ gate 5 (all 2D), a VCell solver (fv or mb) 5.
    1e-4. MPI: `test_moving_mpi.py` (two ranks, every total to 1e-12, the area as on one rank; it hung before the
    ghost front nodes were filled from their owners, 2026-12-10); since ADR 026 the slide and the contact check run in
    parallel on rank 0 (fields node by node as on one rank to ≤ 6.1e-12, asserted below 1e-10), the 2D remesh does
-   not. **3D (‡ ADR 028 increment 1, analytic geometries):** `test_moving_partition_3d.py`: the rotating sphere to
+   not. **3D (ADR 028 increments 1 and 2b, analytic and image geometries):** `test_moving_partition_3d.py`: the rotating sphere to
    t = 2 through 8–9 remeshes, its radius at the midpoint rule's own 2.5e-3, totals to 1e-12; a manufactured
    solution on both sides of a sphere expanding non-uniformly, `a(1 + ½ z/|x|) x/|x|`, through a forced remesh
    (h 0.2 → 0.1: u 2.08, ρ 2.02 max and 2.00 L2, the outside's 1.27, which the graded analytic meshes limit: its own
@@ -194,9 +194,13 @@ gate 5 (all 2D), a VCell solver (fv or mb) 5.
    ellipsoid with a manufactured species, through a remesh, h 0.2 → 0.1 → 0.05: ρ max 4.2e-2, 1.2e-2, 2.6e-3
    (order 2.18 last) and L2 order 2.03; the expanding sphere's ρ max order 2.11 (it had stalled near 5e-3); the
    per-node dilution rate on realized spheres 1.1e-2, 1.2e-3, 5.4e-4 (was 0.09–0.34); totals to 1e-15; two ranks
-   as one to 6.4e-13; a VCell `normalX()` SimulationTask runs. The moving membrane's own
-   triangles are never renewed, so a front that degrades them stops by name (the 3D furrow at t = 3.45, h = 1); a 3D
-   image partition is refused until increment 2.
+   as one to 6.4e-13; a VCell `normalX()` SimulationTask runs. **The moving membrane renewed** (increment 2b) when
+   its triangles degrade: an expanding sphere runs past twice its radius (R/R₀ = 2.67), ρ's error 4.5e-3, 2.4e-3 at
+   h = 0.1, 0.07 (order 1.8), totals to 1e-14; the 3D furrow at h = 1 renews its membrane where increment 1 stopped
+   (t = 3.45) and stops by name (`MembraneRemeshTooCoarse`: its 0.5-wide groove is under h, the renewal would change
+   the area by −2.6 %), or with that stop lifted runs on to contact at t = 4.6, totals to 1e-14; two ranks against
+   one through a renewal; a 3D image partition runs through the CLI, its SurfaceNets membrane renewed before the
+   run.
 9. 2D: Netgen + a supermesh projection (single domain); the partition's projection or lumped transfer
    (`test_moving_partition_remesh.py`, totals to 1e-12). 3D (ADR 025 decision 3.2): libsupermesh's projection
    over the old and new regions' overlap, the slivers' mass restored on the boundary layer only
@@ -208,7 +212,11 @@ gate 5 (all 2D), a VCell solver (fv or mb) 5.
    single-domain remesh is gathered to rank 0 (decision 3.1 (b)). The 3D partition (ADR 028 increment 1) is refilled
    from its own skeleton on rank 0, under MPI too, with the node count as realized (1.00–1.01×), the compartments'
    projection and the membranes' identity exact (`test_partition_remesh_3d.py`: an unmoved remesh reproduces a linear
-   field, totals to 1e-12); the 2D partition remeshes on one process only (`runner.py` `can_remesh`).
+   field, totals to 1e-12); the 2D partition remeshes on one process only (`runner.py` `can_remesh`). Increment 2b
+   renews the moving membrane (local edge operations, the enclosed volume restored) with the planar surface
+   supermesh transfer for its species (conservative to round-off) and the sliver-corrected transfer for the two
+   compartments beside it (`test_partition_membrane_3d.py`: totals to 1e-12, an affine pending move exact at the new
+   vertices' provenance; the renewal's stops by name: the 1 % area bound and τ = 0.1 on a uniform species' change).
 10. MMS `member_transport_carried` (1.83), `member_transport_reading` (1.75); the Bessel relaxation (> 1.8);
     myosin conserved to 1e-11. vcell-core E2 through the CLI, E4a (`test_e4a.py`), contract C's vectors. MPI:
     ghost-facet classification only, no solve.
@@ -231,8 +239,9 @@ gate 5 (all 2D), a VCell solver (fv or mb) 5.
     - **Shapes no path carries** are refused by name through all three loaders.
     - **MPI:** `test_moving_mpi.py`, and the shape check on two ranks.
     - **"From VCell" (~):** VCell still refuses image moving-boundary applications (tracker I9).
-    - **3D (✓†):** † the single-domain path only (species inside the front; ADR 025 part 2,
-      `test_image_moving_3d.py`); a 3D image on the moving partition is refused. The 3D twin (the furrow's ball,
+    - **3D (✓):** the single-domain path (species inside the front; ADR 025 part 2,
+      `test_image_moving_3d.py`); a 3D image on the moving partition runs since ADR 028 increment 2b, its
+      SurfaceNets membrane renewed before the run. The 3D twin (the furrow's ball,
       voxels 2h, h, h/2 at h = 1): volume within 47 %, 10 %, 3.9 % against the analytic run's own 1.3 % from
       h to h/2, the centroid within 0.07, 0.03, 0.008 voxel (a half-voxel shift: 0.52); recorded, not asserted,
       as in 2D. Under MPI it remeshes on rank 0 and matches one rank to ≈ 2e-15. A region thinner than the 3D
@@ -248,8 +257,9 @@ gate 5 (all 2D), a VCell solver (fv or mb) 5.
   The 3D remesh is locally conservative away from its boundary layer (ADR 025 decision 3.2).
 - **A 2D moving partition in parallel** slides and checks contact on rank 0 (ADR 026) but does not remesh (ADR 016
   decision 8), so a parallel 2D run stops at its first tangle; the 3D partition remeshes on rank 0 (ADR 028).
-- **Moving rows 10–12 are 2D-only** (refused in 3D); row 8 in 3D keeps its moving membrane's triangles, so only
-  nearly rigid fronts run far (ADR 028 increment 1).
+- **Moving rows 10–12 are 2D-only** (refused in 3D). Row 8 in 3D renews its moving membrane (ADR 028 increment
+  2b), but a front that creases it more sharply than h resolves (the 3D furrow's groove at h ≥ 0.5) stops by name at
+  its first renewal, and the finer h it names is past what rank 0 refills on one machine.
 - **No VCell oracle** for membrane species on a moving front, a moving cell with species, image moving
   boundaries, or any 3D moving case: mbsolver has no membrane state, no 3D and no images. Exact solutions and
   rasterized twins stand in.
@@ -258,18 +268,17 @@ gate 5 (all 2D), a VCell solver (fv or mb) 5.
 ## Where the matrix is heading
 
 The matrix above is what the tests show. This table is **plans, not tests**. It lists, per row, the work that is
-accepted or written and which cells it will change; a row with no planned work says so. Statuses as of 2026-12-13.
+accepted or written and which cells it will change; a row with no planned work says so. Statuses as of 2026-12-15.
 When the work lands, the cell moves into the matrix with its test.
 
 | # | Gap today | Planned work | Status | Cells it changes |
 |---|---|---|---|---|
 | 7 | 3D has no manufactured solution in the `mms/` gate | Five 3D moving cases: translation, expansion, anisotropic stretch, the swept front, the furrow through remeshes ([`mms/README.md`](../mms/README.md), "3D moving boundaries (planned)") | Designed; not scheduled | MMS → S in 3D |
 | 7 | — | The FRAP moving-boundary comparison, mbsolver against vcell-fenics (`cross_validation/frap_moving_mb.py`) | Written; on local branch `xval/frap-moving` | Oracle: one more mb case |
-| 8 | A 3D front that degrades its own membrane triangles stops by name | [ADR 028](decisions/028-the-moving-partition-in-3d.md) increment 2: local edge operations, a volume restore, the planar surface supermesh transfer, a local concentration stop | Accepted (Amendment 1 A6); not started | 3D: fronts that deform far, not only near-rigid |
-| 8, 16 | A 3D image partition is refused | ADR 028 increment 2 (the membrane remesh an image membrane needs) | Accepted; not started | 3D ‡ and † lifted: images on the partition |
+| 8 | A 3D front that creases its membrane under h (the furrow's groove) stops at its first renewal; the h it names is too fine for rank 0 | A parallel remesh and transfer (ADR 028, Not decided here), or a faster refill | No design note | 3D: the furrow to t = 12 |
+| 8, 16 | VCell still refuses a 3D image moving partition (`FenicsSolver.threeDImageRefusal`) | ADR 028 decision 7: removed or gated on the solver version once a release carries increment 2b | In `../vcell`; not started | VCell-side 3D image partitions |
 | 8 | No oracle for membrane species on a moving front | None: mbsolver has no membrane state | No plan | — |
 | 9 | The 2D partition remeshes on one process only | Gathering its skeleton and both transfers to rank 0, as 3D does (ADR 028 implementation notes) | A recorded follow-up; no design note | MPI ~ → ✓ |
-| 9 | The 3D membrane's own triangles are never renewed | ADR 028 increment 2 | Accepted; not started | 3D surface transfer |
 | 12 | E4-ZV and E4-ZS are not tested against vcell-core's own criteria | `test_vcell_cores_e4_zv_meets_its_criteria`, `…_e4_zs_…` (ZS as a strict xfail) | Written; on local branch `test/e4-zv-zs-criteria` | Oracle: E4-ZV ✓ |
 | 1, 3–5 | No 3D manufactured solution for fixed domains; the coupled MMS case runs the older integrator | None | No plan | — |
 | 2, 5 | No 3D test | None | No plan | — |

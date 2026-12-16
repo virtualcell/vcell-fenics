@@ -81,6 +81,7 @@ QUALITY_FLOOR = 0.3  # a collapse may not make its star poorer than min(the star
 FLIP_GAIN = 1.5  # a flip that does not improve the valences must improve the pair's quality this much
 MAX_FOLD_COS = -0.9  # the output's sharpest fold may not pass min(the input's, this)
 LARGE_CANDIDATES = 4  # and the nearest large old triangles (reach above twice the median)
+PLACE_BLOCK = 8192  # points placed at once (each alone: the result does not depend on it)
 CANDIDATES = 12  # the old triangles (nearest centroids) searched for a closest point (as the spike and snap_to_surface)
 
 
@@ -318,7 +319,18 @@ class _OldSurface:
 
     def place(self, q: Floats, hint: Floats) -> tuple[Floats, Ints, Floats]:
         """The closest points to ``q`` on old triangles facing like ``hint`` (any triangle if none of the candidates
-        does), the triangle and the barycentric coordinates there."""
+        does), the triangle and the barycentric coordinates there. By blocks of `PLACE_BLOCK` points, each placed
+        alone, so the candidates' arrays stay bounded (ADR 028 increment 2b's memory profile)."""
+        if len(q) <= PLACE_BLOCK:
+            return self._place(q, hint)
+        parts = [self._place(q[k : k + PLACE_BLOCK], hint[k : k + PLACE_BLOCK]) for k in range(0, len(q), PLACE_BLOCK)]
+        return (
+            np.concatenate([p[0] for p in parts]),
+            np.concatenate([p[1] for p in parts]),
+            np.concatenate([p[2] for p in parts]),
+        )
+
+    def _place(self, q: Floats, hint: Floats) -> tuple[Floats, Ints, Floats]:
         if len(q) == 0:
             return np.zeros((0, 3)), np.zeros(0, dtype=np.int64), np.zeros((0, 3))
         far, near = self.tree.query(q, k=self.k)

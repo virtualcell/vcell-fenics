@@ -1,4 +1,4 @@
-"""The moving partition in 3D through remeshes (vcell-fenics ADR 028 increment 1, decision 8 as amended by
+"""The moving partition in 3D through remeshes (vcell-fenics ADR 028 increments 1 and 2b, decision 8 as amended by
 Amendment 1 A1 and A7).
 
 - **The rotating sphere** (a ball of radius 0.5 in [-1, 1]³ rotating about z at ω = 3, a species inside, outside and
@@ -13,10 +13,12 @@ Amendment 1 A1 and A7).
   bit for bit across every remesh; the run stops by name when the cell's membrane reaches it (decision 4).
 - **A manufactured solution on both sides** of an expanding sphere (decision 8 as amended in the second review): it
   converges through forced remeshes.
-- **The membrane limits:** the furrow front stops by name when its membrane degrades (increment 1's limit), an
-  expanding sphere by the size criterion.
-- **MPI:** the rotating sphere on two ranks through a remesh, as on one; the Netgen child's abort under `mpiexec -n 2`
-  is a named stop on both ranks.
+- **The membrane renewed (increment 2b):** the furrow front renews its membrane where increment 1 stopped (t = 3.45
+  at h = 1) and stops by name when the renewal is too coarse for its groove (`MembraneRemeshTooCoarse`), or, with
+  those stops lifted, runs on through the renewal with every total kept until the groove closes (contact); an
+  expanding sphere runs past twice its radius, its density converging; the rotating sphere never renews it.
+- **MPI:** the rotating sphere on two ranks through a remesh, and the expanding sphere through a membrane renewal, as
+  on one; the Netgen child's abort under `mpiexec -n 2` is a named stop on both ranks.
 """
 
 from __future__ import annotations
@@ -133,6 +135,8 @@ def test_a_rotating_sphere_runs_through_remeshes_with_its_radius_and_totals_kept
     remeshes = log.count("remeshed the moving partition")
     pending = log.count("second half-move follows on the new mesh")
     assert remeshes >= 4 and pending >= 1, log[-3000:]
+    # a rigid rotation keeps the membrane's triangles: increment 2b never renews it (ADR 028 decision 8)
+    assert "the moving membrane 'pm' remeshed (" not in log
     bundle = Bundle.open(tmp_path / "out" / "results.fenics")
     drift = _radius_drift(bundle)
     no_remesh = (1.0 + _MIDPOINT_DRIFT_PER_STRIDE) ** 40 - 1.0
@@ -560,24 +564,53 @@ math_description:
 """
 
 
+def _assert_totals_kept(bundle: Bundle, pairs: tuple[tuple[str, str], ...]) -> None:
+    for domain, variable in pairs:
+        totals = bundle.stats(domain, variable)[:, 1]
+        assert np.allclose(totals, totals[0], rtol=1e-12, atol=0.0), (variable, totals)
+
+
 @pytest.mark.integration
-def test_the_furrow_runs_until_its_membrane_degrades_and_stops_by_name(
+def test_the_furrow_renews_its_membrane_and_stops_by_name_when_the_renewal_is_too_coarse(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # increment 1's honest limit: the ring pinches the membrane's own triangles, which are never renewed, so the run
-    # stops by name (A3: at about t = 3.45 at h = 1, by the quality test, in spike S2), not by a tangle
+    # increment 1 stopped here at t = 3.45 (h = 1) by the membrane's quality limit; increment 2b renews the membrane
+    # there, but at h = 1 the groove (0.5 wide) is under h: the renewal changes the area by -2.6 % (and a uniform
+    # species locally by 0.56), past Jim's bounds, so the run stops by name with a finer h to try
     argv = _argv(
         tmp_path, _FURROW, _FURROW_GEOMETRY, "--h", "1.0", "--dt", "0.05", "--t-final", "12", "--output-dt", "1"
     )
     assert main([*argv, "--out", str(tmp_path / "out")]) != 0
     log = capsys.readouterr().err
-    stop = re.search(r"at t = ([0-9.]+): the moving membrane 'pm''s surface mesh has degraded \(([^)]*)", log)
+    stop = re.search(r"MembraneRemeshTooCoarse at t = ([0-9.]+): .*?try h ≤ ([0-9]*\.?[0-9]+)", log)
     assert stop is not None, log[-3000:]
-    print(
-        f"the furrow stopped at t = {stop.group(1)} ({stop.group(2)}) after "
-        f"{log.count('remeshed the moving partition')} remesh(es)"
+    print(f"the furrow stopped at t = {stop.group(1)}, suggesting h ≤ {stop.group(2)}")
+    assert 3.0 < float(stop.group(1)) < 4.0 and float(stop.group(2)) < 0.5
+    _assert_totals_kept(Bundle.open(tmp_path / "out" / "results.fenics"), (("ec", "w"), ("pm", "rho")))
+
+
+@pytest.mark.integration
+def test_the_furrow_runs_past_increment_1s_stop_through_a_renewal_with_every_total_kept(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # the machinery, with the renewal's area and local stops lifted: past t = 3.45 through a membrane renewal, every
+    # total to round-off, until the groove (0.5 wide) closes within the contact threshold h/4 (t = 4.6 at h = 1)
+    from vcell_fenics.backend import partition_membrane_3d
+
+    monkeypatch.setattr(partition_membrane_3d, "LOCAL_STOP", math.inf)
+    monkeypatch.setattr(partition_membrane_3d, "AREA_STOP", math.inf)
+    argv = _argv(
+        tmp_path, _FURROW, _FURROW_GEOMETRY, "--h", "1.0", "--dt", "0.05", "--t-final", "12", "--output-dt", "0.5"
     )
-    assert 1.0 < float(stop.group(1)) < 6.0
+    assert main([*argv, "--out", str(tmp_path / "out")]) != 0
+    log = capsys.readouterr().err
+    assert log.count("the moving membrane 'pm' remeshed (") >= 1, log[-3000:]
+    stop = re.search(r"the moving partition at t = ([0-9.]+): the moving membrane 'pm' has come within", log)
+    assert stop is not None, log[-3000:]
+    assert float(stop.group(1)) > 4.0
+    bundle = Bundle.open(tmp_path / "out" / "results.fenics")
+    assert bundle.times[-1] > 3.45
+    _assert_totals_kept(bundle, (("ec", "w"), ("pm", "rho")))
 
 
 _EXPANDING = """
@@ -598,23 +631,115 @@ math_description:
 """
 
 
-@pytest.mark.integration
-def test_an_expanding_sphere_stops_by_the_size_criterion(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    # its triangles keep their shape while its edges grow as R/R₀: the longest edge passes twice its as built near
-    # R = 2 R₀ (A3), before the sphere reaches the box
+def _expanding_argv(tmp_path: Path, h: float, t_final: float) -> list[str]:
     geometry = _GEOMETRY.replace("< 0.25", "< 0.09")  # R₀ = 0.3
     r = "sqrt(geom.x[0]**2 + geom.x[1]**2 + geom.x[2]**2)"
-    # radially at 0.5, as an expression of position (a 3D `0.5 * geom.normal` with a membrane species is refused)
+    # radially at 0.5, as an expression of position
     expanding = _EXPANDING.replace("RADIAL", f"[0.5 * geom.x[0] / {r}, 0.5 * geom.x[1] / {r}, 0.5 * geom.x[2] / {r}]")
-    argv = _argv(tmp_path, expanding, geometry, "--h", "0.2", "--dt", "0.05", "--t-final", "1.2", "--output-dt", "0.1")
-    assert main([*argv, "--out", str(tmp_path / "out")]) != 0
-    log = capsys.readouterr().err
-    stop = re.search(r"at t = ([0-9.]+): the moving membrane 'pm''s surface mesh has degraded \(([^)]*)", log)
-    assert stop is not None, log[-3000:]
-    assert "longest edge" in stop.group(2)
-    t_stop = float(stop.group(1))
-    print(f"the expanding sphere stopped at t = {t_stop} (R/R₀ = {(0.3 + 0.5 * t_stop) / 0.3:.2f}): {stop.group(2)}")
-    assert 0.3 < t_stop < 1.0
+    return _argv(
+        tmp_path, expanding, geometry, "--h", str(h), "--dt", "0.05", "--t-final", str(t_final), "--output-dt", "0.1"
+    )
+
+
+@pytest.mark.integration
+def test_an_expanding_sphere_runs_past_twice_its_radius_and_its_density_converges(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # increment 1 stopped it by the size criterion near R/R₀ = 2 (t ≈ 0.6); increment 2b renews its membrane there and
+    # it runs to R/R₀ = 2.67 (t = 1). Its uniform density is exactly (R₀/R)² while the membrane is a scaled copy of
+    # the realized one (radial nodes), so the error at t = 1 is the renewal's: the conservative transfer's O(h²)
+    # change of density where the remesh changes the area (measured 4.5e-3 at h = 0.1, 2.4e-3 at h = 0.07: order 1.8;
+    # max |c_const − 1| at the renewal 0.044 and 0.021)
+    errors = []
+    for h in (0.1, 0.07):
+        out = tmp_path / f"h{h}"
+        out.mkdir()
+        assert main([*_expanding_argv(out, h, 1.0), "--out", str(out / "out")]) == 0
+        log = capsys.readouterr().err
+        renewals = log.count("the moving membrane 'pm' remeshed (")
+        assert renewals >= 1, log[-3000:]
+        bundle = Bundle.open(out / "out" / "results.fenics")
+        for domain, variable in (("ext", "w"), ("pm", "rho")):
+            totals = bundle.stats(domain, variable)[:, 1]
+            assert np.allclose(totals, totals[0], rtol=1e-12, atol=0.0), (variable, totals)
+        last = len(bundle.times) - 1
+        assert bundle.times[last] == pytest.approx(1.0)
+        exact = (0.3 / (0.3 + 0.5 * bundle.times[last])) ** 2
+        errors.append(float(np.abs(bundle.field("pm", "rho", last) / exact - 1.0).max()))
+        print(f"h = {h}: {renewals} membrane renewal(s), max |rho / exact - 1| at t = 1: {errors[-1]:.3e}")
+    rate = math.log(errors[0] / errors[1]) / math.log(0.1 / 0.07)
+    print(f"order {rate:.2f}")
+    assert errors[0] < 1e-2 and rate > 1.4
+
+
+def _image_expanding_geometry(h: float) -> str:
+    """The expanding sphere's ball (R₀ = 0.3) as a segmented image at voxels of h/2, as geometry YAML."""
+
+    from vcell_fenics.formalism import dump_geometry_yaml
+    from vcell_fenics.formalism.geometry_schema import GeometryImage, PixelClass
+
+    n = round(2.0 / (0.5 * h)) + 1
+    c = np.linspace(-1.0, 1.0, n)
+    xx, yy, zz = np.meshgrid(c, c, c, indexing="ij")
+    labels = np.where(xx**2 + yy**2 + zz**2 < 0.09, 1, 2).astype(np.uint8)
+    names = ("cyto", "ext")
+    return dump_geometry_yaml(
+        GeometryDescription(
+            name="cell",
+            dim=3,
+            extent=(2.0, 2.0, 2.0),
+            origin=(-1.0, -1.0, -1.0),
+            subvolumes=tuple(SubVolume(name, "image", pixel_value=k + 1) for k, name in enumerate(names)),
+            surfaces=(SurfaceClass(name="pm", inside="cyto", outside="ext"),),
+            image=GeometryImage.from_voxels(
+                "seg", labels.T, tuple(PixelClass(nm, k + 1) for k, nm in enumerate(names))
+            ),
+        )
+    )
+
+
+@pytest.mark.integration
+def test_an_expanding_sphere_on_an_image_skeleton_runs_through_a_renewal_and_converges(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # the image path end to end (decision 8 as the review recommended): the ball segmented at voxels of h/2, its
+    # SurfaceNets membrane renewed before the run, renewed again in the run as it doubles its radius, every total to
+    # round-off, and the density's error at t = 1 falling with h
+    r = "sqrt(geom.x[0]**2 + geom.x[1]**2 + geom.x[2]**2)"
+    expanding = _EXPANDING.replace("RADIAL", f"[0.5 * geom.x[0] / {r}, 0.5 * geom.x[1] / {r}, 0.5 * geom.x[2] / {r}]")
+    errors = []
+    for h in (0.1, 0.07):
+        out = tmp_path / f"h{h}"
+        out.mkdir()
+        argv = _argv(
+            out,
+            expanding,
+            _image_expanding_geometry(h),
+            "--h",
+            str(h),
+            "--dt",
+            "0.05",
+            "--t-final",
+            "1",
+            "--output-dt",
+            "0.1",
+        )
+        assert main([*argv, "--out", str(out / "out")]) == 0
+        log = capsys.readouterr().err
+        assert "before the run, the moving membrane 'pm' remeshed" in log, log[-3000:]
+        renewals = log.count("  the moving membrane 'pm' remeshed (")
+        assert renewals >= 1, log[-3000:]
+        bundle = Bundle.open(out / "out" / "results.fenics")
+        _assert_totals_kept(bundle, (("ext", "w"), ("pm", "rho")))
+        last = len(bundle.times) - 1
+        exact = (0.3 / (0.3 + 0.5 * bundle.times[last])) ** 2
+        errors.append(float(np.abs(bundle.field("pm", "rho", last) / exact - 1.0).max()))
+        print(f"image, h = {h}: {renewals} renewal(s) in the run, max |rho / exact - 1| at t = 1: {errors[-1]:.3e}")
+    rate = math.log(errors[0] / errors[1]) / math.log(0.1 / 0.07)
+    print(f"order {rate:.2f}")
+    # measured 8.5e-2 and 4.1e-2 (order 2.06): larger than the analytic run's, since the segmented ball's membrane is
+    # not a sphere of radius R₀ (its nodes' radii differ by about a voxel's share), which (R₀/R)² does not see
+    assert errors[0] < 0.15 and rate > 1.4
 
 
 # --- MPI --------------------------------------------------------------------------------------------------------
@@ -661,6 +786,37 @@ def test_the_rotating_sphere_through_a_remesh_on_two_ranks_as_on_one(tmp_path: P
         gap = np.abs(two.field(domain, variable, last) - one.field(domain, variable, last)[twin]).max()
         print(f"{variable}: two ranks against one, node by node: {gap:.2e}")
         assert gap < 1e-9, (variable, gap)  # measured ≤ 1.2e-11
+        totals = two.stats(domain, variable)[:, 1]
+        assert np.allclose(totals, totals[0], rtol=1e-12, atol=0.0), variable
+
+
+@pytest.mark.integration
+def test_the_expanding_sphere_through_a_membrane_renewal_on_two_ranks_as_on_one(tmp_path: Path) -> None:
+    # increment 2b under MPI: the membrane remesh, its transfer and the pending move's carry on rank 0, the outcome
+    # broadcast; node by node against the serial run
+    argv = _expanding_argv(tmp_path, 0.1, 0.8)
+    serial = subprocess.run(
+        [sys.executable, "-m", "vcell_fenics.cli", *argv, "--out", str(tmp_path / "one")],
+        capture_output=True,
+        text=True,
+        timeout=1800,
+    )
+    assert serial.returncode == 0, serial.stderr[-3000:]
+    parallel = _mpiexec("-m", "vcell_fenics.cli", *argv, "--out", str(tmp_path / "two"))
+    assert parallel.returncode == 0, parallel.stderr[-3000:]
+    renewal = "the moving membrane 'pm' remeshed ("
+    assert serial.stderr.count(renewal) == parallel.stderr.count(renewal) >= 1, parallel.stderr[-3000:]
+    one = Bundle.open(tmp_path / "one" / "results.fenics")
+    two = Bundle.open(tmp_path / "two" / "results.fenics")
+    assert list(one.times) == list(two.times)
+    last = len(one.times) - 1
+    for domain, variable in (("ext", "w"), ("pm", "rho")):
+        x1, x2 = one.coords(domain, last), two.coords(domain, last)
+        distance, twin = cKDTree(x1).query(x2)
+        assert distance.max() < 1e-9, (domain, distance.max())
+        gap = np.abs(two.field(domain, variable, last) - one.field(domain, variable, last)[twin]).max()
+        print(f"{variable}: two ranks against one, node by node: {gap:.2e}")
+        assert gap < 1e-9, (variable, gap)
         totals = two.stats(domain, variable)[:, 1]
         assert np.allclose(totals, totals[0], rtol=1e-12, atol=0.0), variable
 

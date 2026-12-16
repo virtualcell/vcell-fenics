@@ -450,7 +450,7 @@ def _image_moving_task(tmp_path: Path) -> Path:
 
 def test_a_moving_task_on_a_2d_image_geometry_is_accepted(tmp_path: Path) -> None:
     # ADR 025: the geometry's kind is no longer refused here; the runner checks the moving membrane's shape on
-    # the realized mesh (and refuses a 3D image), for every loader
+    # the realized mesh, for every loader
     task = read_simtask(_image_moving_task(tmp_path))
     assert any(sv.subvolume_type.value == "image" for sv in task.geometry.subvolumes)
     assert not any("image" in w for w in check_supported(task))

@@ -22,10 +22,13 @@ The multi-compartment solver keeps every compartment and membrane on one parent 
 4. **The checks.** The front must not come into contact with itself, the box or another membrane
    (`FrontContact`: ADR 016 decision 5 in 2D, ADR 028 decision 4 in 3D, both on rank 0), and the moved parent must
    keep every cell's orientation (`CellOrientation`): either stops the run. In 3D the moving membrane's own triangles
-   must also stay within limits relative to the membrane as realized (`partition_front_3d.MembraneDegraded`, ADR 028
-   decision 5 and A3), since the 3D refill never renews them.
+   must also stay within limits relative to the membrane as built (ADR 028 decision 5 and A3): past them, a driver
+   that can remesh renews the membrane (`degraded`, `remesh_membrane`; increment 2b), any other stops
+   (`partition_front_3d.MembraneDegraded`).
 5. **A pending move** (ADR 028 A1 (a′)): a stride's second half-move left undone for a remesh is carried as the
-   stride prepared it (`pending`, `PendingMove`) and made on the new mesh by node identity (`advance_given`).
+   stride prepared it (`pending`, `PendingMove`) and made on the new mesh by node identity (`advance_given`); a
+   renewed 3D membrane's nodes take it at their provenance on the old triangles first
+   (`partition_membrane_3d.remap_pending`).
 
 The solver carries each species' nodal moments through every move (ADR 015) and reads `parent_velocity` (the
 mesh velocity `w` in the bulk, the transport relative to the mesh `−u (c − w)·∇q`), `membrane_velocity` (the
@@ -706,6 +709,9 @@ class MovingPartition:
         self._fresh_dihedral: float | None = None
         self.baseline: Any = None
         self.last_trigger = ""
+        # 3D: whether passing the membrane's limits asks for a remesh that renews it (ADR 028 increment 2b; the driver
+        # sets it when it can remesh), rather than stopping the run (`MembraneDegraded`, increment 1)
+        self.remesh_membrane = False
         if gdim == 3:
             self._setup_3d(geometry, membrane, mem_mesh, V_m, parent_xyz)
         # The moved parent's validity after every move: a move that tangles it, or distorts it past the hard limit,
@@ -767,7 +773,8 @@ class MovingPartition:
                     (lo, hi),
                     h_mesh,
                     threshold=baseline.contact_threshold if baseline is not None else None,
-                    initial_gap=baseline.contact_gap if baseline is not None else None,
+                    # a membrane renewed before the run: the realized gap, never one the renewal narrowed (A7)
+                    initial_gap=baseline.contact_gap if baseline is not None else geometry.realized_contact_gap,
                 )
                 outcome = ("ok", (self._contact_3d.initial_gap, self._contact_3d.threshold, h_mesh))
             except Exception as error:  # broadcast, so no rank is left waiting
@@ -819,6 +826,15 @@ class MovingPartition:
             self.last_trigger = f"a cell at {smallest:.3g} of its volume as built"
             record_trigger(self.last_trigger)
             return True
+        if self.remesh_membrane and self.baseline is not None:
+            # 3D, increment 2b: the moving membrane past its limits (A3) asks for a remesh that renews it
+            from vcell_fenics.backend.partition_front_3d import membrane_reasons
+
+            reasons = membrane_reasons(self.membrane_measures(), self.baseline)
+            if reasons:
+                self.last_trigger = f"the moving membrane has degraded: {'; '.join(reasons)}"
+                record_trigger(self.last_trigger)
+                return True
         if self._fresh_dihedral is not None:
             # 3D (ADR 028 decision 5): the smallest dihedral angle under a quarter of this mesh's own when fresh, no
             # absolute floor (a refill keeps small skeleton triangles, whose small angles a floor would re-trigger)
@@ -1148,7 +1164,9 @@ class MovingPartition:
                 f"{where}: the motion has distorted the mesh (cell-size ratio grown {self._growth:.3g}x since it "
                 f"was built), past the hard limit of {_MAX_CELL_RATIO_GROWTH:g}x."
             )
-        if self._surface is not None:  # 3D: the moving membrane's own limits (ADR 028 decision 5, A3)
+        if self._surface is not None and not self.remesh_membrane:
+            # 3D: the moving membrane's own limits (ADR 028 decision 5, A3), a stop where it cannot be remeshed (where
+            # it can, `degraded` asks for a remesh that renews it, increment 2b)
             from vcell_fenics.backend.partition_front_3d import check_membrane
 
             check_membrane(self.membrane_measures(), self.baseline, where)

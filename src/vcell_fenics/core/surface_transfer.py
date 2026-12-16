@@ -58,6 +58,10 @@ Ints = NDArray[np.int64]
 Variant = Literal["conservative", "lumped", "consistent"]
 
 UNCOVERED = 0.5  # a new node whose w_j / m_j is under this is reported as uncovered
+# the candidate pairs are found and cut by blocks of this many old triangles, so their arrays (every new triangle
+# within reach of each old one, before the cuts) are bounded (ADR 028 increment 2b: the groove study at h = 0.0625
+# peaked at 11.8 GB, these arrays most of it); every cut is per old triangle, so the result is the same
+CHUNK = 16384
 
 
 class SurfaceTransferError(RuntimeError):
@@ -79,34 +83,45 @@ def surface_mixed_mass(
     # gap of it across: so within reach_o + max reach_n + gap in 3D (the search), then the exact in-plane test.
     reach_o = np.linalg.norm(xo[to] - co[:, None, :], axis=2).max(axis=1)
     reach_n = np.linalg.norm(xn[tn] - cn[:, None, :], axis=2).max(axis=1)
-    lists = cKDTree(cn).query_ball_point(co, reach_o + float(reach_n.max()) + gap)
-    counts = np.fromiter((len(c) for c in lists), dtype=np.int64, count=len(lists))
-    pair_o = np.repeat(np.arange(len(to), dtype=np.int64), counts)
-    pair_n = np.fromiter((j for c in lists for j in c), dtype=np.int64, count=int(counts.sum()))
-    offset = cn[pair_n] - co[pair_o]
-    across = np.einsum("ij,ij->i", offset, no[pair_o])
-    lateral = np.linalg.norm(offset - across[:, None] * no[pair_o], axis=1)
+    tree = cKDTree(cn)
     comp_o, comp_n = _components(xo, to, xn, tn)
-    keep = (
-        (np.einsum("ij,ij->i", nn[pair_n], no[pair_o]) > 0.0)
-        & (lateral <= reach_o[pair_o] + reach_n[pair_n])
-        & (comp_o[pair_o] == comp_n[pair_n])  # never onto another membrane (a nested ball, a second cell)
-    )
-    pair_o, pair_n, across, lateral = pair_o[keep], pair_n[keep], across[keep], lateral[keep]
-    height = np.abs(np.einsum("pkd,pd->pk", xn[tn[pair_n]] - xo[to[pair_o, 0]][:, None, :], no[pair_o])).max(axis=1)
-    # the nearest layer only: a same-facing sheet of the same membrane further across than the old surface's own
-    # relief around the old triangle (a fold stacked over it) takes nothing from it
-    layer = np.abs(across)
-    inside = lateral <= reach_o[pair_o]
-    nearest = np.full(len(to), np.inf)
-    np.minimum.at(nearest, pair_o[inside], layer[inside])
-    unset = ~np.isfinite(nearest)
-    if unset.any():
-        fallback = np.full(len(to), np.inf)
-        np.minimum.at(fallback, pair_o, layer)
-        nearest[unset] = fallback[unset]
-    near = (height <= gap) & (layer <= nearest[pair_o] + _relief(xo, to, no)[pair_o])
-    pair_o, pair_n = pair_o[near], pair_n[near]
+    relief = _relief(xo, to, no)
+    reach_n_max = float(reach_n.max())
+    chosen_o: list[Ints] = []
+    chosen_n: list[Ints] = []
+    for first in range(0, len(to), CHUNK):  # by blocks of old triangles: every test is per old triangle
+        rows = np.arange(first, min(first + CHUNK, len(to)), dtype=np.int64)
+        lists = tree.query_ball_point(co[rows], reach_o[rows] + reach_n_max + gap)
+        counts = np.fromiter((len(c) for c in lists), dtype=np.int64, count=len(lists))
+        pair_o = np.repeat(rows, counts)
+        pair_n = np.fromiter((j for c in lists for j in c), dtype=np.int64, count=int(counts.sum()))
+        del lists
+        offset = cn[pair_n] - co[pair_o]
+        across = np.einsum("ij,ij->i", offset, no[pair_o])
+        lateral = np.linalg.norm(offset - across[:, None] * no[pair_o], axis=1)
+        del offset
+        keep = (
+            (np.einsum("ij,ij->i", nn[pair_n], no[pair_o]) > 0.0)
+            & (lateral <= reach_o[pair_o] + reach_n[pair_n])
+            & (comp_o[pair_o] == comp_n[pair_n])  # never onto another membrane (a nested ball, a second cell)
+        )
+        pair_o, pair_n, across, lateral = pair_o[keep], pair_n[keep], across[keep], lateral[keep]
+        height = np.abs(np.einsum("pkd,pd->pk", xn[tn[pair_n]] - xo[to[pair_o, 0]][:, None, :], no[pair_o])).max(axis=1)
+        # the nearest layer only: a same-facing sheet of the same membrane further across than the old surface's own
+        # relief around the old triangle (a fold stacked over it) takes nothing from it
+        layer = np.abs(across)
+        inside = lateral <= reach_o[pair_o]
+        nearest = np.full(len(to), np.inf)
+        np.minimum.at(nearest, pair_o[inside], layer[inside])
+        unset = ~np.isfinite(nearest)
+        if unset.any():
+            fallback = np.full(len(to), np.inf)
+            np.minimum.at(fallback, pair_o, layer)
+            nearest[unset] = fallback[unset]
+        near = (height <= gap) & (layer <= nearest[pair_o] + relief[pair_o])
+        chosen_o.append(pair_o[near])
+        chosen_n.append(pair_n[near])
+    pair_o, pair_n = np.concatenate(chosen_o), np.concatenate(chosen_n)
     # each old triangle's orthonormal frame, and its block's place in the common plane
     origin = xo[to[:, 0]]
     e1 = xo[to[:, 1]] - origin
