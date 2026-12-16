@@ -50,6 +50,7 @@ from vcell_fenics.backend.cell_force_balance import (
     _is_zero,
     t9_equation,
 )
+from vcell_fenics.backend.step_guard import StepGuard, estimate
 from vcell_fenics.formalism.parser import parse
 from vcell_fenics.formalism.schema import (
     REGION_SPACE,
@@ -204,7 +205,7 @@ def moving_cell_scope(md: MathDescription, geometry: object, membrane: str) -> M
 @dataclass
 class MovingCellResult:
     """Where a moving cell's run ended: the velocity solved there, the strides, the solves and, if it stopped for a
-    remesh, the half-move still to do."""
+    remesh, the half-move still to do; and the step guard (ADR 030), whose remembered bound the next segment keeps."""
 
     velocity: fem.Function
     final_time: float
@@ -212,6 +213,7 @@ class MovingCellResult:
     solves: int
     needs_remesh: bool = False
     pending_move: tuple[float, float] | None = None
+    step_guard: StepGuard | None = None
 
 
 @dataclass
@@ -225,6 +227,30 @@ class CellSpecies:
     integrate: Callable[[float, float, np.ndarray], None]  # over [t0, t1] on the mesh as it is, the mesh velocity held
     save: Callable[[], Callable[[], None]]  # the species as they are; calling the result restores them
     fields: Callable[[], dict[str, fem.Function]]  # every species by name, for an output
+    # the species and the integrator's carried state (its first step, its step count, the tolerances' scales) as they
+    # are; calling the result restores them and reassembles the mass matrices on the mesh as it then is (ADR 030
+    # decision 2). None: a stride cannot be redone, and a rejection stops the run.
+    checkpoint: Callable[[], Callable[[], None]] | None = None
+
+
+def _save_balance(balance: CellForceBalance) -> Callable[[], None]:
+    """The force balance's state (ADR 030 decision 2): the velocity, its `previous` copy, the semi-implicit `Δt` and the
+    time. Its solve is a direct LU solve with no initial guess, so nothing else carries over."""
+
+    problem = balance.problem
+    unknown, previous = problem.unknown.x.array.copy(), problem.previous.x.array.copy()
+    dt = float(problem.dt.value)
+    constants = {id(c): c for c in (problem.time, balance.time) if c is not None}
+    times = [(c, float(c.value)) for c in constants.values()]
+
+    def restore() -> None:
+        problem.unknown.x.array[:] = unknown
+        problem.previous.x.array[:] = previous
+        problem.dt.value = dt
+        for constant, value in times:
+            constant.value = value
+
+    return restore
 
 
 def stride_moving_cell(
@@ -244,6 +270,7 @@ def stride_moving_cell(
     stop_for_remesh: bool,
     fresh: bool,
     velocity_override: Callable[[float, fem.Function], None] | None,
+    step_guard: StepGuard | None = None,
 ) -> MovingCellResult:
     """The moving cell's strides from ``t_start`` over ``stride_ends`` (the module docstring), on a partition the
     caller has assembled: its force balance, its `MovingPartition` (``motion``) and, with species, their
@@ -253,22 +280,32 @@ def stride_moving_cell(
     the mesh (undone); ``fresh``, a geometry just remeshed, must take its first move or the front cannot advance.
     A ``pending_move`` (the second half of a stride left undone) is made first, by forward Euler from a fresh
     solve. With species, a stride stopped before its second half has integrated them to its end: the result's
-    ``final_time`` is the stride's end; with none, it is the stride's midpoint."""
+    ``final_time`` is the stride's end; with none, it is the stride's midpoint.
 
+    **The step guard** (ADR 030; ``step_guard``, returned in the result for the next segment; None runs unguarded,
+    `StepGuard.off`, as before ADR 030): each stride's step is the requested one capped at `z_target/λ̂`, in equal
+    sub-strides landing on the requested ends; once `D₂` is prepared, `ẑ` (`step_guard.estimate`) accepts the
+    stride or rejects it, and a rejected stride's whole state is restored and the stride redone at a shorter step
+    [Hairer–Wanner 1996, §IV.2, second hand]. The pending forward-Euler half after a remesh is not checked (ADR 030
+    decision 2: `(1 + z/2)²` is stable for `z ∈ [−4, 0]`)."""
+
+    from vcell_fenics.backend import front_step
     from vcell_fenics.backend.discrete import MeshTangled
     from vcell_fenics.backend.moving_partition import FrontCannotAdvance, MovingPartition
 
     assert isinstance(motion, MovingPartition)
     membrane = scope.membrane
     ends = [float(e) for e in stride_ends]
+    guard = step_guard if step_guard is not None else StepGuard.off(ends[-1] if ends else t_start)
     velocity = balance.velocity
-    solves = 0
+    solves = strides = 0
     solved = False
+    solved_length = 0.0  # the half-move length the last solve's semi-implicit tension was linearized over
 
     def solve(t_now: float, length: float) -> None:
         """`v` on the geometry as it is now, from the species as they are, its tension linearized over the
         half-move it drives (ADR 023 decision 4)."""
-        nonlocal solves, solved
+        nonlocal solves, solved, solved_length
         if species is not None:
             species.sync()
         if velocity_override is not None:
@@ -277,6 +314,7 @@ def stride_moving_cell(
             balance.solve(t_now, semi_implicit_dt=length if scope.tension else None)
         solves += 1
         solved = True
+        solved_length = length
 
     def half_move(t_front: float, t_end: float, length: float, *, midpoint_of: np.ndarray | None = None) -> bool:
         """Prepare and make one half-move, its front reading `sim.t` at ``t_front``; False if the mesh needs a remesh
@@ -297,11 +335,7 @@ def stride_moving_cell(
                 motion.apply()
         except MeshTangled as error:
             if fresh_mesh[0]:
-                raise FrontCannotAdvance(
-                    f"the moving membrane {membrane!r} cannot advance at t = {t_end:g}: a freshly remeshed mesh "
-                    f"tangled on its first move, so the front folds or closes on itself there (vcell-fenics ADR 016 "
-                    f"decision 6). {error}"
-                ) from error
+                raise FrontCannotAdvance(cannot_advance(membrane, t_end, error)) from error
             if not stop_for_remesh:
                 raise
             return False
@@ -316,20 +350,103 @@ def stride_moving_cell(
         return any(abs(t_now - r) <= 1.0e-12 * max(1.0, abs(r)) for r in recorded)
 
     def next_half(t_now: float) -> float:
+        """Half the next stride the guard will take from ``t_now`` (the requested stride, unless `λ̂` caps it)."""
         later = [e for e in ends if e > t_now + 1.0e-12 * max(1.0, abs(t_now))]
-        return 0.5 * (later[0] - t_now) if later else 0.0
+        return 0.5 * (guard.next_end(t_now, later[0]) - t_now) if later else 0.0
 
     def output(t_now: float) -> None:
         assert on_output is not None
-        solve(t_now, next_half(t_now))  # this output's velocity is the next stride's first solve
+        # this output's velocity is the next stride's first solve. With a tension it reads the half-move it drives
+        # (ADR 023 decision 4): if that stride is then rejected, its redo re-solves `vⁿ` over the shorter half and the
+        # recorded field stays the first solve's, an `O(Δt)` difference in the semi-implicit term only (ADR 030)
+        solve(t_now, next_half(t_now))
         fields = species.fields() if species is not None else {}
         on_output(t_now, {**fields, velocity_name: velocity})
 
     def stopped(t_now: float, pending: tuple[float, float] | None = None) -> MovingCellResult:
-        return MovingCellResult(velocity, t_now, strides, solves, needs_remesh=True, pending_move=pending)
+        return MovingCellResult(
+            velocity, t_now, strides, solves, needs_remesh=True, pending_move=pending, step_guard=guard
+        )
 
-    t, strides = t_start, 0
-    if pending_move is not None:  # the second half of a stride, made on the new mesh by forward Euler
+    def save_stride() -> Callable[[], None]:
+        """The stride's start (ADR 030 decision 2's restore list); calling the result restores it."""
+        restore_motion = motion.save_state()
+        restore_species = species.checkpoint() if species is not None and species.checkpoint is not None else None
+        restore_balance = _save_balance(balance)
+        record = front_step.mark()
+        state = (solved, solved_length, fresh_mesh[0])
+
+        def restore() -> None:
+            nonlocal solved, solved_length
+            if species is not None and restore_species is None:
+                raise RuntimeError("a moving cell's stride cannot be redone: its species give no checkpoint")
+            restore_motion()  # the coordinates first: the species' masses are reassembled on them
+            if restore_species is not None:
+                restore_species()
+            remeasure()
+            restore_balance()
+            front_step.rewind(record)
+            solved, solved_length, fresh_mesh[0] = state
+
+        return restore
+
+    def judged(t_now: float, length: float, first_front: tuple[np.ndarray, np.ndarray, np.ndarray]) -> str:
+        """The guard's verdict on the stride from ``t_now`` of ``length``, `D₂` just prepared."""
+        points, d1, edges = first_front
+        _, d2, _ = motion.prepared_front()
+        found = estimate(points, d1, d2, edges)
+        return guard.judge(t_now, length, found, f"the moving cell {scope.member!r} (membrane {membrane!r})")
+
+    def one_stride(t: float, t_end: float) -> MovingCellResult | bool:
+        """One stride of the explicit midpoint rule from ``t`` to ``t_end``: True when made, False when rejected and
+        restored (to be redone), a result when it stopped for a remesh."""
+        nonlocal solved, strides
+        half = 0.5 * (t_end - t)
+        restore = save_stride()
+        if not solved or (scope.tension and solved_length != half):
+            solve(t, half)  # step 1: vⁿ from mⁿ (again on a redo with a tension: it reads the step, ADR 023 d4)
+        solved = False
+        if not half_move(t, t + half, half):  # step 2: D₁ = (Δt/2)·F(xⁿ, mⁿ, tⁿ)
+            return stopped(t)
+        first = motion.membrane_velocity.x.array.copy()
+        first_front = motion.prepared_front()
+        if species is None:
+            solve(t + half, half)
+            solved = False
+            if stop_for_remesh and not fresh_mesh[0] and motion.degraded():
+                strides += 1  # the first half done; the second waits for the new mesh
+                return stopped(t + half, (t_end, half))
+            motion.prepare(t_end, half, midpoint_of=first, t_front=t + half)
+            if judged(t, t_end - t, first_front) != "accept":
+                restore()
+                return False
+            if not make_move(t_end):
+                strides += 1  # the first half done; the second waits for the new mesh
+                return stopped(t + half, (t_end, half))
+            return True
+        d1 = motion.parent_velocity.x.array * half  # the displacement just made
+        restore_species = species.save()  # mⁿ, carried to x^{n+½}
+        species.integrate(t, t + half, d1 / half)  # step 3: the predictor, vⁿ held, giving m*
+        solve(t + half, half)  # step 4: v^{n+½} from m*
+        solved = False
+        species.sync()
+        d2 = motion.prepare(t_end, half, midpoint_of=first, t_front=t + half)  # D₂, unmade
+        restore_species()
+        if judged(t, t_end - t, first_front) != "accept":
+            restore()
+            return False
+        species.integrate(t, t_end, (d1 + d2) / (2.0 * half))  # step 5: the corrector, v^{n+½} held
+        # step 6: the second half-move by D₂, carrying mⁿ⁺¹ (or left pending for the new mesh)
+        if stop_for_remesh and not fresh_mesh[0] and motion.degraded():
+            strides += 1
+            return stopped(t_end, (t_end, half))
+        if not make_move(t_end):
+            strides += 1
+            return stopped(t_end, (t_end, half))
+        return True
+
+    t = t_start
+    if pending_move is not None:  # the second half of a stride, made on the new mesh by forward Euler (unchecked)
         t_move, length = pending_move
         solve(t_move - length, length)
         if not half_move(t_move - length, t_move, length):
@@ -342,48 +459,44 @@ def stride_moving_cell(
             output(t)
     elif on_output is not None and t <= 0.0 and at_output(t):
         output(t)
-    for t_end in ends:
-        if t_end <= t + 1.0e-12 * max(1.0, abs(t)):
-            continue
-        half = 0.5 * (t_end - t)
-        if not solved:
-            solve(t, half)  # step 1: vⁿ from mⁿ
-        solved = False
-        if not half_move(t, t + half, half):  # step 2: D₁ = (Δt/2)·F(xⁿ, mⁿ, tⁿ)
-            return stopped(t)
-        first = motion.membrane_velocity.x.array.copy()
-        if species is None:
-            solve(t + half, half)
-            solved = False
-            if not half_move(t + half, t_end, half, midpoint_of=first):
-                strides += 1  # the first half done; the second waits for the new mesh
-                return stopped(t + half, (t_end, half))
-        else:
-            d1 = motion.parent_velocity.x.array * half  # the displacement just made
-            restore = species.save()  # mⁿ, carried to x^{n+½}
-            species.integrate(t, t + half, d1 / half)  # step 3: the predictor, vⁿ held, giving m*
-            solve(t + half, half)  # step 4: v^{n+½} from m*
-            solved = False
-            species.sync()
-            d2 = motion.prepare(t_end, half, midpoint_of=first, t_front=t + half)  # D₂, unmade
-            restore()
-            species.integrate(t, t_end, (d1 + d2) / (2.0 * half))  # step 5: the corrector, v^{n+½} held
-            # step 6: the second half-move by D₂, carrying mⁿ⁺¹ (or left pending for the new mesh)
-            if stop_for_remesh and not fresh_mesh[0] and motion.degraded():
-                strides += 1
-                return stopped(t_end, (t_end, half))
-            if not make_move(t_end):
-                strides += 1
-                return stopped(t_end, (t_end, half))
-        t = t_end
-        strides += 1
-        if on_progress is not None:
-            on_progress(t)
-        if on_output is not None and at_output(t):
-            output(t)
+    for stride_end in ends:
+        while stride_end > t + 1.0e-12 * max(1.0, abs(t)):
+            t_end = guard.next_end(t, stride_end)
+            made = one_stride(t, t_end)
+            if isinstance(made, MovingCellResult):
+                return made
+            if not made:
+                continue  # rejected and restored: redone at the step the guard now allows
+            t = t_end
+            strides += 1
+            if on_progress is not None:
+                on_progress(t)
+            if on_output is not None and at_output(t):
+                output(t)
     if not solved:
         solve(t, 0.0)
-    return MovingCellResult(velocity, t, strides, solves)
+    return MovingCellResult(velocity, t, strides, solves, step_guard=guard)
+
+
+def cannot_advance(membrane: str, t_end: float, error: Exception) -> str:
+    """The message of `FrontCannotAdvance` (ADR 016 decision 6): a fresh mesh's first move failed. The front's own
+    geometry is the usual cause; when the move was large against the front's node spacing, the step is named as the
+    likelier one (ADR 030 decision 5)."""
+
+    from vcell_fenics.backend import front_step
+
+    failed = front_step.peek_failed()
+    cause = "so the front folds or closes on itself there"
+    if failed is not None and failed[1] > front_step.ADVISORY * (1.0 if failed[3] == "half-move" else 2.0):
+        _, ratio, edge_strain, span = failed
+        cause = (
+            f"its move was {ratio:.3g} of the front's node spacing in one {span} (neighbour strain {edge_strain:.3g}): "
+            f"a step too large for the front may explain it, rather than the front folding or closing on itself"
+        )
+    return (
+        f"the moving membrane {membrane!r} cannot advance at t = {t_end:g}: a freshly remeshed mesh could not take "
+        f"its first move, {cause} (vcell-fenics ADR 016 decision 6). {error}"
+    )
 
 
 def integrate_moving_cell(
@@ -400,12 +513,15 @@ def integrate_moving_cell(
     pending_move: tuple[float, float] | None = None,
     stop_for_remesh: bool = False,
     velocity_override: Callable[[float, fem.Function], None] | None = None,
+    step_guard: StepGuard | None = None,
 ) -> MovingCellResult:
     """Move one cell with no species by its force balance from ``t_start`` to ``t_final`` over ``stride_ends`` (the
     module docstring): a thin wrapper over `integrate_multi_compartment`, which runs a moving cell with or without
     species (ADR 024 decision 1). ``on_output(t, {v: velocity})`` at each of ``output_times``, which must be stride
     ends. With ``stop_for_remesh`` it returns early, ``needs_remesh`` set; a ``pending_move`` is then made first on
-    the next geometry, by forward Euler from a fresh solve."""
+    the next geometry, by forward Euler from a fresh solve. ``step_guard`` (ADR 030), unguarded if None
+    (`StepGuard.off`), is returned in the result: pass it to the next segment so its remembered stiffness bound
+    survives a remesh."""
 
     from vcell_fenics.backend.multi_compartment import (
         MultiCompartmentGeometry,
@@ -417,6 +533,7 @@ def integrate_moving_cell(
     ends = [float(e) for e in stride_ends]
     if not ends or abs(ends[-1] - t_final) > 1.0e-12 * max(1.0, abs(t_final)) or any(b <= a for a, b in pairwise(ends)):
         raise ValueError(f"stride_ends must rise strictly to t_final = {t_final}: {ends}")
+    guard = step_guard if step_guard is not None else StepGuard.off(t_final)
     result = integrate_multi_compartment(
         md,
         geometry,
@@ -430,6 +547,7 @@ def integrate_moving_cell(
         pending_move=pending_move,
         stop_for_remesh=stop_for_remesh,
         velocity_override=velocity_override,
+        step_guard=guard,
     )
     assert result.velocity is not None
     return MovingCellResult(
@@ -439,6 +557,7 @@ def integrate_moving_cell(
         result.solves,
         needs_remesh=result.needs_remesh,
         pending_move=_half_move(result.pending_move),
+        step_guard=guard,
     )
 
 

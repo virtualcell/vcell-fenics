@@ -129,6 +129,7 @@ from vcell_fenics.formalism.validator import validate_or_raise
 if TYPE_CHECKING:
     from vcell_fenics.backend.moving_partition import PendingMove
     from vcell_fenics.backend.partition_front_3d import FrontBaseline
+    from vcell_fenics.backend.step_guard import StepGuard
 
 # a compartment's share of a box face: its own facet tag (distinct from the membranes' and the faces')
 _BOX_TAG_BASE = 10_000
@@ -377,6 +378,7 @@ def integrate_multi_compartment(
     persistent_integrator: bool = False,
     tolerance_scaling: ToleranceScaling = "species",
     tolerance_scales: SpeciesScales | None = None,
+    step_guard: StepGuard | None = None,
 ) -> MultiCompartmentResult:
     """Integrate ``md`` on ``geometry`` to ``t_final`` (the module docstring). ``on_output(t, fields)`` receives
     every species and region variable by name (snapshots valid for the call) at each of ``output_times``,
@@ -409,7 +411,11 @@ def integrate_multi_compartment(
     ``tolerance_scaling`` (ADR 022): ``"species"`` gives each species and region variable an absolute tolerance
     from its own running maximum and weighs them equally in the error norm (`backend/tolerances.py`);
     ``"scalar"`` keeps ``rtol`` and ``atol`` as given for every unknown. ``tolerance_scales`` carries the running
-    maxima across calls (a restart after a remesh); the caller reads them for its summary."""
+    maxima across calls (a restart after a remesh); the caller reads them for its summary.
+
+    ``step_guard`` (vcell-fenics ADR 030) is a moving cell's time-step guard, carried across calls (a restart after a
+    remesh) so its remembered stiffness bound survives; unguarded if None, as the stride was before ADR 030 (the
+    runner always passes one). Other routes ignore it."""
 
     validate_or_raise(md)
     if persistent_integrator and motion_membrane is not None:
@@ -462,6 +468,7 @@ def integrate_multi_compartment(
                 stop_for_remesh=stop_for_remesh,
                 fresh=initial is not None or pending_move is not None or t_start > 0.0,
                 velocity_override=velocity_override,
+                step_guard=step_guard,
             )
         template_eqs = [eq for eq in template_eqs if eq is not t9]
     elif velocity_override is not None:
@@ -1125,11 +1132,9 @@ def integrate_multi_compartment(
                 move(t_move, length, t_front, given)
             except MeshTangled as error:
                 if fresh:
-                    raise FrontCannotAdvance(
-                        f"the moving membrane {motion_membrane!r} cannot advance at t = {t_move:g}: a freshly remeshed "
-                        f"mesh tangled on its first move, so the front folds or closes on itself there "
-                        f"(vcell-fenics ADR 016 decision 6). {error}"
-                    ) from error
+                    from vcell_fenics.backend.moving_cell import cannot_advance
+
+                    raise FrontCannotAdvance(cannot_advance(str(motion_membrane), t_move, error)) from error
                 if not stop_for_remesh:
                     raise
                 from vcell_fenics.backend.moving_partition import record_trigger
@@ -1182,13 +1187,32 @@ def integrate_multi_compartment(
                 scatter(state_vec, states)
                 return views.of(states)
 
+            def checkpoint() -> Callable[[], None]:
+                """The species and the integrator's carried state, for a rejected stride (ADR 030 decision 2): the
+                state vector, the carried first step and the step count, and the tolerances' running maxima. The
+                restore reassembles the mass matrices on the mesh as it then is (restored first)."""
+                saved, saved_dt, saved_steps = state_vec.array_r.copy(), dt, steps
+                restore_tolerances = tolerances.save()
+
+                def restore() -> None:
+                    nonlocal masses, dt, steps
+                    state_vec.array[:] = saved
+                    scatter(state_vec, states)
+                    for mass in masses.values():
+                        mass.destroy()
+                    masses = assemble_masses()
+                    dt, steps = saved_dt, saved_steps
+                    restore_tolerances()
+
+                return restore
+
             moving = stride_moving_cell(
                 scope=cell_scope,
                 velocity_name=t9.variable,
                 balance=balance,
                 motion=motion,
                 remeasure=remeasure_sizes,
-                species=CellSpecies(sync, carry, integrate, save, species_fields),
+                species=CellSpecies(sync, carry, integrate, save, species_fields, checkpoint),
                 t_start=t_start,
                 stride_ends=stride_ends,
                 output_times=output_times,
@@ -1198,6 +1222,7 @@ def integrate_multi_compartment(
                 stop_for_remesh=stop_for_remesh,
                 fresh=fresh or pending_move is not None or t_start > 0.0,
                 velocity_override=velocity_override,
+                step_guard=step_guard,
             )
             needs_remesh, pending, t = moving.needs_remesh, moving.pending_move, moving.final_time
             strides, cell_solves, solved = moving.strides, moving.solves, True
@@ -1391,6 +1416,7 @@ def _move_a_cell_alone(
     stop_for_remesh: bool,
     fresh: bool,
     velocity_override: Callable[[float, fem.Function], None] | None,
+    step_guard: Any = None,
 ) -> MultiCompartmentResult:
     """A moving cell with no species (ADR 023; ADR 024 decision 1): the force balance and the moving partition, and
     the moving cell's strides with no state vector, integrator, mass or transport forms."""
@@ -1441,6 +1467,7 @@ def _move_a_cell_alone(
         stop_for_remesh=stop_for_remesh,
         fresh=fresh,
         velocity_override=velocity_override,
+        step_guard=step_guard,
     )
     return MultiCompartmentResult(
         {},

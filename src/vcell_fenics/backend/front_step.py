@@ -25,7 +25,7 @@ reduced over the ranks, with the time and position of the global maximum, so eve
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 from mpi4py import MPI
@@ -117,16 +117,129 @@ _capped_run = 0  # nodes the entropy corner rule capped over the run (ADR 026 de
 _capped_interval = 0
 _notes: list[str] = []  # lines for the run's log, once each (e.g. a front's law, ADR 026 decision 2)
 _noted: set[str] = set()
+Span = Literal["half-move", "step"]
+"""What one recorded move covers: half a stride (the moving partition; `ADVISORY` is calibrated for it) or a whole step
+(the single-domain route: about twice the half-move's ratio for the same front and `Δt`)."""
+
+Move = tuple[float | None, float, float, Span]
+"""A move for a stop's message: its end time, ratio, neighbour strain (NaN if not measured) and span."""
+
+_failed: Move | None = None  # the move that just failed, cleared by any later move made
+_last: Move | None = None  # the last move made (recorded)
 
 
 def reset() -> None:
     """Forget every recorded move: the start of a run."""
 
-    global _run, _interval, _capped_run, _capped_interval
+    global _run, _interval, _capped_run, _capped_interval, _failed, _last
     _run = _interval = None
     _capped_run = _capped_interval = 0
+    _failed = _last = None
     _notes.clear()
     _noted.clear()
+
+
+Mark = tuple[FrontStep | None, FrontStep | None, int, int, Move | None, Move | None]
+
+
+def mark() -> Mark:
+    """The record as it is now, for `rewind`: a moving cell's rejected stride is undone, its moves with it
+    (vcell-fenics ADR 030 decision 2's restore list)."""
+
+    return _run, _interval, _capped_run, _capped_interval, _failed, _last
+
+
+def rewind(to: Mark) -> None:
+    """Forget every move recorded since `mark` returned ``to``."""
+
+    global _run, _interval, _capped_run, _capped_interval, _failed, _last
+    _run, _interval, _capped_run, _capped_interval, _failed, _last = to
+
+
+def strain(
+    points: NDArray[np.floating], displacement: NDArray[np.floating], edges: NDArray[np.integer], owned: int | None
+) -> float:
+    """``e = max over front edges |d_i − d_j| / |x_i − x_j|``, the relative motion of neighbours in one move (ADR 030
+    Context), over the edges with an owned node (this rank's; collective reductions are the caller's)."""
+
+    if not len(edges):
+        return 0.0
+    count = len(points) if owned is None else owned
+    keep = (edges[:, 0] < count) | (edges[:, 1] < count)
+    a, b = edges[keep, 0], edges[keep, 1]
+    lengths = np.linalg.norm(points[a] - points[b], axis=1)
+    ok = lengths > 0.0
+    if not ok.any():
+        return 0.0
+    return float((np.linalg.norm(displacement[a] - displacement[b], axis=1)[ok] / lengths[ok]).max())
+
+
+def record_failed(comm: MPI.Comm, t: float | None, ratio: float, edge_strain: float, span: Span) -> None:
+    """A move that failed (it tangled or distorted the mesh, or met contact): its ratio and strain, reduced over
+    ``comm`` (collective), for the stop's message (ADR 030 decision 5). The run's record is not changed; the next move
+    made, or a remesh that recovers (`forget_failed`), clears it."""
+
+    global _failed
+    _failed = (t, float(comm.allreduce(ratio, op=MPI.MAX)), float(comm.allreduce(edge_strain, op=MPI.MAX)), span)
+
+
+def forget_failed() -> None:
+    """The failed move was recovered from (a remesh, then a redo): it no longer explains a later stop."""
+
+    global _failed
+    _failed = None
+
+
+def peek_failed() -> Move | None:
+    """The move that just failed (`record_failed`), kept."""
+
+    return _failed
+
+
+def take_failed() -> Move | None:
+    """The move that just failed (`record_failed`), forgotten."""
+
+    global _failed
+    failed, _failed = _failed, None
+    return failed
+
+
+def suggested_dt(dt: float, ratio: float, span: Span) -> float:
+    """The requested ``dt`` scaled so the move's ratio meets the advisory (the ratio grows in proportion to the step):
+    `ADVISORY` for a half-move, twice it for a whole step (the module docstring)."""
+
+    return dt * (ADVISORY if span == "half-move" else 2.0 * ADVISORY) / ratio
+
+
+def step_advice(dt: float | None, *, restate: bool = True) -> str:
+    """What a stop on a moving route says about the step (ADR 030 decision 5): the move that failed, or else the last
+    move made before the stop (a check after the move, such as the cell-volume limit), with its ratio per half-move or
+    per step, and, when that exceeds the advisory, a suggested ``Δt``. ``restate`` False gives only the suggestion,
+    for a message that already names the ratio (`moving_cell.cannot_advance`). Empty when nothing was recorded."""
+
+    move = take_failed()
+    which = "the failing move"
+    if move is None:
+        move, which = _last, "the last move before the stop"
+    if move is None:
+        return ""
+    t, ratio, edge_strain, span = move
+    at = "" if t is None else f" (to t = {t:g})"
+    strain_text = "" if edge_strain != edge_strain else f", neighbour strain {edge_strain:.3g}"
+    said = f"{which}{at} moved the front {ratio:.3g} of its node spacing in one {span}{strain_text}"
+    limit = ADVISORY if span == "half-move" else 2.0 * ADVISORY
+    if ratio <= limit or dt is None or not dt > 0.0:
+        return f"{said}." if restate else ""
+    suggestion = (
+        f"Δt ≤ {suggested_dt(dt, ratio, span):.2g} (the requested {dt:g} scaled to a ratio of {limit:g} per {span}) is "
+        f"suggested (vcell-fenics ADR 030 decision 5)."
+    )
+    if not restate:
+        return suggestion
+    return (
+        f"{said}: a step that large can tangle the mesh, so the step, not the front's shape, may explain the stop; "
+        f"{suggestion}"
+    )
 
 
 def record_capped(capped: int) -> None:
@@ -154,15 +267,19 @@ def take_notes() -> list[str]:
     return lines
 
 
-def record(comm: MPI.Comm, t: float | None, ratio: float, position: NDArray[np.floating] | None) -> FrontStep:
+def record(
+    comm: MPI.Comm, t: float | None, ratio: float, position: NDArray[np.floating] | None, span: Span = "half-move"
+) -> FrontStep:
     """Record one move's largest ratio on this rank (``position`` the node's, or None if the rank has none),
-    reduced over ``comm``: collective. Returns the move's global record."""
+    reduced over ``comm``: collective. Returns the move's global record. A move made clears any earlier failed one
+    (ADR 030 decision 5: a stop names only its own move)."""
 
-    global _run, _interval
+    global _run, _interval, _failed, _last
     local = (float(ratio), comm.rank) if position is not None else (-1.0, comm.rank)
     best, owner = comm.allreduce(local, op=MPI.MAXLOC)
     where = comm.bcast(tuple(float(c) for c in position) if comm.rank == owner and position is not None else (), owner)
     step = FrontStep(max(best, 0.0), t, tuple(where))
+    _failed, _last = None, (t, step.ratio, float("nan"), span)
     if _run is None or step.ratio > _run.ratio:
         _run = step
     if _interval is None or step.ratio > _interval.ratio:
@@ -219,13 +336,22 @@ __all__ = [
     "FrontStep",
     "describe",
     "edges_of",
+    "forget_failed",
+    "mark",
     "note",
+    "peek_failed",
     "record",
     "record_capped",
+    "record_failed",
     "reset",
+    "rewind",
     "run_maximum",
+    "step_advice",
     "step_ratio",
+    "strain",
+    "suggested_dt",
     "summary",
+    "take_failed",
     "take_interval",
     "take_notes",
 ]

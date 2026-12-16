@@ -271,7 +271,8 @@ with a moving membrane through `_prepare_moving_cell` and the moving partition's
 - **Species on the moving cell** (5b), and how their transport's mesh velocity fits decision 3 (c)'s second
   half-move.
 - **A time-step rule** tied to the front's speed and stability (decision 3), and a fixed-point iteration of the
-  stagger (decision 3 (d)).
+  stagger (decision 3 (d)). *The step rule decided by [ADR 030](030-a-time-step-guard-for-the-moving-cell.md)
+  (accepted 2026-12-14): a step guard.*
 - **3D, several loops, junctions** (stages 4b and 4c), and MPI for the moving partition.
 - **A tension on a growing front** (ADR 019 decision 5 keeps it out), and the refused combinations of decision 7.
 

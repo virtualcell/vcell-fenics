@@ -452,6 +452,20 @@ Newest first. One entry per landed step or notable finding.
   - **Code review (2026-12-15):** eight findings fixed, the major one the transfer sending mass to a nested
     same-facing sheet within `gap` (half of it, in the reviewer's three-sphere case); now restricted to the same
     membrane and its nearest layer.
+- **2026-12-14** — **ADR 030 built: a time-step guard for the moving cell** (branch `feat/030-step-guard`, not yet a
+  PR; ADR 030's implementation notes hold the details).
+  - **Built:** `backend/step_guard.py` (`ẑ`, the remembered `λ̂`, accept/shrink/reject, `StepGuardExhausted`); the
+    stride's full restore and redo in `stride_moving_cell`; the runner guards every moving-cell run and records
+    `dt_requested`, `z_target`, `z_max` (before the run), `strides_rejected`, `strides_shrunk`, `dt_effective`,
+    `dt_smallest`, `lambda_hat`, `z_min` (on failed runs too), and logs each interval's strides; tangle stops on the
+    other moving routes name the failing move's step ratio and suggest a `Δt` (decision 5).
+  - **Measured:** E4-ZV through the CLI at its default `Δt` = 0.25 now completes to `t = 6` (one rejection, then 72
+    strides of 0.0833), speed 0.9406 over [4, 6], variation 0.45 % (D131 met); at 0.05 identical to `main`.
+  - **Decided (Jim, 2026-12-14):** direct solver calls run unguarded by default (`StepGuard.off`), the runner always
+    guards; two ADR 024 CLI tests now assert the guarded stride counts (E3's front reads `ẑ = −1.85` at `Δt` 0.05).
+    The floor's `λ̂` is read as the chain's first learned bound.
+  - **Review fixes:** a non-finite front law stops at once by name; a stop names only its own move; each ratio carries
+    its span (half-move or step).
 
 - **2026-12-13** — **ADR 029 built: the fitted 3D normal; the 3D normal-law refusal removed** (branch
   `feat/029-fitted-normal`, not yet a PR; ADR 029's implementation notes hold the details).

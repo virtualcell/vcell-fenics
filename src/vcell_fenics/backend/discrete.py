@@ -575,7 +575,7 @@ class _MeshMotion:
             t_end = 0.0 if t is None else float(t)
             front_time(t_end - dt)
             first = self._evaluate()
-            total = self._half_move(0.5 * dt * first, start)
+            total = self._half_move(0.5 * dt * first, start, span="half-move")
             front_time(t_end - 0.5 * dt)
             total = total + self._half_move(0.5 * dt * (2.0 * self._evaluate() - first), start)
         self._displacement.x.array[:] = total
@@ -583,7 +583,7 @@ class _MeshMotion:
         ratio, node = front_step.step_ratio(
             start, increment, self._front_edges, self._front_owned, index_map=self._mesh.geometry.index_map()
         )
-        front_step.record(self._mesh.comm, t, ratio, start[node].copy() if node >= 0 else None)
+        front_step.record(self._mesh.comm, t, ratio, start[node].copy() if node >= 0 else None, span="step")
         volumes_after = self._cell_volumes()
         v_min, v_max = self._volume_extremes(volumes_after)
         if not (math.isfinite(v_min) and math.isfinite(v_max)) or v_min <= 0.0:
@@ -613,11 +613,12 @@ class _MeshMotion:
         self._velocity_values.interpolate(self._velocity_expression)
         return np.array(self._velocity_values.x.array, dtype=np.float64)
 
-    def _half_move(self, displacement: np.ndarray, start: np.ndarray) -> np.ndarray:
+    def _half_move(self, displacement: np.ndarray, start: np.ndarray, *, span: front_step.Span = "step") -> np.ndarray:
         """Move the mesh by ``displacement`` (dof order) on its boundary: slid along the moved boundary (2D, opted
         in), harmonically extended into a bulk's interior. Returns the displacement made (dof order). A move that
         inverts a cell restores the mesh to ``start`` (the step's start, so a second half undoes both) and raises
-        `MeshTangled`."""
+        `MeshTangled`. ``span`` is what the displacement from ``start`` covers when it fails (the stop's message,
+        ADR 030 decision 5): the first half of a midpoint step, or the whole step (forward Euler, or both halves)."""
         gdim = self._gdim
         self._displacement.x.array[:] = displacement
         if self._loop is not None and self._fractions is not None:
@@ -633,6 +634,13 @@ class _MeshMotion:
             try:
                 self._orientation.check("prescribed motion")
             except MeshQualityError as error:
+                # the failing move's ratio and neighbour strain, for the stop's message (ADR 030 decision 5)
+                moved = (self._mesh.geometry.x[:, :gdim] - start)[: len(start)]
+                ratio, _ = front_step.step_ratio(
+                    start, moved, self._front_edges, self._front_owned, index_map=self._mesh.geometry.index_map()
+                )
+                edge_strain = front_step.strain(start, moved, self._front_edges, self._front_owned)
+                front_step.record_failed(self._mesh.comm, None, ratio, edge_strain, span)
                 self._mesh.geometry.x[:, :gdim] = start  # undone: the mesh stays valid for a remesh
                 raise MeshTangled(str(error)) from error
         return made

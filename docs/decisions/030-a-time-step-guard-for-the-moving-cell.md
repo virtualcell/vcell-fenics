@@ -234,7 +234,9 @@ from an instrumented re-run that logged every prepared move (the rows marked †
      `dt_requested`.
    - **The helpful stop:** a prescribed front forced to tangle names its step and a `Δt` (decision 5).
    - **Unchanged:** ADR 023's E3 tests (*checked*: `λ` −30.6 and −26.7, 023 line 91; transient `Δt` ≤ 0.0125 and
-     `t = 1` at 0.01, 023 lines 254–256, so `|z|` ≤ 0.38), and ADR 024's tests.
+     `t = 1` at 0.01, 023 lines 254–256, so `|z|` ≤ 0.38), and ADR 024's tests. *Corrected in the implementation
+     notes:* the `|z|` ≤ 0.38 bound covers E3's order tests only; ADR 024's tests run E3's front at `Δt = 0.05`, where
+     `ẑ ≈ −1.85`, so the guard changes those that run through the runner.
    - *Recommendation: yes.*
 
 ## Not decided here
@@ -303,3 +305,67 @@ and derived `λ` from the document's front law (now in Context). Its findings:
   - *Cited second hand*, through the second review; not read here.
   - *Use:* stiffness detection from a step's own increments, and its limit (decision 2, Context's toy); Rosenbrock
     and W-methods for decision 1 (b).
+
+## Implementation notes (2026-12-14, branch `feat/030-step-guard`)
+
+Built as decided: `backend/step_guard.py` (the estimate, `StepGuard`, `StepGuardExhausted`), the stride loop in
+`backend/moving_cell.py` (`stride_moving_cell`: `save_stride`, `one_stride`, `judged`), the restore pieces
+(`MovingPartition.save_state`, `CellSpecies.checkpoint`, `ToleranceControl.save`, `front_step.mark`/`rewind`), the
+runner's guard, log and summary, and decision 5's stop (`front_step.record_failed`/`step_advice`,
+`moving_cell.cannot_advance`). Tests: `tests/test_step_guard.py`. Only the deviations and what the decisions left
+open are listed here.
+
+- **The guard runs in the runner; a direct call of the solver is unguarded unless given one.** Decision 7 expected
+  ADR 024's tests unchanged; measured, they are not: E3's front with myosin at `Δt = 0.05` reads `ẑ = −1.85` on its
+  first stride (`λ ≈ −37`, as ADR 023 line 135's `λ ≈ −31` suggests), past `z_max`. So `integrate_multi_compartment`
+  and `integrate_moving_cell` without `step_guard` run `StepGuard.off` (estimates recorded, nothing capped or
+  rejected: bit for bit the stride before this ADR), and `runner.run_model` always passes an active guard. Two ADR 024
+  tests that go through the CLI at `Δt = 0.05` assert the requested stride count and now fail
+  (`test_the_cli_moves_a_cell_with_its_species`, `test_the_persistent_integrator_is_not_used_on_a_moving_cell`);
+  Jim's decision (2026-12-14, as recommended): direct calls stay unguarded by default and the runner always guards;
+  the two CLI tests keep `Δt = 0.05` and assert the guarded stride counts and the summary's record of the split
+  (5 strides with one rejected and one shrunk; 2 with one rejected).
+- **The floor's `λ̂`** (decision 2, "a rejection at a step at or below `z_target/(4λ̂)`"): read as `λ̂₁`, the bound the
+  current chain of rejections first learned (reset by an accepted stride). With `λ̂` after the rejection's own update
+  the condition can never hold (`λ̂Δt > z_max` then), and with `λ̂` before it, only when the step was already four
+  times under the cap. A chain stops after at most about four rejections (*question 2*).
+- **Added to the restore list:** the tolerances' running maxima and absolute tolerances (ADR 022: a predictor may
+  raise them); the partition's normal, traces, displacements and prepared move. The bit-for-bit test passes with them.
+- **`vⁿ` on a redo** is re-solved only when the tension's half-move length changed; without a tension it does not read
+  the step, and the restored velocity is reused. An output's velocity is solved over the half of the stride the guard
+  will take next.
+- **A stride with no species stopped for a remesh before `D₂`** (the degraded check precedes `D₂`, as before) has no
+  `ẑ`; its pending half is unchecked, as after any remesh.
+- **Decision 5:** `FrontCannotAdvance` (both partition routes) names the failing move's ratio and neighbour strain and
+  says a step too large may explain it when the ratio exceeds 0.3; the runner's partition and moving-mesh stops append
+  the failing move's (or the run's largest) ratio and a suggested `Δt = Δt_req·0.3/r`. `ẑ` is not in those stops (only
+  the moving cell has two halves; its guard logs its own). The `MeshTangled` name of the 100× limit is unchanged
+  (decision 6: a separate fix).
+- **Records:** the summary's most negative `ẑ` is `z_min`/`z_min_t`, the complex flag `complex_flag_max`; it also has
+  `strides_shrunk` (accepted with `ẑ < −z_target`). The log adds one line per output interval (strides taken and their
+  size, rejected, shrunk).
+
+**Measured** (h = 0.1, one process):
+- E4-ZV through the CLI at its default `Δt` = 0.25 to `t = 6`, on the diagnosis's 12 × 4 box: completes. The first
+  stride is rejected (`ẑ = −2.65`, `λ̂ = 10.6`), then 72 strides of 0.0833 (three per output interval, every interval
+  logged), none rejected or shrunk, no burst; `λ̂` 10.8 at the end, five remeshes. Speed over [4, 6] 0.9406, interval
+  speeds varying 0.45 % (D131: 0.9 ± 25 %, < 5 %); myosin kept to 7e-14; 53 s user CPU (194 s at `Δt` = 0.05 before).
+  On a 5 × 4 box the cell reaches the box at `t = 2.33` (contact stop, as expected).
+- E4-ZV at `Δt` = 0.05 to `t = 1` through the CLI against `main` (`08268b6`): fields and coordinates identical (largest
+  difference 0); `ẑ_min = −0.569`, no rejection, `λ̂Δt = 0.57`.
+
+**After an independent code review** (2026-12-14; no defect in the estimate, the signs, the floor, `next_end`, the
+restore list, the tension re-solve or the runner):
+- A non-finite front law stops at once by name (`NonFiniteFront`, a `ForceBalanceError` worded `SolveFailed`, with
+  the time and place): checked where the partition reads the law (`MovingPartition._check_finite`, before the 2D
+  slide, which otherwise failed with an unnamed `ValueError`) and again in `StepGuard.judge` for a NaN or infinite `ẑ`,
+  active or off. Before, a NaN `ẑ` could be rejected forever or divide by zero.
+- A stop names only its own move: a move made, a given move with no ratio, or a recovering remesh (ALE and the
+  partition) clears the failed-move record; a stop with no failed move names the last move made, as such.
+- Each move's ratio is recorded with its span: a half-move on the moving partition and the first half on the
+  single-domain route, a whole step otherwise. The suggested `Δt` holds a half-move to 0.3 and a whole step to 0.6
+  (`front_step.suggested_dt`), and the message says which. `FrontCannotAdvance` names the ratio once; the runner
+  adds only the suggested `Δt` to it.
+- With a tension, an output's recorded velocity is solved over the half of the stride the guard plans; if that stride
+  is rejected the redo re-solves `vⁿ` over a shorter half, and the recorded field keeps the first solve's (documented,
+  an `O(Δt)` difference in the semi-implicit term).
