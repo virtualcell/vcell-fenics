@@ -143,7 +143,7 @@ analytic solution.
 | 9 | Remeshing and transfer | ✓ | ✓ | ~ | ✓ | L | E | mb 2D (weak), exact waist 3D |
 | 10 | T9 on a fixed skeleton, with species | ✓ | ~ | ~ | ~ | G | S | E2, E4a |
 | 11 | T9 moving, no species | ✓ | R | R | ~ | n/a | ✗ | E3 |
-| 12 | T9 moving, with species | ✓ | R | R | ~ | L | ✗ | E4-ZV (speed) |
+| 12 | T9 moving, with species | ✓ | R | R | ~ | L | ✗ | E4-ZV (speed), E4-ZS0 |
 | 13 | Unknown motion, curvature forces | ✓ | R | ✗ | driver only | G | S | exact |
 | 14 | Stokes / FSI / multiphase | ✓ | ✗ | ✗ | driver only | G | E | exact |
 | 15 | Cahn–Hilliard | ✓ | ✗ | ✗ | driver only | G | ✗ | exact |
@@ -240,11 +240,11 @@ and orders > 1.8 where 2.0–2.1 were measured (`test_moving_partition_3d.py`, `
       measured 0.9406, varying 0.45 %, myosin to 7e-14, ADR 030). Its rear has no odd–even mode
       (`test_front_update_runs.py`, ADR 026). The speed is asserted from hard-coded values, not read from the
       vector's criteria; the rear peak and the "all" criteria are not asserted.
-    - **E4-ZS0 no longer meets vcell-core's criteria.** `test_vcell_cores_e4_zs0_meets_its_criteria` reads the vector
-      live, which since vcell-core D130 starts at g = 1 and since D131 ends at t = 6. Its centroid travels 0.192
-      against the 0.05 bound (recorded on the unpushed branch `test/e4-zv-zs-criteria`, `de6962a`). The paper's own
-      stationary cell travels about 0.2 (Fig 1a, read from the figure), so vcell-core is reconsidering the bound
-      (vcell-core #197).
+    - **E4-ZS0 meets vcell-core's criteria** (D132): `test_vcell_cores_e4_zs0_meets_its_criteria` (integration, #309)
+      reads them live and asserts the total travel (≤ 0.4), the rest over t ∈ [4, 6] (mean speed < 0.01) and the
+      roundness. Measured against vcell-core `ab080b2`: travel 0.1926, rest speed 9e-5, roundness 0.34 %, peak `m`
+      0.25. D132 replaced the bound of 0.05, set at g = 0.1, after D130's g = 1, at which the paper's own
+      stationary cell travels about 0.2 (Fig 1a).
     - E4-ZV's area at Δt orders 3.15, 2.19 were measured 2026-12-09, before D130. ZS still notches at its rear (ADR
       024, Not decided here; vcell-core #197). 3D and MPI refused in code (`backend/moving_cell.py`
       `moving_cell_scope`), with no test asserting the refusals.
@@ -313,7 +313,7 @@ When the work lands, the cell moves into the matrix with its test.
 | 8, 16 | VCell refused a 3D image moving partition (`FenicsSolver.threeDImageRefusal`) | ADR 028 decision 7 | **Done** in VCell #2602 (2026-12-16): lifted outright, not gated on the solver version (`cb00cb7b37`). VCell still refuses a lone moving membrane on a 3D image | VCell-side 3D image partitions (row 16's evidence) |
 | 8 | No oracle for membrane species on a moving front | None: mbsolver has no membrane state | No plan | — |
 | 9 | The 2D partition remeshes on one process only | Gathering its skeleton and both transfers to rank 0, as 3D does (ADR 028 implementation notes) | A recorded follow-up; no design note | MPI ~ → ✓ |
-| 12 | E4-ZV's criteria beyond its speed, E4-ZS, and E4-ZS0 at g = 1 | `test_vcell_cores_e4_zv_meets_its_criteria`, `…_e4_zs_…` (ZS as a strict xfail); E4-ZS0's travel bound is under review in vcell-core (#197) | Partly on main: E4-ZV's speed (`test_step_guard.py`, hard-coded). The rest on local branch `test/e4-zv-zs-criteria` (`de6962a`, unpushed, no PR) | Oracle: E4-ZV's full criteria; E4-ZS0 again once its bound is settled |
+| 12 | E4-ZV's criteria beyond its speed, and E4-ZS | `test_vcell_cores_e4_zv_meets_its_criteria`, `…_e4_zs_…` (ZS as a strict xfail) | Partly on main: E4-ZV's speed (`test_step_guard.py`, hard-coded); E4-ZS0 done (#309). The rest on local branch `test/e4-zv-zs-criteria` (`de6962a`, unpushed, no PR) | Oracle: E4-ZV's full criteria |
 | 1, 3–5 | No 3D manufactured solution for fixed domains; the coupled MMS case runs the older integrator | None | No plan | — |
 | 2, 5 | No 3D test | None | No plan | — |
 | 10–12 | 3D and MPI refused for the cell force balance | None (ADRs 023 and 024 are 2D) | No plan | — |
