@@ -1,0 +1,84 @@
+name: membrane3d_receptor_binding_ball_in_box
+description: >
+  3D membrane species coupled to both sides (matrix row 4) through the runner's multi-compartment solver: a
+  receptor R on the sphere r = 0.5 binds a ligand c from inside the ball (J_in = c(2 − R) − 0.5 R) and a ligand
+  e from the outside (J_out = 0.5 e(2 − R)), each bulk side losing what binds through its membrane flux, with
+  diffusion D_c = 0.5, D_e = 1, D_R = 0.1 and the Dirichlet e* on the six faces of [−1, 1]³. Manufactured fields:
+  c* = e^(−t)(2 + x·y + r²/4), e* = e^(−t)(1 + 0.3 x + 0.2 y·z) and R* = e^(−t)(1 + 0.5 x·y/r² + 0.3 z/r), the
+  last of degree 0 in r, so it is the same at every radius and on the sphere is a sum of spherical harmonics of
+  degrees 2 and 1. Its exact surface Laplacian on the sphere of radius r is then Δ_Γ R* = −l(l+1)/r² per term:
+  e^(−t)(−3 x·y/r⁴ − 0.6 z/r³) (checked with sympy: R* has ∂n R* = 0, so Δ_Γ R* = ΔR*; and checked on the
+  realized membrane mesh by a surface solve that converges at order 2 to R*). R's source carries the binding
+  plus the manufactured f_R = ∂t R* − D_R Δ_Γ R* − J_in* − J_out*; each bulk flux is −J + q with the
+  manufactured q = D ∇u*·n + J* (n = x/r out of the ball, −x/r out of the outside), so the binding the solver
+  computes from its own fields is what is checked. Sources derived with sympy (pyvcell's env, a dev-time tool),
+  every PDE, IC, flux and boundary residual of the strings below checked to vanish there. Geometry as
+  coupled3d_exchange_ball_in_box (base_h = 0.2, nested). The base level is pre-asymptotic: h = 0.2 / 0.1 / 0.05
+  gave L∞ 1.47e-2 / 6.65e-3 / 2.10e-3 (per level 1.14 / 1.66; c 1.47e-2 / 6.65e-3 / 2.10e-3, e 1.77e-3 /
+  7.64e-4 / 2.39e-4, R 6.88e-3 / 6.08e-3 / 1.67e-3; L2 5.93e-3 / 2.51e-3 / 6.74e-4), so the gate sweeps the two
+  refined levels. Method of lines at rtol 1e-9. The error is the largest over c, e and R (each is printed). About
+  2 and 12 minutes per level. Measured 2026-12-18.
+harness: multi_compartment
+dim: 3
+geometry: {kind: ball_in_box, radius: 0.5, base_h: 0.2, extent: [2.0, 2.0, 2.0], origin: [-1.0, -1.0, -1.0], inner: cyto, outer: ec, membrane: pm}
+exact:
+  c: "np.exp(-t)*(2 + x*y + (x**2 + y**2 + z**2)/4)"
+  e: "np.exp(-t)*(1 + 0.3*x + 0.2*y*z)"
+  R: "np.exp(-t)*(1 + 0.5*x*y/(x**2 + y**2 + z**2) + 0.3*z/np.sqrt(x**2 + y**2 + z**2))"
+t_final: 0.5
+resolutions_h: [0.1, 0.05]  # nested from base_h 0.2 (pre-asymptotic, see the description)
+expected_order_h: 2.0
+mol_rtol: 1.0e-9
+mol_dt_initial: 1.0e-6
+applicable_solvers: [fenics-mol]
+params: {D_c: 0.5, D_e: 1.0, D_R: 0.1, k1: 1.0, k2: 0.5, k3: 0.5, R: 0.5}
+math: |
+  math_description:
+    geometry: ball_in_box
+    subdomains:
+      - { name: cyto, kind: volume }
+      - { name: ec, kind: volume }
+      - { name: pm, kind: surface }
+    variables:
+      - { name: c, subdomain: cyto }
+      - { name: e, subdomain: ec }
+      - { name: R, subdomain: pm }
+    parameters:
+      - { kind: expression, name: rad, expression: "sqrt(geom.x[0]**2 + geom.x[1]**2 + geom.x[2]**2)" }
+      - { kind: expression, name: cs, expression: "exp(-sim.t)*(2 + geom.x[0]*geom.x[1] + rad**2/4)" }
+      - { kind: expression, name: es, expression: "exp(-sim.t)*(1 + 0.3*geom.x[0] + 0.2*geom.x[1]*geom.x[2])" }
+      - { kind: expression, name: Rs, expression: "exp(-sim.t)*(1 + 0.5*geom.x[0]*geom.x[1]/rad**2 + 0.3*geom.x[2]/rad)" }
+    equations:
+      - template: bulk_radv_diff
+        variable: c
+        subdomain: cyto
+        temporality: time_dependent
+        terms:
+          diffusion: "0.5"
+          source: "-exp(-sim.t)*(2.75 + geom.x[0]*geom.x[1] + rad**2/4)"
+        initial_condition: "2 + geom.x[0]*geom.x[1] + (geom.x[0]**2 + geom.x[1]**2 + geom.x[2]**2)/4"
+      - template: bulk_radv_diff
+        variable: e
+        subdomain: ec
+        temporality: time_dependent
+        terms:
+          diffusion: "1.0"
+          source: "-es"
+        initial_condition: "1 + 0.3*geom.x[0] + 0.2*geom.x[1]*geom.x[2]"
+      - template: surface_pde_with_dilution
+        variable: R
+        subdomain: pm
+        temporality: time_dependent
+        terms:
+          diffusion: "0.1"
+          source: "trace(c)*(2 - R) - 0.5*R + 0.5*trace(e)*(2 - R) - Rs + 0.1*exp(-sim.t)*(3*geom.x[0]*geom.x[1]/rad**4 + 0.6*geom.x[2]/rad**3) - (cs*(2 - Rs) - 0.5*Rs) - 0.5*es*(2 - Rs)"
+        initial_condition: "1 + 0.5*geom.x[0]*geom.x[1]/(geom.x[0]**2 + geom.x[1]**2 + geom.x[2]**2) + 0.3*geom.x[2]/sqrt(geom.x[0]**2 + geom.x[1]**2 + geom.x[2]**2)"
+    boundary_conditions:
+      - { kind: interface_flux, variable: c, boundary: pm, expression: "-(trace(c)*(2 - R) - 0.5*R) + exp(-sim.t)*(geom.x[0]*geom.x[1] + rad**2/4)/rad + cs*(2 - Rs) - 0.5*Rs" }
+      - { kind: interface_flux, variable: e, boundary: pm, expression: "-0.5*trace(e)*(2 - R) - exp(-sim.t)*(0.3*geom.x[0] + 0.4*geom.x[1]*geom.x[2])/rad + 0.5*es*(2 - Rs)" }
+      - { kind: dirichlet, variable: e, boundary: x_minus, expression: "es" }
+      - { kind: dirichlet, variable: e, boundary: x_plus, expression: "es" }
+      - { kind: dirichlet, variable: e, boundary: y_minus, expression: "es" }
+      - { kind: dirichlet, variable: e, boundary: y_plus, expression: "es" }
+      - { kind: dirichlet, variable: e, boundary: z_minus, expression: "es" }
+      - { kind: dirichlet, variable: e, boundary: z_plus, expression: "es" }

@@ -1,0 +1,51 @@
+name: coupled_two_bulk_diffusion_multi_compartment
+description: >
+  coupled_two_bulk_diffusion through the runner's own solver path: the same manufactured steady pair
+  (u_in* = 2 + x², u_out* = 2.5 + x², D = 1, P = 2, the membrane flux P·(u_out − u_in) = D·∂ₓu* = 1 at x = 0.5)
+  on the same nested structured split unit square, integrated by `integrate_multi_compartment` (method of lines,
+  adaptive BDF), the solver the CLI routes every multi-compartment model to. The older case runs
+  `assemble_interface_coupled` / `integrate_interface_coupled`, which the runner no longer uses; it stays as the
+  guard of the older backward-Euler assembler's interface-flux over-count fix. Here the outer wall is the outer
+  compartment's share of the box faces x_plus, y_minus and y_plus (a Dirichlet value is the multi-compartment
+  solver's weak penalty on that share); the inner compartment's faces are zero-flux, as ∂ₙu_in* = 0 there.
+harness: multi_compartment
+dim: 2
+geometry: {kind: split_box_two_bulk, inner: cyto, outer: ext, membrane: pm}
+exact: {u_in: "2 + x**2", u_out: "2.5 + x**2"}
+t_final: 4.0
+resolutions_h: [0.125, 0.0625, 0.03125]
+expected_order_h: 2.0
+mol_rtol: 1.0e-9
+applicable_solvers: [fenics-mol]
+params: {D: 1.0, P: 2.0}
+math: |
+  math_description:
+    geometry: cell
+    subdomains:
+      - { name: cyto, kind: volume }
+      - { name: ext, kind: volume }
+      - { name: pm, kind: surface }
+    variables:
+      - { name: u_in, subdomain: cyto }
+      - { name: u_out, subdomain: ext }
+    parameters:
+      - { name: P, value: 2.0 }
+    equations:
+      - template: bulk_radv_diff
+        variable: u_in
+        subdomain: cyto
+        temporality: time_dependent
+        terms: { diffusion: "1.0", source: "-2.0" }
+        initial_condition: "2 + geom.x[0]**2"
+      - template: bulk_radv_diff
+        variable: u_out
+        subdomain: ext
+        temporality: time_dependent
+        terms: { diffusion: "1.0", source: "-2.0" }
+        initial_condition: "2.5 + geom.x[0]**2"
+    boundary_conditions:
+      - { kind: interface_flux, variable: u_in, boundary: pm, expression: "P*(u_out - u_in)" }
+      - { kind: interface_flux, variable: u_out, boundary: pm, expression: "P*(u_in - u_out)" }
+      - { kind: dirichlet, variable: u_out, boundary: x_plus, expression: "2.5 + geom.x[0]**2" }
+      - { kind: dirichlet, variable: u_out, boundary: y_minus, expression: "2.5 + geom.x[0]**2" }
+      - { kind: dirichlet, variable: u_out, boundary: y_plus, expression: "2.5 + geom.x[0]**2" }

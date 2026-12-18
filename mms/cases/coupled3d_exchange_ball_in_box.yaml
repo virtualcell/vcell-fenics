@@ -1,0 +1,71 @@
+name: coupled3d_exchange_ball_in_box
+description: >
+  3D two-compartment exchange (matrix row 3) through the runner's multi-compartment solver: a ball of radius
+  R = 0.5 (u_in) in the box [−1, 1]³ (u_out), D = 0.5 on both sides, coupled across the membrane by the
+  permeability flux P·(u_out − u_in), P = 1, with the Dirichlet u_out* on the six box faces. The manufactured
+  pair is built from homogeneous pieces gᵢ of degree kᵢ (x·y and r²/4 of degree 2, z/2 of degree 1), for which
+  ∂r gᵢ = kᵢ gᵢ / r: u_in* = e^(−t)(2 + Σ gᵢ) and u_out* = u_in* + e^(−t)(D/P) Σ (kᵢ/R) gᵢ (R/r)^kᵢ
+  = e^(−t)(2.125 + x·y + z/2 + r²/4 + 0.5 x·y/r² + 0.25 z/r). Each added term is of degree 0, so ∂r u_out* =
+  ∂r u_in* everywhere and, on r = R, u_out* − u_in* = (D/P) ∂r u_in*: the flux is continuous and equal to the
+  permeability flux at every point of the sphere, not only on average. Sources f = ∂t u* − DΔu*, with
+  Δ(gᵢ r^−kᵢ) = −kᵢ(kᵢ + 1) gᵢ r^(−kᵢ−2) (derived with sympy in pyvcell's env, a dev-time tool; the PDE, IC,
+  flux and boundary residuals of the strings below were checked to vanish there). The geometry is
+  `realize_multi_compartment`'s 3D analytic route at base_h = 0.2, then NESTED: the whole partition uniformly
+  refined, each child cell in its parent's compartment, the membrane's new nodes snapped onto the sphere (see
+  bulk3d_reaction_diffusion_ball for why a re-meshed sweep does not measure the order). The base level is
+  pre-asymptotic: h = 0.2 / 0.1 / 0.05 gave L∞ 1.82e-2 / 1.20e-2 / 3.67e-3 (per level 0.61 / 1.70; L2 9.13e-3 /
+  3.36e-3 / 9.44e-4), so the gate sweeps the two refined levels. Method of lines at rtol 1e-9. SLOW: about 7 and
+  43 minutes per level (the finest parent has 277k tetrahedra). Measured 2026-12-18.
+harness: multi_compartment
+dim: 3
+geometry: {kind: ball_in_box, radius: 0.5, base_h: 0.2, extent: [2.0, 2.0, 2.0], origin: [-1.0, -1.0, -1.0], inner: cyto, outer: ec, membrane: pm}
+exact:
+  u_in: "np.exp(-t)*(2 + x*y + z/2 + (x**2 + y**2 + z**2)/4)"
+  u_out: "np.exp(-t)*(2.125 + x*y + z/2 + (x**2 + y**2 + z**2)/4 + 0.5*x*y/(x**2 + y**2 + z**2) + 0.25*z/np.sqrt(x**2 + y**2 + z**2))"
+t_final: 0.5
+resolutions_h: [0.1, 0.05]  # nested from base_h 0.2 (pre-asymptotic, see the description)
+expected_order_h: 2.0
+mol_rtol: 1.0e-9
+mol_dt_initial: 1.0e-6
+applicable_solvers: [fenics-mol]
+params: {D: 0.5, P: 1.0, R: 0.5}
+math: |
+  math_description:
+    geometry: ball_in_box
+    subdomains:
+      - { name: cyto, kind: volume }
+      - { name: ec, kind: volume }
+      - { name: pm, kind: surface }
+    variables:
+      - { name: u_in, subdomain: cyto }
+      - { name: u_out, subdomain: ec }
+    parameters:
+      - { kind: expression, name: rad, expression: "sqrt(geom.x[0]**2 + geom.x[1]**2 + geom.x[2]**2)" }
+      - { name: P, value: 1.0 }
+      - { kind: expression, name: u_out_star, expression: "exp(-sim.t)*(2.125 + geom.x[0]*geom.x[1] + geom.x[2]/2 + rad**2/4 + 0.5*geom.x[0]*geom.x[1]/rad**2 + 0.25*geom.x[2]/rad)" }
+    equations:
+      - template: bulk_radv_diff
+        variable: u_in
+        subdomain: cyto
+        temporality: time_dependent
+        terms:
+          diffusion: "0.5"
+          source: "-exp(-sim.t)*(2.75 + geom.x[0]*geom.x[1] + geom.x[2]/2 + rad**2/4)"
+        initial_condition: "2 + geom.x[0]*geom.x[1] + geom.x[2]/2 + (geom.x[0]**2 + geom.x[1]**2 + geom.x[2]**2)/4"
+      - template: bulk_radv_diff
+        variable: u_out
+        subdomain: ec
+        temporality: time_dependent
+        terms:
+          diffusion: "0.5"
+          source: "-u_out_star - exp(-sim.t)*(0.75 - 1.5*geom.x[0]*geom.x[1]/rad**4 - 0.25*geom.x[2]/rad**3)"
+        initial_condition: "2.125 + geom.x[0]*geom.x[1] + geom.x[2]/2 + (geom.x[0]**2 + geom.x[1]**2 + geom.x[2]**2)/4 + 0.5*geom.x[0]*geom.x[1]/(geom.x[0]**2 + geom.x[1]**2 + geom.x[2]**2) + 0.25*geom.x[2]/sqrt(geom.x[0]**2 + geom.x[1]**2 + geom.x[2]**2)"
+    boundary_conditions:
+      - { kind: interface_flux, variable: u_in, boundary: pm, expression: "P*(u_out - u_in)" }
+      - { kind: interface_flux, variable: u_out, boundary: pm, expression: "P*(u_in - u_out)" }
+      - { kind: dirichlet, variable: u_out, boundary: x_minus, expression: "u_out_star" }
+      - { kind: dirichlet, variable: u_out, boundary: x_plus, expression: "u_out_star" }
+      - { kind: dirichlet, variable: u_out, boundary: y_minus, expression: "u_out_star" }
+      - { kind: dirichlet, variable: u_out, boundary: y_plus, expression: "u_out_star" }
+      - { kind: dirichlet, variable: u_out, boundary: z_minus, expression: "u_out_star" }
+      - { kind: dirichlet, variable: u_out, boundary: z_plus, expression: "u_out_star" }
