@@ -435,6 +435,13 @@ subvolumes meet. Design: [ADR 012](../decisions/012-image-geometry-realization.m
 
 Newest first. One entry per landed step or notable finding.
 
+- **2026-12-18** — **MMS on 3D fixed domains and on the runner's multi-compartment path** (branch `mms/3d-fixed`).
+  Harness: geometry kinds `box3d` (structured, through `realize`), `ball` and `ball_in_box` (realized once, then
+  nested by uniform refinement with the sphere snapped: Netgen's graded fill does not refine with h), and a
+  `multi_compartment` harness on `integrate_multi_compartment`. Cases (L∞ order; L2): 3D bulk box 2.00 / 1.98 (BE /
+  MOL), ball 1.83 / 1.62 (L2 1.97 / 1.87); 3D ball-in-box exchange 1.70 (1.83); 3D receptor binding from both sides
+  1.66 (1.90); the 2D coupled case on the multi-compartment path 1.78 (2.00), the older integrators' errors to three
+  digits. Matrix rows 3 and 4 MMS → S. `mms/README.md` "3D fixed domains" holds the levels and costs.
 - **2026-12-18** — **Verification matrix Tier A: cheap gaps closed by tests only** (branch `test/matrix-tier-a`; no solver
   change). On the runner's multi-compartment path: surface diffusion on a fixed 3D sphere against the exact
   spherical-harmonic decay, second order in h (`test_multi_compartment_3d.py`, row 2 3D ✓); region variables in 3D, a

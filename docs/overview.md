@@ -121,7 +121,7 @@ the expected convergence, a manufactured solution where one can be built, and a 
 oracle that fits. This matrix records how far each problem class is from that, **from the tests, not the
 design notes**: a mark means a test, the `mms/` gate or a `cross_validation/` script shows it. It was built on
 2026-12-09 at `22321a0` and updated 2026-12-10 for ADR 025 (accepted, then part 1 built) and 2026-12-12 for ADR 028
-increment 1 (rows 8 and 9), then 2026-12-13 for increment 1 as merged (#293) and the solver checks (#291), 2026-12-14 for ADR 029 (rows 7 and 8), and 2026-12-15 for ADR 028 increment 2b (rows 8, 9 and 16). On 2026-12-17 it was audited cell by cell against the tests at `1dff36d` (0.4.1) and VCell's `master` (`530b564f21`), and corrected where a cell credited a design note, an older integrator or a superseded vcell-core vector. On 2026-12-18 the Tier A tests (branch `test/matrix-tier-a`) moved rows 2, 3, 4, 5 and 6. Update it
+increment 1 (rows 8 and 9), then 2026-12-13 for increment 1 as merged (#293) and the solver checks (#291), 2026-12-14 for ADR 029 (rows 7 and 8), and 2026-12-15 for ADR 028 increment 2b (rows 8, 9 and 16). On 2026-12-17 it was audited cell by cell against the tests at `1dff36d` (0.4.1) and VCell's `master` (`530b564f21`), and corrected where a cell credited a design note, an older integrator or a superseded vcell-core vector. On 2026-12-18 the Tier A tests (branch `test/matrix-tier-a`) moved rows 2, 3, 4, 5 and 6, and the 3D fixed-domain MMS cases (branch `mms/3d-fixed`) moved the MMS cells of rows 3 and 4 to S and, by Jim's decision, the 3D cells of rows 1 and 4 to ✓. Update it
 when a PR changes a cell; the table [after it](#where-the-matrix-is-heading) says which planned work will change which cells.
 
 Codes: ✓ tested · ~ partial · ✗ none found · R refused by name. Conservation: **L** local (nodal moments or
@@ -132,10 +132,10 @@ analytic solution.
 
 | # | Problem class | 2D | 3D | MPI | From VCell | Conservation | MMS | Oracle |
 |---|---|---|---|---|---|---|---|---|
-| 1 | Bulk reaction–advection–diffusion, fixed | ✓ | ~ | ✓ | ✓ | G | S | fv 2D/3D, E5, exact |
+| 1 | Bulk reaction–advection–diffusion, fixed | ✓ | ✓ | ✓ | ✓ | G | S | fv 2D/3D, E5, exact |
 | 2 | Surface PDE on a fixed membrane | ✓ | ✓ | ~ | ~ | G | S | exact |
-| 3 | Multi-compartment, fixed | ✓ | ✓ | ✓ | ✓ | G | ~ | fv 2D/3D |
-| 4 | Membrane species coupled to both sides | ✓ | ~ | ✓ | ✓ | G | E | fv 2D/3D |
+| 3 | Multi-compartment, fixed | ✓ | ✓ | ✓ | ✓ | G | S | fv 2D/3D |
+| 4 | Membrane species coupled to both sides | ✓ | ✓ | ✓ | ✓ | G | S | fv 2D/3D |
 | 5 | Region variables (T5) | ✓ | ✓ | ✓ | ~ | G | ✗ | exact |
 | 6 | Image geometry, fixed | ✓ | ✓ | ~ | ✓ | G | ✗ | fv 3D, rasterized twin 2D |
 | 7 | Prescribed front, species in its volume (one domain) | ✓ | ✓ | ✓ | ✓ | G (BE 1e-12; MOL 1e-4) | S | mb 2D, exact |
@@ -149,9 +149,9 @@ analytic solution.
 | 15 | Cahn–Hilliard | ✓ | ✗ | ✗ | driver only | G | ✗ | exact |
 | 16 | Moving boundary on an image geometry | ✓ | ✓ | ✓ | ~ | L | E | rasterized twins (mb refuses images) |
 
-Of 16 rows: 2D ✓ 16, 3D ✓ 8, MPI ✓ 7 (three of them moving: rows 7, 8 and 16; in 3D the single-domain path and the
+Of 16 rows: 2D ✓ 16, 3D ✓ 10, MPI ✓ 7 (three of them moving: rows 7, 8 and 16; in 3D the single-domain path and the
 partition, both remeshed on rank 0; in 2D the partition without its remesh; rows 3–5 in 2D and 3D), local conservation 4 (all moving), the MMS
-gate 5 (all 2D), a VCell solver (fv or mb) 6, row 9's weakly.
+gate 7 (rows 1, 3 and 4 also in 3D, on fixed domains), a VCell solver (fv or mb) 6, row 9's weakly.
 
 The evidence below quotes numbers as measured when each test was written. The tests assert looser bounds: for
 example two ranks against one to < 1e-9 where 3.3e-12 was measured, totals at rtol 1e-12 where 1e-14 was measured,
@@ -162,8 +162,11 @@ and orders > 1.8 where 2.0–2.1 were measured (`test_moving_partition_3d.py`, `
 1. MMS: 34 bulk cases, all 2D (box at order 2.0, disk at 1.5); about 13 of them move their mesh (row 7), and only
    the static ones run in the default gate (`test_mms_suite.py`), the rest under `integration`. `test_backend_convergence.py` (space 1.7–2.3,
    backward Euler in time 0.8–1.3). MPI: `test_mpi_solve.py::test_method_of_lines_solves_agree_under_mpi` (one 2D
-   method-of-lines solve, integration) and the container's MPI smoke run; no backward-Euler or 3D solve under MPI. 3D: only `cross_validation/compare_3d.py` (L∞ orders 1.87, 1.99) and
-   `compare_3d_advection.py`, whose advective form loses 0.1–0.3% at outflow. E5a–c run in vcell-core.
+   method-of-lines solve, integration) and the container's MPI smoke run; no backward-Euler or 3D solve under MPI. 3D: `cross_validation/compare_3d.py` (L∞ orders 1.87, 1.99) and
+   `compare_3d_advection.py`, whose advective form loses 0.1–0.3% at outflow. E5a–c run in vcell-core. MMS in 3D
+   (2026-12-18, integration): `bulk3d_reaction_diffusion_box` (structured box, L∞ order 2.00 BE, 1.98 MOL) and
+   `bulk3d_reaction_diffusion_ball` (nested ball, 1.83 BE, 1.62 MOL; L2 1.97, 1.87), a time-dependent u* with a decay
+   that reads the species ([`mms/README.md`](../mms/README.md), "3D fixed domains").
 2. MMS `membrane_static_diffusion` (1.99); `test_backend_surface_diffusion.py` (exact eigenmode decay). MPI (~): only
    coupled to the bulk, as row 4's receptor in `test_mpi_solve.py` probe (d) and `test_multi_compartment_mpi_3d.py`; no
    standalone surface PDE under MPI. **3D (2026-12-18)**, on the runner's multi-compartment path:
@@ -171,8 +174,11 @@ and orders > 1.8 where 2.0–2.1 were measured (`test_moving_partition_3d.py`, `
    the exact decay e^{−D l(l+1) t/R²}; h 0.4, 0.2, 0.1: the decay rate's error 5.0e-2, 1.2e-2, 3.0e-3 (l = 1) and
    9.9e-2, 2.4e-2, 6.1e-3 (l = 2), the L2 error 1.0e-2, 2.5e-3, 6.2e-4 and 6.0e-2, 1.5e-2, 3.7e-3: orders 1.98–2.05
    (integration; asserted > 1.8); a constant + Y_1 keeps its total to 5e-15 (asserted 1e-12).
-3. MMS `coupled_two_bulk_diffusion` runs the older `integrate_interface_coupled`, not the runner's
-   `multi_compartment` path (`mms/runner.py:281`). `test_multi_compartment.py` (exchange conserved to 1e-12; since #304 a tight integration keeps
+3. MMS on the runner's `multi_compartment` path (2026-12-18, integration): `coupled_two_bulk_diffusion_multi_compartment`
+   (2D nested split box, L∞ order 1.78, L2 2.00, the older integrators' errors to three digits) and
+   `coupled3d_exchange_ball_in_box` (3D nested ball in a box, a manufactured pair meeting the permeability flux at
+   every point of the sphere: L∞ 1.70, L2 1.83). `coupled_two_bulk_diffusion` stays on the older
+   `integrate_interface_coupled` and `assemble_interface_coupled`, the guard of the latter's over-count fix. `test_multi_compartment.py` (exchange conserved to 1e-12; since #304 a tight integration keeps
    the total to 1e-13 relative, `test_a_tight_integration_keeps_the_total_to_round_off`);
    3D through the CLI in `test_image_run.py`. fv: `coupled_perm_convergence.py`, `nucleus_compare.py`,
    `compare_coupled_3d.py` (the last on the older integrator). MPI in 3D (2026-12-18):
@@ -181,11 +187,10 @@ and orders > 1.8 where 2.0–2.1 were measured (`test_moving_partition_3d.py`, `
    rank and the exchange kept (rtol 1e-10). The 2D probe (d) in `test_mpi_solve.py` is the older bound, rel 1e-5.
 4. `test_backend_membrane_coupled.py` (second order in space, first in time against the exact binding ODE);
    `test_multi_compartment.py::test_the_receptor_model_matches_the_membrane_coupled_solver`. 3D on the older
-   integrator only (`test_backend_coupled_3d.py`, `compare_membrane_3d.py`). The order tests (MMS "E") run the older
-   integrator; the runner's path has a parity check only. MPI in 3D (2026-12-18): VCell's lowered `receptor_3d`
-   (receptors binding ligand from both sides) through the CLI, two ranks against one node by node to ≤ 1.5e-14,
-   ∫s_cyto + ∫s_ext + KMOLE ∫R kept (rtol 1e-10): a 3D run on the runner's path that runs and conserves, still
-   without an accuracy test in 3D (3D stays ~).
+   integrator (`test_backend_coupled_3d.py`, `compare_membrane_3d.py`). MMS on the runner's path, in 3D only
+   (2026-12-18, integration): `membrane3d_receptor_binding_ball_in_box`, a receptor on the sphere binding from both
+   sides with manufactured c, e and R (the exact surface Laplacian of R* checked numerically): L∞ order 1.66, L2
+   1.90 over the three fields. No 2D MMS case on this path; the 2D order tests run the older integrator. MPI in 3D (2026-12-18): VCell's lowered `receptor_3d` (receptors binding ligand from both sides) through the CLI, two ranks against one node by node to ≤ 1.5e-14, ∫s_cyto + ∫s_ext + KMOLE ∫R kept (rtol 1e-10). 3D ✓ (Jim, 2026-12-18): the MMS case and the MPI run together.
 5. `test_backend_region_variables.py` (exact relaxation; the fast-diffusion limit) and the MPI probe (c) both run the
    older coupled integrators, which the runner refuses region variables on. On the runner's path: a region variable
    conserved to 1e-10 (`test_multi_compartment.py`). **3D on the runner's path (2026-12-18)**,
@@ -299,13 +304,12 @@ and orders > 1.8 where 2.0–2.1 were measured (`test_moving_partition_3d.py`, `
 
 **The largest gaps against the goal:**
 
-- **No 3D manufactured solution.** The `mms/` runner is 2D-only; the `bulk3d_*` cases planned in
-  [`mms/README.md`](../mms/README.md) are unbuilt.
-- **The runner's own fixed-domain path has no manufactured solution.** The suite's coupled case and most 3D fv
-  comparisons use the older two-compartment integrators, which the runner no longer routes to.
-  Row 4 has no accuracy test on that path: its order tests run the older integrators, and the runner's path has a
-  parity check (2D) and conservation and MPI checks (3D) only. Row 5's exact relaxation and fast-diffusion limit run
-  on that path in 3D only (2026-12-18); in 2D they still run the older integrators.
+- **No 3D manufactured solution for anything that moves.** Since 2026-12-18 the `mms/` gate has 3D fixed-domain cases
+  (rows 1, 3 and 4); the moving `bulk3d_*` cases planned in [`mms/README.md`](../mms/README.md) are unbuilt. On the
+  curved 3D cases the L∞ order is 1.62–1.83 (L2 1.83–1.97), the curved-boundary shortfall the 2D disk shows too.
+- **The runner's own fixed-domain path has manufactured solutions only for rows 3 and 4.** Row 5's exact relaxation and fast-diffusion limit run on it in 3D only
+  (2026-12-18), in 2D still on the older integrators; row 4 has no 2D case on it; most 3D fv comparisons still use the older
+  two-compartment integrators, which the runner no longer routes to.
 - **Two oracle cases are written but unpushed:** the FRAP mbsolver comparison (row 7, `xval/frap-moving`) and
   E4-ZV/ZS against vcell-core's full criteria (row 12, `test/e4-zv-zs-criteria`). Neither is on `origin`.
 - **Local conservation is shown only where things move.** Fixed domains are continuous P1, tested on totals.
@@ -318,7 +322,7 @@ and orders > 1.8 where 2.0–2.1 were measured (`test_moving_partition_3d.py`, `
 - **No VCell oracle** for membrane species on a moving front, a moving cell with species, image moving
   boundaries, or any 3D moving case: mbsolver has no membrane state, no 3D and no images. Exact solutions and
   rasterized twins stand in.
-- The `mms/` gate passes a case at its expected order minus 0.5 (`mms/runner.py:432`).
+- The `mms/` gate passes a case at its expected order minus 0.5 (`mms/runner.py:701`).
 
 ## Where the matrix is heading
 
@@ -335,7 +339,8 @@ When the work lands, the cell moves into the matrix with its test.
 | 8 | No oracle for membrane species on a moving front | None: mbsolver has no membrane state | No plan | — |
 | 9 | The 2D partition remeshes on one process only | Gathering its skeleton and both transfers to rank 0, as 3D does (ADR 028 implementation notes) | A recorded follow-up; no design note | MPI ~ → ✓ |
 | 12 | E4-ZV's criteria beyond its speed, and E4-ZS | `test_vcell_cores_e4_zv_meets_its_criteria`, `…_e4_zs_…` (ZS as a strict xfail) | Partly on main: E4-ZV's speed (`test_step_guard.py`, hard-coded); E4-ZS0 done (#309). The rest on local branch `test/e4-zv-zs-criteria` (`de6962a`, unpushed, no PR) | Oracle: E4-ZV's full criteria |
-| 1, 3–5 | No 3D manufactured solution for fixed domains; the coupled MMS case runs the older integrator | None | No plan | — |
+| 1, 3, 4 | No 3D manufactured solution for fixed domains; the coupled MMS case ran the older integrator | 3D box and ball, a 3D ball-in-box exchange and receptor binding, and the 2D coupled case on the multi-compartment path (`mms/README.md`, "3D fixed domains") | **Done** 2026-12-18 on branch `mms/3d-fixed` (unpushed): MMS → S for rows 3 and 4, row 1 now also in 3D | — |
+| 4, 5 | No 2D manufactured solution for row 4 on the runner's path; none for row 5 | None | No plan | — |
 | 10–12 | 3D and MPI refused for the cell force balance | None (ADRs 023 and 024 are 2D) | No plan | — |
 | 13–15 | 2D only | None | No plan | — |
 
