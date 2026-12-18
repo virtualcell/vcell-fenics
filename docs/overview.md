@@ -88,7 +88,7 @@ driver** solves it, and the **CLI** routes to that driver. The matrix names the 
 | Model shape | Path | Notes |
 |---|---|---|
 | Equations on **one** subdomain, fixed geometry | `realize` → `assemble` → backward Euler (`solver.run`) or method of lines (`reaction_diffusion.integrate_discrete_problem`, PETSc `TS` BDF, GMRES + ILU) | T1 bulk reaction-advection-diffusion, T2 surface PDE with dilution, spatial T4 (a field without transport), coupled multi-species, Dirichlet / Neumann / Robin BCs on labelled faces, time-dependent data through `sim.t`. A model nonlinear in its species runs by the method of lines whatever was asked: backward Euler cannot assemble it, so the runner switches and logs a note (`runner._scheme_for_nonlinear`, ADR 021 decision 2; `test_cli.py`, `test_moving_boundary_run.py::test_nonlinear_kinetics_on_a_moving_mesh_switch_to_the_method_of_lines`). A SimulationTask defaults to the method of lines. |
-| Equations on **two or more** subdomains, fixed geometry | `realize_multi_compartment` → `multi_compartment.integrate_multi_compartment` (method of lines, exact or matrix-free Newton) | Any number of compartments and membranes; species on each, **membrane species** (receptor–ligand binding), **region variables** (T5 `region_ode`: a well-mixed species, a membrane potential), box-face values per compartment, analytic and **image** geometries ([ADR 012](decisions/012-image-geometry-realization.md)), 2D and 3D, MPI (tested in 2D). |
+| Equations on **two or more** subdomains, fixed geometry | `realize_multi_compartment` → `multi_compartment.integrate_multi_compartment` (method of lines, exact or matrix-free Newton) | Any number of compartments and membranes; species on each, **membrane species** (receptor–ligand binding), **region variables** (T5 `region_ode`: a well-mixed species, a membrane potential), box-face values per compartment, analytic and **image** geometries ([ADR 012](decisions/012-image-geometry-realization.md)), 2D and 3D, MPI (tested in 2D and 3D). |
 | A **moving** subdomain (a VCell moving-boundary front) | `realize` → `assemble` → backward Euler through the ALE driver (`ale.run_moving_with_remeshing`) | One prescribed-velocity front, stated as the membrane's motion (ADR 013): the volume it encloses keeps its material at rest and its mesh follows the membrane; species are transported in the lab frame relative to that mesh. Species on the moving membrane (with VCell's `Dilution` flag) and outside it run on the multi-compartment solver, which moves the whole partition (ADR 014), carrying every species' nodal moments through each move so every total is kept exactly (ADR 015); it is remeshed from its own skeleton with every total kept: in 2D on one process (ADR 016), in 3D on rank 0, under MPI too (ADR 028; `runner.py` `can_remesh`); a 2D partition under MPI stops at its first tangle. The velocity may read the membrane's normal (`geom.normal`, VCell's `normalX()`) and depend on the species (one-step lag on the single mesh; a midpoint predictor on the partition). Every route moves the front by the explicit midpoint rule, second order in Δt, with the species' mesh velocity the stride's whole move and backward Euler's forms at the step's midpoint (ADR 027). 2D and 3D, remeshing when the mesh degrades (2D: Netgen on the deformed polygon with a conservative remap; 3D: `remesh_region_3d` and libsupermesh's projection with the slivers' mass put back where it was lost, ADR 025 decision 3.2), P1 only, a new bundle segment per remesh. A lone moving membrane in 3D (a surface mesh with no volume beside it) cannot remesh (`backend/ale.py`) and stops at its first remesh. Backward Euler by default; a source nonlinear in the species (e.g. RacRho's `a²/(1+a²)`) switches the run to the method of lines, with a note in the log. In 2D a membrane-driven volume's boundary nodes slide along the membrane to keep their spacing. |
 | A **cell force balance** (T9: the cytoplasm's velocity from its stresses) | `multi_compartment.integrate_multi_compartment`, its strides through `backend/moving_cell.py` when the cell moves | On a fixed skeleton with species on the member (ADRs 020–021, stage 5a); one cell moving in 2D on one process, its membrane material or a growing front, with no species (ADR 023, stage 4a). With species on the member too (ADR 024, stage 5b: a midpoint predictor-corrector). Other T9 models are refused by name. |
 
@@ -121,7 +121,7 @@ the expected convergence, a manufactured solution where one can be built, and a 
 oracle that fits. This matrix records how far each problem class is from that, **from the tests, not the
 design notes**: a mark means a test, the `mms/` gate or a `cross_validation/` script shows it. It was built on
 2026-12-09 at `22321a0` and updated 2026-12-10 for ADR 025 (accepted, then part 1 built) and 2026-12-12 for ADR 028
-increment 1 (rows 8 and 9), then 2026-12-13 for increment 1 as merged (#293) and the solver checks (#291), 2026-12-14 for ADR 029 (rows 7 and 8), and 2026-12-15 for ADR 028 increment 2b (rows 8, 9 and 16). On 2026-12-17 it was audited cell by cell against the tests at `1dff36d` (0.4.1) and VCell's `master` (`530b564f21`), and corrected where a cell credited a design note, an older integrator or a superseded vcell-core vector. Update it
+increment 1 (rows 8 and 9), then 2026-12-13 for increment 1 as merged (#293) and the solver checks (#291), 2026-12-14 for ADR 029 (rows 7 and 8), and 2026-12-15 for ADR 028 increment 2b (rows 8, 9 and 16). On 2026-12-17 it was audited cell by cell against the tests at `1dff36d` (0.4.1) and VCell's `master` (`530b564f21`), and corrected where a cell credited a design note, an older integrator or a superseded vcell-core vector. On 2026-12-18 the Tier A tests (branch `test/matrix-tier-a`) moved rows 2, 3, 4, 5 and 6. Update it
 when a PR changes a cell; the table [after it](#where-the-matrix-is-heading) says which planned work will change which cells.
 
 Codes: ✓ tested · ~ partial · ✗ none found · R refused by name. Conservation: **L** local (nodal moments or
@@ -133,11 +133,11 @@ analytic solution.
 | # | Problem class | 2D | 3D | MPI | From VCell | Conservation | MMS | Oracle |
 |---|---|---|---|---|---|---|---|---|
 | 1 | Bulk reaction–advection–diffusion, fixed | ✓ | ~ | ✓ | ✓ | G | S | fv 2D/3D, E5, exact |
-| 2 | Surface PDE on a fixed membrane | ✓ | ✗ | ~ | ~ | G | S | exact |
-| 3 | Multi-compartment, fixed | ✓ | ✓ | ✓ 2D | ✓ | G | ~ | fv 2D/3D |
-| 4 | Membrane species coupled to both sides | ✓ | ~ | ✓ 2D | ✓ | G | E | fv 2D/3D |
-| 5 | Region variables (T5) | ✓ | ✗ | ✓ 2D | ~ | G | ✗ | exact |
-| 6 | Image geometry, fixed | ~ | ✓ | ~ | ✓ | G | ✗ | fv 3D |
+| 2 | Surface PDE on a fixed membrane | ✓ | ✓ | ~ | ~ | G | S | exact |
+| 3 | Multi-compartment, fixed | ✓ | ✓ | ✓ | ✓ | G | ~ | fv 2D/3D |
+| 4 | Membrane species coupled to both sides | ✓ | ~ | ✓ | ✓ | G | E | fv 2D/3D |
+| 5 | Region variables (T5) | ✓ | ✓ | ✓ | ~ | G | ✗ | exact |
+| 6 | Image geometry, fixed | ✓ | ✓ | ~ | ✓ | G | ✗ | fv 3D, rasterized twin 2D |
 | 7 | Prescribed front, species in its volume (one domain) | ✓ | ✓ | ✓ | ✓ | G (BE 1e-12; MOL 1e-4) | S | mb 2D, exact |
 | 8 | Moving partition, membrane species with dilution | ✓ | ✓ | ✓ | ✓ | L | E | none (mb has no membrane state) |
 | 9 | Remeshing and transfer | ✓ | ✓ | ~ | ✓ | L | E | mb 2D (weak), exact waist 3D |
@@ -149,8 +149,8 @@ analytic solution.
 | 15 | Cahn–Hilliard | ✓ | ✗ | ✗ | driver only | G | ✗ | exact |
 | 16 | Moving boundary on an image geometry | ✓ | ✓ | ✓ | ~ | L | E | rasterized twins (mb refuses images) |
 
-Of 16 rows: 2D ✓ 15, 3D ✓ 6, MPI ✓ 7 (three of them moving: rows 7, 8 and 16; in 3D the single-domain path and the
-partition, both remeshed on rank 0; in 2D the partition without its remesh), local conservation 4 (all moving), the MMS
+Of 16 rows: 2D ✓ 16, 3D ✓ 8, MPI ✓ 7 (three of them moving: rows 7, 8 and 16; in 3D the single-domain path and the
+partition, both remeshed on rank 0; in 2D the partition without its remesh; rows 3–5 in 2D and 3D), local conservation 4 (all moving), the MMS
 gate 5 (all 2D), a VCell solver (fv or mb) 6, row 9's weakly.
 
 The evidence below quotes numbers as measured when each test was written. The tests assert looser bounds: for
@@ -165,21 +165,41 @@ and orders > 1.8 where 2.0–2.1 were measured (`test_moving_partition_3d.py`, `
    method-of-lines solve, integration) and the container's MPI smoke run; no backward-Euler or 3D solve under MPI. 3D: only `cross_validation/compare_3d.py` (L∞ orders 1.87, 1.99) and
    `compare_3d_advection.py`, whose advective form loses 0.1–0.3% at outflow. E5a–c run in vcell-core.
 2. MMS `membrane_static_diffusion` (1.99); `test_backend_surface_diffusion.py` (exact eigenmode decay). MPI (~): only
-   coupled to the bulk, as row 4's receptor in `test_mpi_solve.py` probe (d); no standalone surface PDE under MPI.
+   coupled to the bulk, as row 4's receptor in `test_mpi_solve.py` probe (d) and `test_multi_compartment_mpi_3d.py`; no
+   standalone surface PDE under MPI. **3D (2026-12-18)**, on the runner's multi-compartment path:
+   `test_multi_compartment_3d.py`, surface diffusion on a fixed sphere (R = 1) from Y_1 (z/r) and Y_2 (xy/r²), against
+   the exact decay e^{−D l(l+1) t/R²}; h 0.4, 0.2, 0.1: the decay rate's error 5.0e-2, 1.2e-2, 3.0e-3 (l = 1) and
+   9.9e-2, 2.4e-2, 6.1e-3 (l = 2), the L2 error 1.0e-2, 2.5e-3, 6.2e-4 and 6.0e-2, 1.5e-2, 3.7e-3: orders 1.98–2.05
+   (integration; asserted > 1.8); a constant + Y_1 keeps its total to 5e-15 (asserted 1e-12).
 3. MMS `coupled_two_bulk_diffusion` runs the older `integrate_interface_coupled`, not the runner's
    `multi_compartment` path (`mms/runner.py:281`). `test_multi_compartment.py` (exchange conserved to 1e-12; since #304 a tight integration keeps
    the total to 1e-13 relative, `test_a_tight_integration_keeps_the_total_to_round_off`);
    3D through the CLI in `test_image_run.py`. fv: `coupled_perm_convergence.py`, `nucleus_compare.py`,
-   `compare_coupled_3d.py` (the last on the older integrator).
+   `compare_coupled_3d.py` (the last on the older integrator). MPI in 3D (2026-12-18):
+   `test_multi_compartment_mpi_3d.py` runs VCell's lowered `coupled_3d` through the CLI on two ranks (both holding
+   cells) against one: every field node by node to ≤ 1.6e-14 of its maximum (asserted 1e-10), every total as on one
+   rank and the exchange kept (rtol 1e-10). The 2D probe (d) in `test_mpi_solve.py` is the older bound, rel 1e-5.
 4. `test_backend_membrane_coupled.py` (second order in space, first in time against the exact binding ODE);
    `test_multi_compartment.py::test_the_receptor_model_matches_the_membrane_coupled_solver`. 3D on the older
    integrator only (`test_backend_coupled_3d.py`, `compare_membrane_3d.py`). The order tests (MMS "E") run the older
-   integrator; the runner's path has a parity check only.
+   integrator; the runner's path has a parity check only. MPI in 3D (2026-12-18): VCell's lowered `receptor_3d`
+   (receptors binding ligand from both sides) through the CLI, two ranks against one node by node to ≤ 1.5e-14,
+   ∫s_cyto + ∫s_ext + KMOLE ∫R kept (rtol 1e-10): a 3D run on the runner's path that runs and conserves, still
+   without an accuracy test in 3D (3D stays ~).
 5. `test_backend_region_variables.py` (exact relaxation; the fast-diffusion limit) and the MPI probe (c) both run the
    older coupled integrators, which the runner refuses region variables on. On the runner's path: a region variable
-   conserved to 1e-10 (`test_multi_compartment.py`).
-6. 3D through the CLI in `test_image_run.py`; 2D images are realized (`test_realize_image.py`) but no test solves
-   one on a fixed geometry (row 16 solves them moving). `cross_validation/image_nuclear.py` against fv (0.79%).
+   conserved to 1e-10 (`test_multi_compartment.py`). **3D on the runner's path (2026-12-18)**,
+   `test_multi_compartment_3d.py` on a ball (r = 0.5) in a box: a membrane potential's exact relaxation, error 9.0e-4
+   at rtol 1e-6 and 9.1e-6 at 1e-9 (the integrator's alone); a well-mixed cytosol against the two-pool exchange ODE
+   from the realized sizes, gap 3.1e-3 of N₀ at D = 10 and 3.1e-4 at D = 100 (the fast-diffusion limit, integration),
+   |cyt| N + ∫e kept to 1.3e-14. MPI in 3D: the same model through the CLI on two ranks, node by node to ≤ 2.2e-14
+   (`test_multi_compartment_mpi_3d.py`), each region variable a Real owned by one rank.
+6. 3D through the CLI in `test_image_run.py`. **2D (2026-12-18):** `test_image_run_2d.py` solves the three-pool exchange
+   on an 81 × 81 image of nested disks through the CLI (multi-compartment path): totals kept to 1.9e-15 (asserted
+   1e-12), the realized areas within 3.7 % (nucleus) and 0.15 % (cytosol). Its rasterized twin (integration) against
+   the analytic disks at h = 0.04: the largest per-species total's gap at t = 1 is 7.9 %, 5.2 %, 1.4 % at voxels
+   0.05, 0.025, 0.0125 (the nucleus each time, its realized area 5.6 %, 3.7 %, 0.8 % short).
+   `cross_validation/image_nuclear.py` against fv (0.79%).
 7. The MMS moving cases are carried volumes, not ADR 013's swept front. Conservation is G: the tests assert totals
    (rtol 1e-12 under backward Euler), not nodal moments. E1 (vcell-core's carried disk) runs in vcell-core's
    `tools/oracle/motility_solve.py` only; no test here reads its vector. `test_backend_ale_3d.py`,
@@ -283,8 +303,9 @@ and orders > 1.8 where 2.0–2.1 were measured (`test_moving_partition_3d.py`, `
   [`mms/README.md`](../mms/README.md) are unbuilt.
 - **The runner's own fixed-domain path has no manufactured solution.** The suite's coupled case and most 3D fv
   comparisons use the older two-compartment integrators, which the runner no longer routes to.
-  Rows 4 and 5 have no accuracy test on that path at all: their order tests, MPI probes and exact relaxations run
-  the older integrators, and the runner's path has a parity check (row 4) or a conservation check (row 5) only.
+  Row 4 has no accuracy test on that path: its order tests run the older integrators, and the runner's path has a
+  parity check (2D) and conservation and MPI checks (3D) only. Row 5's exact relaxation and fast-diffusion limit run
+  on that path in 3D only (2026-12-18); in 2D they still run the older integrators.
 - **Two oracle cases are written but unpushed:** the FRAP mbsolver comparison (row 7, `xval/frap-moving`) and
   E4-ZV/ZS against vcell-core's full criteria (row 12, `test/e4-zv-zs-criteria`). Neither is on `origin`.
 - **Local conservation is shown only where things move.** Fixed domains are continuous P1, tested on totals.
@@ -302,7 +323,7 @@ and orders > 1.8 where 2.0–2.1 were measured (`test_moving_partition_3d.py`, `
 ## Where the matrix is heading
 
 The matrix above is what the tests show. This table is **plans, not tests**. It lists, per row, the work that is
-accepted or written and which cells it will change; a row with no planned work says so. Statuses as of 2026-12-17.
+accepted or written and which cells it will change; a row with no planned work says so. Statuses as of 2026-12-18.
 When the work lands, the cell moves into the matrix with its test.
 
 | # | Gap today | Planned work | Status | Cells it changes |
@@ -315,15 +336,13 @@ When the work lands, the cell moves into the matrix with its test.
 | 9 | The 2D partition remeshes on one process only | Gathering its skeleton and both transfers to rank 0, as 3D does (ADR 028 implementation notes) | A recorded follow-up; no design note | MPI ~ → ✓ |
 | 12 | E4-ZV's criteria beyond its speed, and E4-ZS | `test_vcell_cores_e4_zv_meets_its_criteria`, `…_e4_zs_…` (ZS as a strict xfail) | Partly on main: E4-ZV's speed (`test_step_guard.py`, hard-coded); E4-ZS0 done (#309). The rest on local branch `test/e4-zv-zs-criteria` (`de6962a`, unpushed, no PR) | Oracle: E4-ZV's full criteria |
 | 1, 3–5 | No 3D manufactured solution for fixed domains; the coupled MMS case runs the older integrator | None | No plan | — |
-| 2, 5 | No 3D test | None | No plan | — |
 | 10–12 | 3D and MPI refused for the cell force balance | None (ADRs 023 and 024 are 2D) | No plan | — |
 | 13–15 | 2D only | None | No plan | — |
 
 **Read together:** the planned work deepens the moving partition in 3D (rows 8, 9 and 16; its VCell side has landed)
 and adds one oracle case each to rows 7 (mbsolver) and 12 (vcell-core's E4). Both of those are written but sit on
-unpushed local branches. When it all lands, 3D ✓ stays at 6 of 16 rows: rows 8 and 16 lose their 3D caveats, but no
-row gains a 3D mark. The sparse places, with no plan at all, are 3D for fixed membranes and region variables (rows
-2, 5), anything 3D or parallel for a cell's force balance (rows 10–12), the mechanics drivers (13–15), and a 3D
+unpushed local branches. When it all lands, 3D ✓ stays at 8 of 16 rows (rows 2 and 5 gained theirs on 2026-12-18, Tier A): rows 8 and 16
+lose their 3D caveats, but no row gains a 3D mark. The sparse places, with no plan at all, are anything 3D or parallel for a cell's force balance (rows 10–12), the mechanics drivers (13–15), and a 3D
 manufactured solution anywhere outside the moving partition.
 
 

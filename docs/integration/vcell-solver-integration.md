@@ -435,6 +435,14 @@ subvolumes meet. Design: [ADR 012](../decisions/012-image-geometry-realization.m
 
 Newest first. One entry per landed step or notable finding.
 
+- **2026-12-18** — **Verification matrix Tier A: cheap gaps closed by tests only** (branch `test/matrix-tier-a`; no solver
+  change). On the runner's multi-compartment path: surface diffusion on a fixed 3D sphere against the exact
+  spherical-harmonic decay, second order in h (`test_multi_compartment_3d.py`, row 2 3D ✓); region variables in 3D, a
+  membrane potential's exact relaxation and a well-mixed cytosol's fast-diffusion limit (row 5 3D ✓); VCell's lowered
+  `coupled_3d` and `receptor_3d` and the region model on two ranks against one, node by node to ≤ 2.2e-14
+  (`test_multi_compartment_mpi_3d.py`, rows 3–5 MPI ✓ in 3D); a fixed 2D image model through the CLI, with its
+  rasterized twin approaching the analytic run (`test_image_run_2d.py`, row 6 2D ✓). Every capability tried worked.
+  `docs/overview.md`'s matrix updated.
 - **2026-12-15** — **The method of lines' linear solve tightened to `KSP_RTOL` = 1e-10** (branch `fix/mc-ksp-rtol`;
   `linear_solvers.KSP_RTOL`, set in `multi_compartment` and both `interface_coupled` integrators, still overridable by
   `-ksp_rtol`). At PETSc's default 1e-5 each step's GMRES residual leaked mass: about 1e-12 of a fixed total by t = 2 at
