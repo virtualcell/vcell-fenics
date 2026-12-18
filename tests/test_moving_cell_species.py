@@ -463,10 +463,13 @@ def _e4_geometry(h: float) -> MultiCompartmentGeometry:
 @pytest.mark.integration
 @pytest.mark.skipif(not _E4.exists(), reason="vcell-core's E4 document needs the sibling checkout")
 def test_vcell_cores_e4_zs0_meets_its_criteria(tmp_path: Path) -> None:
-    """E4-ZS0 against vcell-core's criteria, to t = 30 at h = 0.1 and Δt = 0.05 under decision 2's scheme: myosin
-    conserved, `m` bounded, the centroid travels less than 0.05 in all, and the largest centroid-to-edge distance is
-    within 5% of the smallest. Measured 2026-12-09: myosin kept to 8.4e-13, peak 0.1375, `min m / mean` 0.81,
-    travel 0.021, roundness 0.19% (600 strides, 1201 solves, 4291 steps)."""
+    """E4-ZS0 against vcell-core's criteria, read live (to `t_end` at h = 0.1 and Δt = 0.05 under decision 2's scheme):
+    myosin conserved, `m` bounded, the centroid's total travel within `centroid_travel_max`, the cell AT REST over
+    `rest_window` (its mean centroid speed there below `rest_speed_max`), and the largest centroid-to-edge distance
+    within `roundness_tolerance` of the smallest. vcell-core D132 (#202, 2026-12-17) replaced the old travel < 0.05,
+    set when the initial gradient g was 0.1, by travel ≤ 0.4 and at rest, after D130 set the paper's g = 1: the paper's
+    own stationary cell travels about 0.2 and "after a finite displacement, comes to a stop" (its p. 8). History: at
+    g = 0.1 (2026-12-09) travel 0.021, roundness 0.19%; at g = 1 travel 0.192, which failed the old bound."""
     from vcell_fenics.cli import main
     from vcell_fenics.results import Bundle
 
@@ -478,7 +481,7 @@ def test_vcell_cores_e4_zs0_meets_its_criteria(tmp_path: Path) -> None:
     argv = ["--math", str(tmp_path / "math.json"), "--geometry", str(tmp_path / "geom.yaml")]
     t_end = criteria["t_end"]
     out = tmp_path / "out"
-    flags = ["--h", "0.1", "--dt", "0.05", "--t-final", repr(t_end), "--output-dt", "1.0", "--out", str(out)]
+    flags = ["--h", "0.1", "--dt", "0.05", "--t-final", repr(t_end), "--output-dt", "0.25", "--out", str(out)]
     assert main([*argv, *flags]) == 0
     bundle = Bundle.open(out / "results.fenics")
     assert bundle.times[-1] == pytest.approx(t_end)
@@ -492,14 +495,26 @@ def test_vcell_cores_e4_zs0_meets_its_criteria(tmp_path: Path) -> None:
         assert stats[row, column["min"]] / mean >= every["m_min_over_mean"], row
     centroid = bundle.centroid("cell")
     assert centroid is not None
-    travel = float(np.linalg.norm(np.diff(centroid, axis=0), axis=1).sum())
-    assert travel < criteria["centroid_travel_max"], travel
+    steps = np.linalg.norm(np.diff(centroid, axis=0), axis=1)
+    travel = float(steps.sum())
+    assert travel <= criteria["centroid_travel_max"], travel
+    times = np.asarray(bundle.times)
+    rest_speed = float("nan")
+    if "rest_window" in criteria:  # D132: the cell comes to rest after a finite displacement
+        start, end = criteria["rest_window"]
+        inside = (times[:-1] >= start - 1e-9) & (times[1:] <= end + 1e-9)
+        assert inside.any(), (start, end, times)
+        rest_speed = float(steps[inside].sum() / (times[1:][inside][-1] - times[:-1][inside][0]))
+        assert rest_speed < criteria["rest_speed_max"], rest_speed
     last = len(bundle.times) - 1
     edge = bundle.coords("cell_ec_membrane", last)[:, :2]
     radii = np.linalg.norm(edge - centroid[last], axis=1)
     assert radii.max() / radii.min() - 1.0 <= criteria["roundness_tolerance"], (radii.min(), radii.max())
     roundness = radii.max() / radii.min() - 1.0
-    print(f"E4-ZS0: travel {travel:.4f}, roundness {roundness:.4f}, peak {stats[:, column['max']].max():.4f}")
+    print(
+        f"E4-ZS0: travel {travel:.4f}, rest speed {rest_speed:.5f}, roundness {roundness:.4f}, "
+        f"peak {stats[:, column['max']].max():.4f}"
+    )
 
 
 @pytest.mark.integration
