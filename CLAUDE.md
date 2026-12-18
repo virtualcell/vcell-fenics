@@ -48,6 +48,16 @@ Platforms locked: `osx-arm64`, `linux-64`, `linux-aarch64` (the last for the con
 
 **MPI variant: MPICH.** Don't introduce `openmpi` (see `docs/decisions/003-conda-mpich-not-openmpi.md`).
 
+**macOS: JIT link errors after an Xcode or Command Line Tools update.** FEniCSx compiles every form at run time
+(FFCx → C → a shared library). On macOS, conda-forge's `ld64` reads the SDK's text stubs (`.tbd`) through `tapi`, so a
+new SDK whose stubs `tapi` cannot parse breaks every JIT link. Most tests then fail with linker errors that look like
+code bugs. This happened on 2026-12-06, when the macOS 27.2 SDK's stubs listed `arm64e.x1`. It was fixed by #308
+(`tapi` build 4 in `pixi.lock`).
+- **Recognise it:** link failures right after an Apple toolchain update, while Linux CI stays green.
+- **Remedy:** `pixi update tapi cctools ld64`, and commit the new `pixi.lock`. Until conda-forge has a build that reads
+  the new SDK, `SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX<older>.sdk` points the linker at a still-installed
+  older SDK. That is a local stopgap only, not a fix.
+
 Environments defined:
 - `default` — runtime dependencies only
 - `dev` — adds `pytest` (with `pytest-xdist`), `ipython`, `ruff`, `mypy`, `jupyterlab`, and **`gmsh`** (GPL, so dev/test-only — never move it to runtime deps; `src/` must stay gmsh-free, see `LICENSING.md` and ADR 008)
