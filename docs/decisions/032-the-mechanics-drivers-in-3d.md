@@ -1,14 +1,18 @@
 # ADR 032 — The mechanics drivers in 3D: unknown motion, Stokes/FSI/multiphase, Cahn–Hilliard
 
 **Date:** 2026-12-19
-**Status:** Proposed. Not yet reviewed. Asked for by Jim on 2026-12-18. The verification matrix's rows 13 (unknown
-motion, curvature forces), 14 (Stokes / FSI / multiphase) and 15 (Cahn–Hilliard) are 2D only and "driver only"
-(`docs/overview.md` 147–149). Jim's direction: these are **not** deferred. "I will add mechanics to vcell math
-description when we have a solver." So the solver comes first, and VCell's math gains the constructs after.
+**Status:** Proposed, reviewed once (11 findings, 1 high; "Review" at the end). Asked for by Jim on 2026-12-18. The
+verification matrix's rows 13 (unknown motion, curvature forces), 14 (Stokes / FSI / multiphase) and 15
+(Cahn–Hilliard) are 2D only and "driver only" (`docs/overview.md` 147–149). Jim's direction: these are **not**
+deferred. "I will add mechanics to vcell math description when we have a solver." So the solver comes first, and
+VCell's math gains the constructs after.
 
-**Would amend:** the module docstrings' scope lines (`unknown_motion.py` 45–48; `cahn_hilliard.py` 46–48; `fsi.py`
-54–56, which this note's X5 contradicts in 3D); `docs/modeling/multiphase-cytoplasm-ale.md`'s status ("None of it is
-reachable from the CLI", 12–13) once increment M1 routes the first template.
+**Would amend:**
+- the module docstrings' scope lines: `unknown_motion.py` 45–48 and `cahn_hilliard.py` 46–48;
+- `fsi.py` 54–56. Its "O(dt)" volume claim is wrong in 3D (X5, X6), and *inferred* wrong in 2D too, where the same
+  flat-boundary mechanism applies;
+- `docs/modeling/multiphase-cytoplasm-ale.md`'s status ("None of it is reachable from the CLI", 12–13), once
+  increment M1 routes the first template.
 
 **Reuses without re-deciding** (ADR 031, accepted 2026-12-19, on branch `docs/adr-031-moving-cell-3d` at `617bc61`,
 *checked*):
@@ -20,7 +24,8 @@ reachable from the CLI", 12–13) once increment M1 routes the first template.
 - the 3D MMS harness on fixed domains (`mms/README.md` "3D fixed domains": nested, not re-meshed, levels).
 
 Everything marked *checked* was read in the source at `origin/main` `8766b05`. *Measured* means run here
-(2026-12-19), with scripts in the session's `scratchpad/adr032x/` (not committed). Everything else is *inferred*.
+(2026-12-19), with scripts in the session's `scratchpad/adr032x/` (and the reviewer's `scratchpad/rev032/diag.py`),
+none committed. Everything else is *inferred*.
 
 ## Context
 
@@ -30,77 +35,95 @@ Everything marked *checked* was read in the source at `origin/main` `8766b05`. *
 - **What it models.** One closed membrane, a codim-1 mesh with no bulk, moves by a velocity solved from a
   `weak_form` force balance (`assemble_unknown_motion`, 308–400). An optional T2 receptor dilutes with it
   (`_build_receptor`, 403–455, with the conservative ALE time term). The force balance may read `geom.normal` and
-  `geom.mean_curvature`. Those come from a weak projection `∫κ·φ = ∫∇_Γ X : ∇_Γ φ` (122–161), oriented from the ordered
-  loop's signed area (`_orient`, 167–182).
+  `geom.mean_curvature`. Those come from a weak projection `∫κ·φ = ∫∇_Γ X : ∇_Γ φ` with a **consistent** mass matrix
+  (122–161), oriented from the ordered loop's signed area (`_orient`, 167–182).
 - **The step is staggered and explicit in the geometry** (`UnknownMotionProblem.step`, 102–119): project κ, solve the
-  force balance, move by `dt·v`. `redistribute=True` switches to the 2D BGN scheme (`core/bgn_curve.py`, through
-  `bgn_curve_mesh.bgn_redistribute_membrane`). With a receptor, the BGN step is split in two: the normal flow with
-  dilution, then a tangential re-node with a conservative 1D remap (`_BGNReceptorMotion`, 202–284).
-- **3D is refused by name for curvature only.** `_CurvatureProjection.__init__` raises "a consistently oriented
-  surface normal is not implemented yet" (139–145). `test_curvature_on_a_3d_membrane_is_refused_by_name`
-  (`tests/test_backend_unknown_motion.py` 353) tests that refusal. A 3D force balance with no curvature is not
-  refused, but no test runs one (*inferred* from the code: nothing else in the path reads the dimension).
-  `ordered_membrane_loop` (used by `_orient` and the BGN paths) is a 2D loop walk.
+  force balance, move by `dt·v`.
+- **`redistribute=True` switches to the 2D BGN scheme** (`core/bgn_curve.py`, through
+  `bgn_curve_mesh.bgn_redistribute_membrane`).
+  - BGN's mobility is a single `m`, fitted by least squares as `−(v·κ)/(κ·κ)` from one force-balance solve
+    (`_calibrate_mobility`, 287–305). It fails on a flat membrane.
+  - With a receptor, the BGN step is split in two: the normal flow with dilution, then a tangential re-node with a
+    conservative 1D remap (`_BGNReceptorMotion`, 202–284).
+- **3D is refused by name for curvature only.**
+  - `_CurvatureProjection.__init__` raises "a consistently oriented surface normal is not implemented yet" (139–145).
+    `test_curvature_on_a_3d_membrane_is_refused_by_name` (`tests/test_backend_unknown_motion.py` 353) tests it.
+  - A 3D force balance with no curvature is not refused, but no test runs one (*inferred*: nothing else in the path
+    reads the dimension).
+  - `ordered_membrane_loop`, which `_orient` and the BGN paths use, walks a 2D loop.
 - **Verification.** The MMS `unknown_motion_receptor_dilution` (order ≈ 2, `mms/README.md` 51–54). Curvature flow is
   first order against `r² = r₀² − 2σt/η` (test file, 169–191).
 
 **Row 14: Stokes / FSI / multiphase**
-- **`stokes.py`.** Taylor–Hood P2/P1 under four boundary treatments: Dirichlet (56–111), Nitsche normal slip
-  (114–183), traction (186–240), and surface tension as `−γ∮ inner(I − n⊗n, ∇v)` with the facet normal (243–303).
-  All solve with `DIRECT_MUMPS`. All are written in `gdim`.
-  - **The pressure is pinned at `pressure_to_mixed[0]`** (97, 171), a *local* index. On n ranks that pins n dofs.
-    `multiphase.py` 187 does the same.
+- **`stokes.py`.** Taylor–Hood P2/P1 under four boundary treatments, all solved with `DIRECT_MUMPS` and all written in
+  `gdim`:
+  - Dirichlet (56–111);
+  - Nitsche normal slip (114–183);
+  - traction (186–240);
+  - surface tension as `−γ∮ inner(I − n⊗n, ∇v)` with the facet normal (243–303). This is the Laplace–Beltrami weak
+    form whose source is [Bänsch 2001] (`ACKNOWLEDGEMENTS.md`).
+- **The pressure pin.** Three functions pin the pressure at `pressure_to_mixed[0]`, a *local* index:
+  `solve_incompressible_stokes` (97), `solve_incompressible_stokes_slip` (171) and `multiphase.solve_two_phase_stokes`
+  (187). On n ranks that pins n dofs.
+  - The traction and surface-tension variants (`stokes.py` 186–303) and `solve_two_phase_stokes_surface_tension`
+    (`multiphase.py` 202–262) have no pin.
+  - So the FSI force-balance loops are not affected.
 - **`stokes_hdiv.py`.** BDM/DG with a strong `v·n`. The boundary dofs are located with entity dimension **1**
   (`locate_dofs_topological(..., 1, facets)`, 97): facets in 2D, edges in 3D.
 - **`multiphase.py`.** A two-phase mixture `[P2, P2, P1]` with interphase drag and a mixture pressure (113–262),
   written in `gdim`.
 - **`fsi.py`.** The cell interior is one mesh, and the membrane is its exterior boundary.
-  - Each step solves Stokes, then moves the mesh by `dt·v` on the boundary, harmonically extended
-    (`_harmonic_displacement` / `_apply_displacement`, 76–101). There is no remesh and no quality check.
+  - Each step solves Stokes, then moves the mesh by `dt·v`: the P2 velocity is interpolated at the P1 geometry's
+    boundary vertices, then harmonically extended (`_harmonic_displacement` / `_apply_displacement`, 76–101).
+  - There is no remesh and no quality check.
   - Species ride along with `relative_advection` and the bulk dilution `c ∇·v_carrier` (209–255, 258–472).
-  - The docstring claims the volume is "conserved (to the O(dt) forward-Euler integration error)" (54–56).
-- **Tests.** All 2D: `test_backend_stokes.py`, `test_fsi_stokes_mms.py` (Taylor–Hood orders on the unit square),
-  `test_backend_fsi.py` (19 tests: Laplace fixed point, ellipse relaxation at area held to 1 %, species),
-  `test_backend_multiphase.py`, `test_backend_stokes_hdiv.py`. None runs on more than one rank.
+- **Tests.** All 2D: `test_backend_stokes.py`, `test_fsi_stokes_mms.py`, `test_backend_fsi.py` (19 tests: Laplace
+  fixed point, ellipse relaxation at area held to 1 %, species), `test_backend_multiphase.py`,
+  `test_backend_stokes_hdiv.py`. None runs on more than one rank.
 
 **Row 15: Cahn–Hilliard** (`backend/cahn_hilliard.py`)
 - **The scheme.** A mixed `(φ, μ)` P1–P1 Newton solve, θ-scheme, Eyre's convex splitting (148–202). The solve is
   `direct_lu` (195): PETSc's native LU in serial, MUMPS on several ranks (`linear_solvers.py` 84–92). The free energy
-  and the integrals reduce over ranks (84–92).
-- **It is already a formalism template.** `cahn_hilliard` (`formalism/templates.py` 161–176): slots `mobility`,
-  `interface_width` and `well_height`, volume subdomains, time-dependent. `run_cahn_hilliard` and
-  `iter_cahn_hilliard` drive it from a MathDescription (264–321).
+  and the integrals reduce over ranks.
+- **It is already a formalism template.** `cahn_hilliard` (`formalism/templates.py` 161–176) has three constant slots:
+  `mobility`, `interface_width` and `well_height`. It is defined on volume subdomains, time-dependent, and has no
+  `source`. `run_cahn_hilliard` and `iter_cahn_hilliard` drive it from a MathDescription (264–321).
 - **Tests.** 2D: conservation, energy decay, the tanh interface, the dispersion relation, Gibbs–Thomson
   (`tests/test_backend_cahn_hilliard.py`, 18 tests).
 
 ### How each is reached (*checked*)
 - **The runner routes none of them.** `runner.run` sends a T9 model to the force balance and everything else to the
   moving, multi-compartment or single-mesh paths (`runner.py` 167–190).
-- **On the single-mesh path, `assemble` refuses every template but T1 and T2** (`assemble.py` 67, 561–563): "backend
-  v1 supports templates [...], not 'cahn_hilliard'". A `weak_form` equation is refused there too. Unknown motion is
-  refused at 640–643 ("unknown motion are later increments"). So a Cahn–Hilliard or unknown-motion model through the
+- **On the single-mesh path, `assemble` refuses every template but T1 and T2** (`assemble.py` 67, 561–563). That
+  includes `cahn_hilliard` and `weak_form`. It refuses unknown motion separately (640–643). So such a model through the
   CLI stops by name (*inferred*: the path was read, not run).
 - **The formalism.**
-  - T6–T8 (Stokes, elasticity, hyperelasticity) are sketched for v2 only (`declarative-formalism.md` §1.4.3, 461–469;
-    Appendix B.1). The same section says the Stokes/FSI drivers "solve these physics as Python entry points but are
-    not templates".
-  - Unknown motion is in the formalism (§1.10.3), with the force balance written as a `weak_form` (§1.5). Its §1.10.3
-    "Practical v1 caveat" admits that.
+  - T6–T8 are sketched for v2 only (`declarative-formalism.md` §1.4.3, 461–469; Appendix B.1). The Stokes/FSI drivers
+    "solve these physics as Python entry points but are not templates".
+  - Unknown motion is in the formalism (§1.10.3), with its force balance written as a `weak_form` (§1.5).
   - `cahn_hilliard` is registered and "runs through `run_cahn_hilliard`, not through `assemble()` or the CLI" (2279).
+- **VCell cannot carry any of them** (*checked* here; VCell's Java *not checked*, as ADR 031 found):
+  - `pyvcell_bridge/` has no `cahn_hilliard` mapping (no match for "cahn" or "phase" in it).
+  - VCell's MathDescription has no phase-field or mechanics construct (Jim, 2026-12-18: he will add mechanics once
+    there is a solver).
+  - So a SimulationTask cannot carry rows 13–15 today. Even a routed `cahn_hilliard` is reachable only from native
+    formalism YAML.
 - **The contract with VCell** (Jim, 2026-10-08, `docs/modeling/cell-mechanics/README.md` 41): VCell owns math
-  generation and emits *templated* equations that this repository verifies. Weak forms are a development tool. So
-  rows 13 and 14 need templates before VCell can reach them. Row 15 has one already.
+  generation and emits *templated* equations that this repository verifies. Weak forms are a development tool.
 
-### The experiments (*measured*; one process unless stated, one thread, about 12 minutes of CPU in all)
+### The experiments (*measured*; one process unless stated, one thread, about 15 minutes of CPU in all)
 
-**X1. Mean-curvature flow of a closed triangulated surface: three schemes** (`mcf3d.py`, pure NumPy/SciPy). The
-surface is a jittered Fibonacci sphere (the convex hull, as ADR 031 X1). `m = 1`, so `V = −2/R` and
-`R² = R₀² − 4t`. The three schemes:
-- **explicit:** today's 2D unknown-motion step in 3D. κ is the lumped weak Laplacian of position, then `X += dt·m·κ`.
-- **Dziuk:** `M X^{n+1}/dt + m A X^{n+1} = M X^n/dt`, on the geometry of step n [Dziuk 1991]. This is also T9's
-  semi-implicit tension (ADR 018 decision 5).
-- **BGN:** the coupled `(X^{n+1}, κ)` system with the normal velocity `= m κ`. The normal is the mass-lumped
-  area-weighted vertex normal [Barrett, Garcke & Nürnberg 2008], the 3D analogue of `core/bgn_curve.py`.
+**X1. Mean-curvature flow of a closed triangulated surface: three schemes** (`mcf3d.py`, pure NumPy/SciPy).
+- **The mesh.** A jittered Fibonacci sphere (the convex hull, as ADR 031 X1). Its worst triangle quality is 0.40 at
+  800 nodes and 0.28 at 3200. `m = 1`, so `V = −2/R` and `R² = R₀² − 4t`. Every scheme uses the same mesh, `dt` and
+  lumped mass.
+- **The three schemes:**
+  - **explicit:** κ is the *lumped* weak Laplacian of position, then `X += dt·m·κ`. This is like today's 2D step,
+    which projects with the consistent mass matrix, but not identical to it.
+  - **Dziuk:** `M X^{n+1}/dt + m A X^{n+1} = M X^n/dt`, on the geometry of step n [Dziuk 1991]. This is also T9's
+    semi-implicit tension (ADR 018 decision 5).
+  - **BGN:** the coupled `(X^{n+1}, κ)` system with the normal velocity `= m κ`. The normal is the mass-lumped
+    area-weighted vertex normal [BGN 2008], the 3D analogue of `core/bgn_curve.py`.
 
 The sphere at `t = 0.1`. The error is the mean radius minus the exact radius:
 
@@ -111,9 +134,12 @@ The sphere at `t = 0.1`. The error is the mean radius minus the exact radius:
 | 3200 (0.063) | BGN | 8.7e-3 | 4.3e-3 | 1.9e-3 | 7.2e-4 | 0.28 → 0.30 (start 0.28) |
 | 3200 | Dziuk | 9.2e-3 | 4.7e-3 | 2.4e-3 | 1.2e-3 | 0.27 → 0.23 |
 
-- **Both semi-implicit schemes are first order in `dt`**, and stable at `dt` up to 2.5 h².
-- **The explicit scheme is stable only below about 0.1–0.2 h².** At `dt/h²` = 0.1, 0.2, 0.4, 0.8 the radii's spread
-  over the nodes at `t = 0.1` was 4e-3, 0.10, 0.28, 0.82 (800 nodes) and 8e-3, 0.13, 0.19, 0.52 (3200 nodes).
+- **Dziuk is cleanly first order in `dt`, and so is BGN at 3200 nodes.** At 800 nodes BGN's error changes sign as the
+  spatial error takes over, so its order there is not resolved. Both are stable at `dt` up to 2.5 h².
+- **The explicit scheme is stable only for `dt = O(h²)`.** At `dt/h²` = 0.1, 0.2, 0.4, 0.8, with h the *mean* spacing,
+  the radii's spread over the nodes at `t = 0.1` was 4e-3, 0.10, 0.28, 0.82 (800 nodes) and 8e-3, 0.13, 0.19, 0.52
+  (3200 nodes). The constant, about 0.1–0.2, belongs to these jittered meshes and this lumped projection. The `O(h²)`
+  scaling is the conclusion.
 - **The schemes differ on an ellipsoid, not on a sphere.** Take the axes (1, 0.6, 0.4) and flow to `t = 0.06`, where
   the volume falls from 1.00 to 0.19–0.21. BGN keeps the mesh: the worst quality goes 0.19 → 0.23 (dt 0.002) or 0.25
   (dt 0.0005), and the longest-to-shortest edge ratio 15 → 14 or 13. Dziuk degrades it: 0.19 → 0.084 or 0.069, edge
@@ -131,8 +157,9 @@ The sphere at `t = 0.1`. The error is the mean radius minus the exact radius:
 
 - Velocity order 3.0 (12 → 16). Pressure 3.3 there, above P1's 2, so still pre-asymptotic.
 - **On two ranks the velocity errors are unchanged, but the pressure's are not**: 2.075e-2 against 2.054e-2 (n = 8),
-  4.891e-3 against 4.876e-3 (n = 12). That is the per-rank pin (Context). Each rank drops one continuity equation, so
-  two ranks drop two, where one is redundant (*inferred* mechanism; the difference is measured).
+  4.891e-3 against 4.876e-3 (n = 12). That is the per-rank pin. Each rank drops one continuity equation, and only one
+  of them is redundant (*inferred* mechanism; the difference is measured). It is small, and confined to the three
+  pinned functions (Context).
 
 **X3. H(div) Stokes in 3D** (`drivers3d.py hdiv`). `solve_incompressible_stokes_hdiv_slip` on a cube raises
 `RuntimeError: Entity-to-cell connectivity has not been computed. Missing dims 1->3`, from the entity dimension 1 at
@@ -151,148 +178,207 @@ The sphere at `t = 0.1`. The error is the mean radius minus the exact radius:
 | 16, two ranks | 9,826 | MUMPS (`direct_lu` picks it) | 24.200 | +0.84 % | 1.8e-15 | 1.10 |
 
 - The 3D dispersion relation holds and converges.
-- The cost is the problem: a resolved interface (`δ = ε/√(2W)`) in a cell-sized box needs fine `h` in three
-  dimensions.
+- The cost is the 3D grid at a resolved interface (decision 3.4).
 
-**X5. The force-balance FSI step in 3D, unchanged** (`fsi3d.py`). `step_force_balance_fsi`, `γ = 0.5`, screening 1, on
-a unit ball (gmsh, only here; `src/` stays gmsh-free) and on a volume-preserving prolate stretch `(1.3, 1.3^−½, 1.3^−½)`.
+**X5. The force-balance FSI step in 3D, unchanged** (`fsi3d.py`; the reviewer's `diag.py`).
+`step_force_balance_fsi`, `γ = 0.5`, screening 1. The geometry is a unit ball (gmsh, used only here; `src/` stays
+gmsh-free) and a volume-preserving prolate stretch `(1.3, 1.3^−½, 1.3^−½)`.
 
-| h | P2 velocity dofs | ball: mean p (exact 2γ/R = 1) | ball: max\|v\| | ellipsoid: volume change per step (dt = 0.02) | s / step |
+| h | P2 velocity dofs | ball: mean p (exact 2γ/R = 1) | ball: max\|v\| | ball: ‖v‖_L2 | ellipsoid: volume change per step (dt = 0.02) |
 |---|---|---|---|---|---|
-| 0.25 | 7,365 | 1.0074 | 4.8e-2 | −0.21 % | 2.9 |
-| 0.18 | 18,276 | 1.0035 | 6.0e-2 | −0.15 % | 1.9 |
-| 0.13 | 45,498 | 1.0015 | 4.0e-2 | −0.11 % | 5.1 |
+| 0.25 | 7,365 | 1.0074 | 4.8e-2 | 1.01e-2 | −0.21 % |
+| 0.18 | 18,276 | 1.0035 | 6.0e-2 | 6.45e-3 | −0.15 % |
+| 0.13 | 45,498 | 1.0015 | 4.0e-2 | — | −0.11 % |
 
-- **The Laplace pressure converges.**
-- **The equilibrium ball's spurious velocity does not fall with `h`.**
-- **The ellipsoid relaxes, with the area falling monotonically, but it loses volume.** Over 25 steps of 0.02 at
-  h = 0.25 it lost 5.18 %, and over 50 steps of 0.01 also 5.18 %. The loss is independent of `dt` and about first
-  order in `h` (0.21 : 0.15 : 0.11 against h 0.25 : 0.18 : 0.13). So the docstring's "O(dt)" (`fsi.py` 54–56) is not
-  what limits it in 3D.
-- **Two candidate causes, neither separated here** (*inferred*):
-  - the mesh moves by the P1 interpolant of a P2 velocity whose net flux vanishes only before interpolation;
-  - the spurious tangential velocity along a polyhedral boundary cuts its corners.
-- The 2D test's 1 % bound at h = 0.06 is consistent with the same `O(h)` loss (*inferred*).
+- **The Laplace pressure converges.** The ellipsoid's area falls monotonically.
+- **The volume loss is independent of `dt` and about first order in `h`.** At h = 0.25 the ellipsoid lost 5.18 % in
+  25 steps of 0.02 and the same in 50 of 0.01.
+- **The cause is identified (`diag.py`, re-run here at h = 0.25):**
+  - **The P2 velocity's boundary flux is about 1e-17**, as the pressure enforces.
+  - **Its P1 interpolant's flux at the vertices is −0.44** (−0.32 at h = 0.18). That predicts the measured loss over
+    10 steps of 0.02 exactly: −2.1 % (−1.5 %).
+  - **The equilibrium ball loses volume at the same rate as the ellipsoid** (−2.13 % against −2.09 % over 10 steps).
+  - On the ball the boundary velocity is mostly normal: ‖v·n‖ 3.7e-2 against ‖v_t‖ 9e-3. So tangential
+    corner-cutting is ruled out.
+  - The interpolant's flux, 0.44, exceeds what a smooth normal field of that L2 size could carry: ‖v·n‖·√A ≈ 0.13.
+    So the P2 normal velocity oscillates within each facet, inward at the vertices and outward between them
+    (*inferred* from that bound).
+- **This is the known parasitic-current problem.** Surface tension enters through the Laplace–Beltrami form on a
+  piecewise-flat boundary, where the curvature sits on the edges and vertices, and the P1 pressure cannot balance it
+  [Bänsch 2001; Gross & Reusken 2007; Ganesan, Matthies & Tobiska 2007; all *not read here*].
+  - The ball's L2 parasitic velocity falls with h (1.01e-2 → 6.45e-3); only its max does not.
+  - Moving the vertices samples the inward part, so even a sphere at rest shrinks.
+- **The 2D test** (`test_backend_fsi.py`, area held to 1 % at h = 0.06) fits the same `O(h)` loss (*inferred*).
+
+**X6. The same ball on a curved (isoparametric P2) geometry** (`fsi_curved.py`). The same solve and the same gmsh
+ball with second-order geometry. Each of 10 steps of 0.02 moves every geometry node by `dt·v` at that node. On the P1
+mesh that is the vertices only; on the P2 mesh it is the vertices and edge midpoints, the P2 velocity's own nodes. No
+harmonic extension is needed, since v is moved everywhere.
+
+| h | geometry | max\|v\| | ‖v‖_L2 | volume change, 10 steps |
+|---|---|---|---|---|
+| 0.25 | flat (P1) | 4.8e-2 | 1.01e-2 | −2.13e-2 |
+| 0.25 | curved (P2) | 3.0e-4 | 6.0e-5 | −4.7e-11 |
+| 0.18 | flat (P1) | 6.0e-2 | 6.45e-3 | −1.53e-2 |
+| 0.18 | curved (P2) | 1.6e-4 | 2.0e-5 | −5.1e-12 |
+
+- On curved geometry the parasitic current is 170–320× smaller and falls at about order 3.3 in h.
+- The ball holds its volume to round-off. This was not run on the relaxing ellipsoid; M3 does that.
 
 ## Decisions
 
 1. **Scope and order among the three rows.**
    - **What each needs, from the experiments:**
      - **Row 15 (Cahn–Hilliard)** runs in 3D unchanged, conserving to round-off and matching the 3D dispersion relation
-       (X4). Its template exists. What is missing is the runner's route, the bundle, 3D and MPI tests, and the solver
-       choice (decision 3.4). It is **a thin wrapper away**.
-     - **Row 14, fixed domain (Stokes, multiphase)** runs in 3D at the design order (X2). It has two 2D-only defects:
-       the per-rank pressure pin (X2) and H(div)'s entity dimension (X3). It is **a few lines away**.
-     - **Row 14, moving (FSI)** runs in 3D, but its volume loss is `O(h)` (X5) and it has no remesh, so a 3D cell
-       stops when its mesh tangles. It **needs new numerics:** a volume-consistent mesh move, and a remesh reusing ADR
-       025's 3D single-domain path.
-     - **Row 13 (unknown motion)** needs a 3D curvature scheme. The explicit one has a stability limit near 0.1–0.2 h²
-       (X1), and the 2D orientation and loop walk do not carry over. It also needs a 3D conservative re-node for its
-       receptor. It **needs the most new numerics.**
+       (X4). Its template exists. Missing: the runner's route, the bundle, 3D and MPI tests, MUMPS. It is **a thin
+       wrapper away**. But VCell cannot carry it (Context), so its value to VCell is a solver ready for a construct
+       VCell does not yet have.
+     - **Row 14, fixed domain (Stokes, multiphase)** runs in 3D at the design order (X2). Two small defects remain:
+       the pin (X2) and H(div)'s entity dimension (X3).
+     - **Row 14, moving (FSI)** needs a **curved geometry** to stop a cell at rest from shrinking (X5, X6), plus a
+       remesh. That is new numerics.
+     - **Row 13 (unknown motion)** needs a 3D curvature scheme (X1), a rank-0 gather and a 3D receptor transport
+       (decision 3.1). That is the most new numerics.
    - **Options:**
-     - **(a) By effort:** 15, then 14 fixed, then 14 moving, then 13. Each increment lands a matrix ✓ before the next
-       begins.
-     - (b) By what VCell's math is likely to gain first. Stokes (T6) and a membrane's curvature motion are the mechanics
-       families on the roadmap (`declarative-formalism.md` Appendix B.1); a phase field is not. That puts 14, 13, 15.
+     - (a) **By effort:** 15, then 14 fixed, then 14 moving, then 13. Each increment lands a ✓ quickly. The first
+       delivers a route no VCell document can use yet.
+     - (b) **By what VCell's math needs first:** 14 fixed, then 14 moving, then 13, then 15. Jim's direction
+       ("mechanics in VCell math once there is a solver") points at mechanics, which is rows 14 and 13. Stokes (T6)
+       and a membrane's curvature motion are the families on the roadmap (`declarative-formalism.md` Appendix B.1); a
+       phase field is not. The fixed-domain Stokes step is also what a T6 template would compile to.
      - (c) All three at once in separate PRs.
-   - *Recommendation: (a).* It also serves (b)'s concern. Row 14's fixed-domain step comes second, and it is the solver
-     a T6 template would compile to, so its formalism note can start as soon as that step lands. Row 15 first costs
-     little and gives VCell one mechanics-adjacent template it could emit now (decision 2).
+   - *Recommendation: (b), with M1 (row 15) slotted anywhere it is free.* M1 is small and independent of the rest.
+     Doing it first gains a ✓, not VCell reach. That reverses the first draft's (a).
 
 2. **How each becomes reachable from a model.**
    - **Options:**
-     - **(a) Templates, each decided in its own formalism note** (CLAUDE.md: a change to the formalism starts as its
-       own note). The runner routes a template once its solver is verified in 3D and under MPI.
-     - (b) Route the existing `weak_form` and unknown-motion models through the runner as they are. That is rejected
-       as VCell's interface: the 2026-10-08 contract makes weak forms a development tool.
+     - **(a) Templates, each decided in its own formalism note** (CLAUDE.md). The runner routes a template once its
+       solver is verified in 3D and under MPI.
+     - (b) Route `weak_form` and unknown-motion models through the runner as they are. Rejected as VCell's
+       interface: the 2026-10-08 contract makes weak forms a development tool.
      - (c) Driver-specific CLI flags (`--driver fsi`). They put a solver choice where a model belongs.
    - **What (a) means per row:**
-     - **Row 15:** no formalism change. The runner routes the existing `cahn_hilliard` template (a route, a bundle
-       writer for `φ`, the refusals for what the template lacks). That is a solver change inside ADR 011's contract,
-       decided here as increment M1.
+     - **Row 15:** no formalism change and no separate note. The runner routes the existing `cahn_hilliard` from native
+       formalism YAML (M1). **M1 refuses by name:**
+       - any boundary condition other than no-flux;
+       - a reaction or source, or coupling to another species or equation;
+       - a non-constant slot (already refused, `cahn_hilliard.py` 205–215);
+       - a moving domain, a membrane, or several compartments;
+       - an initial condition outside the template's expression vocabulary.
+       "From VCell" stays "driver only" until VCell has a construct and `pyvcell_bridge` maps it.
      - **Row 14:** a **T6 note** after M2. It needs:
-       - the slot envelope (viscosity, screening, forcing, the pressure as an internal multiplier as `μ` is for
+       - the slot envelope (viscosity, screening, forcing, the pressure as an internal multiplier, as `μ` is for
          Cahn–Hilliard);
        - how a cell's interior with a tense boundary composes with motion kind `unknown`;
        - whether it shares T9's surface slots (`tension`, `traction`, `templates.py` 154–158).
        The two-phase mixture is a later slot of T6 or its own template; that note decides which.
      - **Row 13:** a **note on curvature-driven membrane motion** after M4. Two candidates, recorded and not decided:
-       - (i) `geom.mean_curvature` in a front's velocity law. That is VCell's existing moving-boundary construct. ADR
-         029 decision 9 left `geom.mean_curvature` unbound "until a model asks for it". A curvature term would then
-         need the semi-implicit treatment of decision 3.1, not the explicit front update (X1's limit);
+       - (i) `geom.mean_curvature` in a front's velocity law. That is VCell's existing moving-boundary construct; ADR
+         029 decision 9 left it unbound "until a model asks for it". Its curvature part would then need decision
+         3.1's semi-implicit treatment;
        - (ii) a membrane force-balance template (drag, tension, normal pressure) whose solution is the motion.
-   - *Recommendation: (a).* The note posts the two formalism notes when their increments land, not before.
+   - **What VCell would have to add** (*inferred*; its Java not checked):
+     - for each template, a MathDescription construct;
+     - its mapping in `pyvcell_bridge`;
+     - `FenicsSolver` routing;
+     - output of the new fields (pressure, phase velocities, `φ`) in the bundle VCell reads (ADR 010);
+     - and, for row 13 (i), curvature in VCell's own front-law expressions.
+   - *Recommendation: (a).*
 
 3. **The 3D numerics, per driver.**
    1. **Curvature and its stability (row 13).**
       - (a) The explicit projection with a 3D orientation (the sign of the enclosed volume, as `membrane_shape` orients
-        a closed surface). Rejected: stable only below about 0.1–0.2 h² (X1). That is 4e-4 at h = 0.063.
-      - (b) Dziuk's scheme. Stable and first order, but the mesh degrades on a non-spherical surface: the edge ratio
-        went 15 → 50–65 on the ellipsoid (X1).
-      - **(c) BGN for surfaces:** a new `core/bgn_surface.py` beside `bgn_curve.py`, pure NumPy/SciPy on the gathered
-        surface. Stable, first order, and the mesh kept (X1). It solves a system of 4N unknowns for N nodes.
-        - Its normal is the scheme's own lumped area-weighted normal, not ADR 029's fitted normal. The scheme's
-          stability and its tangential behaviour depend on that choice (*inferred* from the scheme's structure;
-          [BGN 2008] *not read here*).
-        - The receptor keeps the 2D decomposition (`_BGNReceptorMotion`): the normal flow with dilution, then the
-          tangential re-node with a conservative surface transfer, `core.surface_transfer.SurfaceTransfer` (ADR 028
-          increment 2b's, already 3D).
-        - A lone membrane's renewal (`core.surface_remesh.remesh_surface`, the same increment's) when BGN alone does
-          not keep it.
+        a closed surface). Rejected: stable only for `dt = O(h²)` (X1).
+      - (b) Dziuk's scheme. Stable and first order, but the mesh degrades on a non-spherical surface (X1).
+      - **(c) BGN for surfaces:** a new `core/bgn_surface.py` beside `bgn_curve.py`. Stable, first order, and the mesh
+        kept (X1). It solves a system of 4N unknowns for N nodes.
+        - Its normal is the scheme's own lumped area-weighted normal, not ADR 029's fitted normal (*inferred* from the
+          scheme's structure; [BGN 2008] *not read here*).
       - (d) ADR 029's fitted curvature (its decision 9 (b)) as the force. It is explicit, so it has (a)'s limit. It is
-        the right tool for a curvature that a *reaction* reads (curvature-sensing proteins), not for the motion.
-      - *Recommendation: (c)* for the motion, and the general staggered force balance (`step`, 114–119) kept for
-        non-curvature laws. A mixed law (curvature plus other forces) takes the curvature part implicitly in BGN and the
-        rest explicitly, as `_calibrate_mobility` already ties BGN's mobility to the force balance (287–305).
+        for a curvature that a *reaction* reads, not for the motion.
+      - **A mixed force law** (curvature plus other forces) needs those forces as an explicit right-hand side in BGN's
+        normal-velocity row. `_calibrate_mobility` (287–305) cannot serve:
+        - it fits one `m` by least squares against κ, so any other force is folded into `m`;
+        - it fails on a flat membrane.
+        So M4 builds the BGN system from the force balance's terms: the curvature coefficient in the implicit row, the
+        rest evaluated at step n.
+      - **The receptor's transport.** The 2D decomposition (normal flow with dilution, then a tangential re-node with a
+        conservative remap) does not carry over cleanly:
+        - in 3D, moving a polyhedron's vertices tangentially changes the surface by `O(h²κ)`;
+        - `SurfaceTransfer` would turn that area change into a density change;
+        - it would also need a surface supermesh at every step.
+        - **Options:**
+          - (i) the decomposition with `core.surface_transfer.SurfaceTransfer`;
+          - **(ii) ALE:** BGN's node velocity is the mesh velocity `w`, and the receptor is advected relative to it by
+            `v − w`. That uses the existing conservative ALE time term (`_build_receptor`) and the T2 slot
+            `relative_advection`, so no per-step transfer is needed.
+        - `core.surface_remesh.remesh_surface` (ADR 028 increment 2b) renews the membrane only when BGN alone does not
+          keep it. Only then is `SurfaceTransfer` used.
+      - *Recommendation:* (c) for the motion, with the mixed-law right-hand side; (ii) for the receptor, with its
+        mass conserved by the conservative time term to solver precision and measured. The general staggered force
+        balance (`step`, 114–119) stays for non-curvature laws.
    2. **Stokes solvers in 3D (row 14).**
-      - **(a) MUMPS, as today** (`DIRECT_MUMPS`, consistent with ADR 031 decision 2 (iv) (b)). 18 s at 113k dofs
-        (X2), about 5 s a step at 45k (X5). A cell at h ≈ 0.1 is about 50–100k P2/P1 dofs (*inferred* from X5's
-        ball).
-      - (b) A block preconditioner: MINRES with AMG on the velocity block (rigid-mode near-null space as ADR 031 X4)
-        and a pressure-mass Schur approximation. It needs a non-convergence policy and acceptance of iterative
-        round-off in the moved positions (ADR 031 decision 6's argument).
-      - *Recommendation: (a)*. (b) gets its own note when a run passes about 200k dofs, and each FSI run logs its dofs
-        and solve time.
-   3. **FSI mesh motion, volume and remeshing (row 14, moving).**
-      - **Remeshing:** the FSI cell is one mesh whose boundary is the membrane. So it is ADR 025's 3D single-domain
-        path (`backend/remesh_3d.py`, rank 0, with `supermesh_transfer_3d` for its species), not ADR 028's partition.
-        A cell in a medium with species is the partition, and it is not in this note's scope.
-      - **Volume** (X5). The options:
-        - (a) accept and record the loss;
-        - (b) restore the volume after each move by a normal offset, as `remesh_3d` step 6 does at a remesh;
-        - (c) move the boundary nodes by a displacement whose swept volume equals `dt∮v·n` facet by facet (a
-          GCL-type move);
-        - (d) a P2 (isoparametric) geometry.
-      - *Recommendation:* M3 first separates X5's two candidate causes: the same run with the mesh moved by the P2
-        velocity's exact facet fluxes, and the spurious current measured against `h` on a Netgen ball with its
-        vertices on the sphere. Then (c) if the interpolation is the cause, and (b) as the fallback. The choice is
-        recorded in M3's notes. (d) is out of scope: no other path here carries a curved geometry.
-      - **H(div) in 3D:** the entity dimension becomes `tdim − 1` (X3), with a 3D test. Nothing else changes.
-   4. **Cahn–Hilliard's cost in 3D (row 15).** The fourth-order split is dimension-free, so it does not change, and nor
-      does the convex splitting. The cost is the 3D grid at a resolved `δ`.
-      - **(a) MUMPS for its Newton solve**, `direct_lu` → `DIRECT_MUMPS` (2.5× faster at 9.8k dofs, X4), as ADR 031
-        decided for the force balance.
-      - (b) An iterative block solver (GMRES with an AMG-based preconditioner for the `(φ, μ)` block). A later note,
-        if a 3D run needs more than about 200k dofs.
+      - **(a) MUMPS, as today** (`DIRECT_MUMPS`, consistent with ADR 031 decision 2 (iv) (b)). 18 s at 113k dofs (X2),
+        about 5 s a step at 45k (X5). FSI refactorizes on every moved mesh, and the cost of a 3D direct factorization
+        grows faster than the dofs.
+      - (b) A block preconditioner: MINRES with AMG on the velocity block (rigid-mode near-null space, as ADR 031 X4)
+        and a pressure-mass Schur approximation. It needs a non-convergence policy, and acceptance of iterative
+        round-off in the moved positions (ADR 031 decision 6).
+      - *Recommendation: (a).* There is no dof threshold; this note does not support one. Each FSI run logs its dofs,
+        factorization time per step, step count and MUMPS's peak memory. (b) gets its own note when a run's solve
+        time per step × steps, or its memory, is what stops it.
+   3. **FSI: the boundary's geometry, the volume and remeshing (row 14, moving).**
+      - **The defect** (X5): a parasitic current from tension on a flat boundary, sampled at the vertices by the mesh
+        move, shrinks even a sphere at rest. A per-step volume restoration would hide that defect, not fix it.
+      - **Options:**
+        - **(a) An isoparametric (P2) geometry.** The membrane is curved, and the mesh moves at the velocity's own
+          nodes. X6: parasitic current 170–320× smaller and falling about as h³, the ball's volume held to 1e-11.
+          - Its cost: every piece that moves or rebuilds the cell must handle a P2 geometry. That means the harmonic
+            extension (P2 vector, or P1 on the vertices plus the midpoints placed), `remesh_3d` (a new P1 boundary
+            lifted to P2 by putting its midpoints on the old curved surface), the species transfer
+            (`supermesh_transfer_3d` assumes affine cells, *inferred*), and the results bundle's VTU (ADR 010: P1
+            cells today).
+        - (b) A better curvature for the tension load on the flat boundary, for instance a projected curvature vector
+          or [Bänsch 2001]'s treatment (*not read here*). It keeps the P1 geometry, but its parasitic-current
+          reduction is not measured here.
+        - (c) Restore the volume each step by a normal offset. Rejected as a fix, for the reason above. It may stay
+          only as a remesh's existing last step (`remesh_3d` step 6).
+        - (d) Accept the loss. Rejected: `O(h)` per unit time, on a cell at rest.
+      - **The experiment that decides it, M3's first step:** on the relaxing ellipsoid and on the ball, (a) against
+        (b) at h = 0.25, 0.18, 0.13. Measure the volume over 50 steps, ‖v‖_L2 of the ball, and the cost per step. (a) is
+        chosen if (b) does not bring the ball's parasitic L2 within 10× of (a)'s. The 10× is a proposal, for Jim to
+        accept or change.
+      - *Recommendation: (a)*, the isoparametric geometry, decided by that experiment.
+      - **Remeshing:** the FSI cell is one mesh whose boundary is the membrane, so it is ADR 025's 3D single-domain path
+        (`backend/remesh_3d.py`, rank 0), extended to P2 as above. A cell in a medium with species is ADR 028's
+        partition, and not in scope.
+      - **H(div) in 3D:** the entity dimension becomes `tdim − 1` (X3), with a 3D test.
+   4. **Cahn–Hilliard's cost in 3D (row 15).** The fourth-order split and the convex splitting are dimension-free.
+      - **(a) MUMPS for its Newton solve**, `direct_lu` → `DIRECT_MUMPS` (2.5× faster at 9.8k dofs, X4).
+      - (b) An iterative block solver for the `(φ, μ)` system. A later note, when a run's time per step × steps, or its
+        memory, binds (decision 3.2's criterion).
       - (c) Adaptivity. Out of scope.
-      - *Recommendation: (a)*, with the run's dofs and time per step logged, and the summary warning when `h > δ/2`
-        (the resolution the 2D tanh test needs is the reference, *inferred*).
+      - **The resolution check.** The equilibrium profile is `φ = ½[1 + tanh((x − c)/(2δ))]` with `δ = ε/√(2W)`
+        (`cahn_hilliard.py` 22–23). That `δ` is the logistic scale: φ goes from 0.12 to 0.88 over `4δ`, which is taken
+        as the interface width. The summary warns when `h > δ`, so that the width spans at least four cells. The bound
+        is to be confirmed against the 2D tanh test's refinement in M1 (*inferred*).
+      - *Recommendation: (a)*, with the dofs, time per step and the `h/δ` check logged.
 
 4. **MPI, per driver.**
-   - **Row 15:** parallel already. Two ranks reproduce one rank's growth rate and conserve to 2e-15 (X4). Needs only a
-     2-rank test.
-   - **Row 14, fixed:** **the pressure pin** (`stokes.py` 97, 171; `multiphase.py` 187). The options:
-     - (a) pin one *global* dof: the rank that owns it passes it, every other rank passes an empty array;
-     - (b) a PETSc constant-pressure null space instead of a pin.
-     - *Recommendation: (a)*. It is the smallest change, and MUMPS's behaviour on a singular system is not relied on.
-     - Then a 2-rank test against one rank, to round-off (X2's `n = 8` velocity already agrees).
+   - **Row 15:** parallel already. Two ranks reproduce one rank's growth rate and conserve to 2e-15 (X4). It needs only
+     a 2-rank test.
+   - **Row 14, fixed: the pressure pin** in the three pinned functions. The options:
+     - (a) pin one *global* dof: the owning rank passes it, every other rank passes an empty array;
+     - (b) a PETSc constant-pressure null space;
+     - (c) a mean-zero constraint through a Real-space Lagrange multiplier.
+     - *Recommendation: (a).* It is the smallest change, and nothing relies on MUMPS's behaviour on a singular
+       system. Then a 2-rank test against one rank. FSI is unaffected, since its variants have no pin.
    - **Row 14, moving:** `_apply_displacement` maps dofs to geometry nodes per rank with a k-d tree (`fsi.py` 89–95),
      over local arrays with ghosts (*inferred* correct; tested in M3). The harmonic extension is CG + GAMG, parallel.
-     The remesh is on rank 0 (ADR 025). The volume correction (decision 3.3) reduces over ranks.
+     The remesh is on rank 0 (ADR 025).
    - **Row 13:** the membrane is gathered to rank 0 for the BGN solve and scattered back, as ADR 029's `SurfaceFit`
-     does (decision 4 (a)). The surface has a few thousand nodes, so a serial sparse direct solve of 4N unknowns is
-     small against the gather (*inferred*). The receptor's T2 solve stays parallel. This also lifts row 13's 2D serial
-     limit: `ordered_membrane_loop` is gathered the same way.
+     does (decision 4 (a)). The receptor's T2 solve stays parallel. This also lifts row 13's 2D serial limit
+     (`ordered_membrane_loop`).
    - **Comparison targets** follow ADR 031 decision 6: node by node to 1e-9 before the first remesh, and integrals
      after it.
 
@@ -301,43 +387,47 @@ a unit ball (gmsh, only here; `src/` stays gmsh-free) and on a volume-preserving
      - the dispersion relation (X4's case, to 2 % at n = 24);
      - `∫φ` to 1e-12;
      - monotone energy;
-     - the 3D tanh profile of a planar interface;
-     - **Gibbs–Thomson in 3D**, the droplet's `μ` shift scaling as `2/R` (the sum of the principal curvatures)
-       against 2D's `1/R`;
+     - a planar interface's tanh profile, with the width defined as in decision 3.4;
+     - **Gibbs–Thomson in 3D**: the droplet's `μ` shift scales as `2/R` (the sum of the principal curvatures), where
+       2D's scales as `1/R`;
      - 2 ranks against 1.
-     - The template has no `source` slot, so a manufactured solution needs a test-only forcing argument on
-       `solve_cahn_hilliard`. Exact solutions suffice for the ✓, and the forcing hook gets an MMS case (E).
+     - A manufactured case needs a test-only forcing argument on `solve_cahn_hilliard` (the template has no `source`).
    - **Row 14, fixed:**
-     - the 3D Taylor–Hood orders (X2's case, at levels 8, 12, 16; velocity ≥ 2.7, pressure ≥ 1.8);
+     - the 3D Taylor–Hood orders (X2's case at 8, 12, 16; velocity ≥ 2.7, pressure ≥ 1.8);
      - the multiphase manufactured solution in 3D;
      - H(div) in 3D: `‖v·n‖` on the boundary and `‖∇·v‖` to round-off;
-     - 2 ranks against 1.
+     - 2 ranks against 1 with the pin fixed.
    - **Row 14, moving:**
-     - the ball's Laplace pressure `2γ/R` converging (X5);
-     - the ellipsoid relaxing with the area monotone and the volume to the tolerance M3 decides (decision 3.3);
+     - the ball's Laplace pressure converging;
+     - **the ball's L2 parasitic velocity falling with h**;
+     - **the ball's volume held over many steps (≥ 100)** to a bound set by M3's experiment;
+     - the ellipsoid relaxing, with the area monotone and the volume held;
      - species conserved to 1e-12 through moves and a remesh;
      - 2 ranks against 1.
    - **Row 13:**
-     - the sphere's `R² = R₀² − 4mt`, first order in `dt` (X1);
-     - the ellipsoid's mesh quality bounded (X1's case);
-     - a receptor on the shrinking sphere, uniform and conserved: `ρ = ρ₀ (R₀/R)²` exactly;
-     - the MMS `unknown_motion_receptor_dilution` in 3D on the nested ball (`mms/README.md`'s harness);
+     - the sphere's `R² = R₀² − 4mt`, first order in `dt` at a fixed fine `h`;
+     - **an h-convergence on the ellipsoid** against a fine-`h`, fine-`dt` reference, plus its mesh quality bounded;
+     - a receptor on the shrinking sphere: its total conserved to 1e-12, and its density converging to `ρ₀ (R₀/R)²`
+       in `h` and `dt` (a convergence target, not round-off);
+     - where a renewal transfers it, the transfer's local density error (ADR 028's `c_const` measure);
+     - the MMS `unknown_motion_receptor_dilution` in 3D on the nested ball;
      - 2 ranks against 1.
-   - **Refusals tested by name:** what each increment does not lift.
+   - **Refusals tested by name:** those that remain after each increment (decision 6).
    - *Recommendation: yes.*
 
-6. **Increments and their order.** Each increment is one PR, and each lifts only its own refusals.
+6. **Increments and their order** (decision 1 (b)). Each increment is one PR, and each lifts only its own refusals.
 
-   | # | What lands | Matrix cells | Effort (*inferred*) |
-   |---|---|---|---|
-   | M1 | Row 15 in 3D and on 2 ranks; MUMPS; the runner routes `cahn_hilliard` with a bundle | row 15: 3D, MPI ✗ → ✓; From VCell "driver only" → ~ (the runner routes it; VCell does not yet emit it) | small (2–3 days) |
-   | M2 | Row 14 on fixed domains in 3D and on 2 ranks: the pin, H(div)'s dimension, the 3D Stokes and multiphase tests | row 14: 3D, MPI ✗ → ~ (fixed domains) | small (2–3 days) |
-   | M3 | Row 14 moving in 3D: the volume diagnosis and fix, the remesh through ADR 025's 3D path, species, MPI | row 14: 3D, MPI ~ → ✓ | medium (1–2 weeks) |
-   | M4 | Row 13 in 3D: `core/bgn_surface.py`, the rank-0 gather, the 3D signed curvature, the receptor's 3D re-node and renewal, MPI | row 13: 3D R → ✓, MPI ✗ → ✓ | large (2–3 weeks) |
+   | # | What lands | Matrix cells | Refused after it, by name | Effort (*inferred*) |
+   |---|---|---|---|---|
+   | M2 | Row 14 on fixed domains in 3D and on 2 ranks: the pin, H(div)'s dimension, the 3D Stokes and multiphase tests | row 14: 3D, MPI ✗ → ~ (fixed domains) | none new: the drivers are Python entry points, not routed | small (2–4 days) |
+   | M3 | Row 14 moving in 3D: the decision-3.3 experiment, then a P2 geometry through the move, the remesh and the transfer; species; MPI | row 14: 3D, MPI ~ → ✓ | a cell in a medium with species; a P2 geometry in the runner's other paths | large (3–5 weeks: the P2 geometry touches the extension, the remesh, the transfer and the VTU) |
+   | M4 | Row 13 in 3D: `core/bgn_surface.py` with the mixed-law RHS, the rank-0 gather, the signed 3D curvature, the receptor by ALE, renewal, MPI | row 13: 3D R → ✓, MPI ✗ → ✓ | several membranes or receptors; a membrane coupled to a bulk; bending | large (3–4 weeks) |
+   | M1 | Row 15 in 3D and on 2 ranks; MUMPS; the runner routes `cahn_hilliard` from native YAML, with a bundle | row 15: 3D, MPI ✗ → ✓; From VCell stays "driver only" | decision 2's list for M1 | small (3–5 days), any time |
 
    - **Not yet decided:** the T6 note after M2, and the curvature-motion note after M4 (decision 2). The "From VCell"
-     cells of rows 13 and 14 move only when VCell emits those templates.
-   - *Recommendation: yes,* in this order. M1 and M2 are independent and may run in parallel.
+     cells move only when VCell emits those templates.
+   - `ACKNOWLEDGEMENTS.md` gets BGN (2D and 3D) in M4, and the parasitic-current remedy actually used in M3.
+   - *Recommendation: yes,* in this order.
 
 ## Not decided here
 
@@ -345,37 +435,72 @@ a unit ball (gmsh, only here; `src/` stays gmsh-free) and on a volume-preserving
 - **Navier–Stokes, elasticity and hyperelasticity (T7, T8).** Nothing in the code solves them today.
 - **A cell in a medium with species under FSI** (the partition, ADR 028), and the two-phase mixture's per-phase
   closed-cell normal matching ("Open seam", `multiphase-cytoplasm-ale.md` §9).
-- **Iterative solvers** for Stokes and Cahn–Hilliard (decisions 3.2 and 3.4), until a run's size asks for them.
+- **Iterative solvers** for Stokes and Cahn–Hilliard (decisions 3.2 and 3.4), until a run's cost asks for them.
+- **A curved geometry outside FSI.** ADR 031's T9 cell has the same flat-boundary tension. Its tension form is
+  facet-exact by decision (ADR 031 decision 2), and whether it has the same parasitic current is not measured here.
 - **Approach C** (the regularizing phase-field membrane, `approaches.md` §C). Row 15 is the *resolved* condensate use
-  (`cahn_hilliard.py` 16–27), and its 3D solver is a prerequisite for C, not C itself.
-- **Bending (Willmore) forces** on a 3D membrane. BGN has a fourth-order analogue [BGN 2008] (*not read here*).
+  (`cahn_hilliard.py` 16–27); its 3D solver is a prerequisite for C, not C itself.
+- **Bending (Willmore) forces** on a 3D membrane. BGN has a fourth-order analogue (*not read here*).
 
 ## Questions for Jim
 
-1. Order (a), effort first (15 → 14 fixed → 14 moving → 13), or (b), value to VCell's math first (14 → 13 → 15)?
-2. Row 15 through the runner (M1) means a `cahn_hilliard` model in a SimulationTask would run if VCell emitted one.
-   Is that wanted now, or should the route stay off until VCell has a phase-field construct?
+1. Order (b), mechanics first (14 fixed → 14 moving → 13, with Cahn–Hilliard whenever free), or (a), effort first?
+2. Should the runner route `cahn_hilliard` from native YAML now (M1), knowing that no VCell document can reach it
+   until VCell has a phase-field construct?
 3. For row 13's eventual template: a curvature term in VCell's existing front velocity law (decision 2, (i)), or a
-   membrane force-balance template (ii)? The answer decides whether M4's BGN solver must take a general front law's
-   curvature part implicitly.
-4. FSI volume (decision 3.3): is a per-step volume restoration (b) acceptable as the fallback, given that it is
-   conservative by construction rather than by the discretization?
+   membrane force-balance template (ii)?
+4. FSI's boundary (decision 3.3): is an isoparametric (P2) geometry acceptable as the expected remedy, given its reach
+   into the remesh, the transfer and the VTU? The alternative is a better curvature estimate on flat facets. M3's
+   first experiment decides, against the 10× criterion proposed there.
+
+## Review
+
+One independent review (2026-12-19) of `56a8149`.
+- **Verified:** every code citation; X2–X4; X1's fairness (same mesh, same `dt`, same lumped mass); the BGN system's
+  structure; that rows 15 and 14 on fixed domains are small steps.
+- **Ran a new FSI diagnostic** (`diag.py`), which identified X5's cause. X6 was added to decide the remedy.
+
+| # | Severity | Finding | Answer |
+|---|---|---|---|
+| 1 | high | X5's cause is a parasitic current (P2 flux 1e-17, its P1 interpolant's −0.44; a ball at rest shrinks as fast as the ellipsoid; ‖v‖_L2 falls). A per-step volume restoration would hide it. The remedy literature is curved boundaries or a better curvature | X5 rewritten; X6 measured: curved geometry 170–320× less current, ball volume to 1e-11. Decision 3.3 re-decided for (a), isoparametric, behind a stated experiment; restoration rejected; question 4; `fsi.py`'s O(dt) docstring named wrong |
+| 2 | low | Which functions the pin affects; the tension and traction variants have none, so FSI is unaffected; a third option | Context, X2, decision 4 (option (c), Real-space multiplier) |
+| 3 | low | X1's explicit scheme uses a lumped mass where 2D uses a consistent one; the 0.1–0.2 constant is mesh-specific; BGN's order is loose at 800 nodes | X1 reworded: the `O(h²)` conclusion kept, the constant attributed to the mesh; BGN's order at 800 nodes called unresolved |
+| 4 | medium | The 3D receptor re-node is not shown to work: a tangential move changes a polyhedron, and the transfer needs a supermesh each step; consider ALE; "exactly" is not reachable | Decision 3.1: ALE (ii) recommended, the transfer only at renewals; decision 5 sets convergence targets |
+| 5 | medium | `_calibrate_mobility` cannot carry a mixed law | Context; decision 3.1: an explicit RHS in BGN's normal-velocity row |
+| 6 | medium | M1's VCell value overstated: no bridge mapping and no VCell construct; re-weigh decision 1 | Context ("VCell cannot carry any of them"); decision 1 now recommends (b), mechanics first, with both orderings presented; question 2 corrected |
+| 7 | low–medium | List what M1 refuses | Decision 2, row 15 |
+| 8 | low | The 200k-dof threshold is unsupported | Dropped; decisions 3.2 and 3.4 use time per step × steps and memory, logged per run |
+| 9 | inferred | The effort estimates are optimistic | Decision 6: M3 3–5 weeks (P2 geometry), M4 3–4 weeks |
+| 10 | — | Verification additions: the ball's L2 and long-run volume; the ellipsoid's h-convergence and the transfer's local error; the interface width | Decision 5; decision 3.4 defines the width from `δ` |
+| 11 | — | Missing: BGN acknowledgement, Bänsch and the parasitic-current literature, the refusals after each increment, what VCell must add | Decision 6 (ACKNOWLEDGEMENTS in M4 and M3; the refusals column); decision 2 (VCell's side); References |
 
 ## References
 
-- **This repository** at `8766b05`: `backend/unknown_motion.py`, `stokes.py`, `stokes_hdiv.py`, `multiphase.py`,
-  `fsi.py`, `cahn_hilliard.py`, `slip.py`, `linear_solvers.py`, `assemble.py`, `fitted_normal.py`,
-  `partition_membrane_3d.py`, `remesh_3d.py`, `runner.py`; `core/bgn_curve.py`, `surface_transfer.py`,
-  `surface_remesh.py`; `formalism/templates.py`; `docs/modeling/declarative-formalism.md`, `approaches.md`,
-  `multiphase-cytoplasm-ale.md`, `cell-mechanics/README.md`; `docs/overview.md`; `mms/README.md`; ADRs 011, 018,
-  025, 028, 029, and 031 (branch `docs/adr-031-moving-cell-3d`).
-- **[Dziuk 1991]** Dziuk G. An algorithm for evolutionary surfaces. *Numer. Math.* 58:603–611 (1991).
-  - *Not read here;* cited through ADR 018 and `ACKNOWLEDGEMENTS.md`.
-  - *Use:* X1's Dziuk scheme (decision 3.1 (b)).
+- **This repository** at `8766b05`:
+  - `backend/`: `unknown_motion.py`, `stokes.py`, `stokes_hdiv.py`, `multiphase.py`, `fsi.py`, `cahn_hilliard.py`,
+    `slip.py`, `linear_solvers.py`, `assemble.py`, `fitted_normal.py`, `partition_membrane_3d.py`, `remesh_3d.py`;
+    `runner.py`; `pyvcell_bridge/`;
+  - `core/`: `bgn_curve.py`, `surface_transfer.py`, `surface_remesh.py`; `formalism/templates.py`;
+  - docs: `docs/modeling/declarative-formalism.md`, `approaches.md`, `multiphase-cytoplasm-ale.md`,
+    `cell-mechanics/README.md`; `docs/overview.md`; `mms/README.md`;
+  - ADRs 010, 011, 018, 025, 028, 029, and 031 (branch `docs/adr-031-moving-cell-3d`).
+- **[Dziuk 1991]** Dziuk G. An algorithm for evolutionary surfaces. *Numer. Math.* 58:603–611 (1991). *Not read here*;
+  through ADR 018 and `ACKNOWLEDGEMENTS.md`. *Use:* X1's Dziuk scheme.
 - **[BGN 2008]** Barrett JW, Garcke H, Nürnberg R. On the parametric finite element approximation of evolving
   hypersurfaces in R³. *J. Comput. Phys.* 227:4281–4307 (2008).
   - *Not read here;* X1 implements the scheme from its structure as `core/bgn_curve.py` states it for curves.
-  - *Use:* decision 3.1 (c), and bending (Not decided).
-  - `core/bgn_curve.py` (2D) names the method but has no entry in `ACKNOWLEDGEMENTS.md`. M4 adds one for both.
+  - *Use:* decision 3.1 (c). Not yet in `ACKNOWLEDGEMENTS.md`, for 2D or 3D; M4 adds it.
+- **[Bänsch 2001]** Bänsch E. Finite element discretization of the Navier–Stokes equations with a free capillary
+  surface. *Numer. Math.* 88:203–235 (2001).
+  - *Not read here;* listed in `ACKNOWLEDGEMENTS.md`.
+  - *Use:* the source of `stokes.py`'s tension form, and a candidate curvature treatment (decision 3.3 (b)).
+- **[Gross & Reusken 2007]** Gross S, Reusken A. Finite element discretization error analysis of a surface tension
+  force in two-phase incompressible flows. *SIAM J. Numer. Anal.* 45:1679–1700 (2007).
+  - *Not read here;* cited from memory, bibliographic details unchecked.
+  - *Use:* the parasitic-current mechanism on flat boundaries (X5).
+- **[Ganesan, Matthies & Tobiska 2007]** Ganesan S, Matthies G, Tobiska L. On spurious velocities in incompressible
+  flow problems with interfaces. *Comput. Methods Appl. Mech. Engrg.* 196:1193–1202 (2007).
+  - *Not read here;* cited from memory, bibliographic details unchecked.
+  - *Use:* spurious velocities and the isoparametric remedy (decision 3.3 (a)).
 - **[Taylor & Hood 1973]**, **[Brezzi, Douglas & Marini 1985]**, **[Cahn & Hilliard 1958]**, **[Eyre 1998]**, as listed
-  in `ACKNOWLEDGEMENTS.md`. *Not read here.* *Use:* the existing drivers that X2–X5 run.
+  in `ACKNOWLEDGEMENTS.md`. *Not read here.* *Use:* the existing drivers that X2–X6 run.
