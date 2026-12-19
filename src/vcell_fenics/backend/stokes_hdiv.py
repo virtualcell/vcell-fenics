@@ -25,10 +25,10 @@ over.
 Verified (`tests/test_backend_stokes_hdiv.py`): `∇·u` is zero to round-off on a *moving*
 boundary at every `h` (where Taylor–Hood leaked 3%), and the fluid genuinely slips. In 3D
 (`tests/test_stokes_3d.py`, ADR 032 M2): a free-slip manufactured flow on the unit cube at
-the design order, `∇·u` and `v·n` at round-off, and two ranks as one node by node (the
-pressure up to its constant). The pressure is not pinned: it is defined up to a constant,
-which MUMPS's factorization of the singular system leaves arbitrary (1e2 to 6e2 measured
-on the unit cube); the velocity is unaffected.
+the design order, `∇·u` and `v·n` at round-off, and two ranks as one node by node. The
+pressure, defined up to a constant, is pinned at one DG dof chosen by position
+(`stokes.pin_one_pressure_dof`); unpinned, the direct solve of the singular system left an
+arbitrary constant (1e2 to 6e2 on the unit cube).
 """
 
 from __future__ import annotations
@@ -43,6 +43,7 @@ from dolfinx.mesh import Mesh, exterior_facet_indices
 from vcell_fenics.backend._typing import UflExpr
 from vcell_fenics.backend.linear_solvers import DIRECT_MUMPS, unique_prefix
 from vcell_fenics.backend.solver_checks import solve_direct_logged
+from vcell_fenics.backend.stokes import pin_one_pressure_dof
 
 
 def solve_incompressible_stokes_hdiv_slip(
@@ -101,12 +102,16 @@ def solve_incompressible_stokes_hdiv_slip(
     boundary_in_space.interpolate(boundary_velocity)  # BDM preserves the normal trace
     boundary_dofs = fem.locate_dofs_topological((W.sub(0), velocity_space), fdim, facets)
     bc = fem.dirichletbc(boundary_in_space, boundary_dofs, W.sub(0))
+    # The strong v·n on the whole boundary leaves the DG pressure's constant free: pin one dof, the same at any rank
+    # count (ADR 032 decision 4, extended to H(div) by Jim on 2026-12-19). Unpinned, MUMPS factorized the singular
+    # system and left an arbitrary constant of 1e2-6e2 that differed between rank counts.
+    bc_pressure = pin_one_pressure_dof(W, 1, per_cell=True)
 
     solution = fem.Function(W)
     problem = LinearProblem(
         a,
         rhs,
-        bcs=[bc],
+        bcs=[bc, bc_pressure],
         u=solution,
         petsc_options_prefix=unique_prefix("stokeshdiv"),
         petsc_options=dict(DIRECT_MUMPS),

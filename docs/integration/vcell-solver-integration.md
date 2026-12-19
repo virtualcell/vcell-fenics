@@ -445,7 +445,7 @@ Newest first. One entry per landed step or notable finding.
   - **3D orders** (velocity, pressure; `tests/test_stokes_3d.py`): Taylor–Hood Dirichlet 3.01, 3.31; slip 3.00, 2.14;
     two-phase 2.99, 2.07; H(div) 3.25, 1.81, with `∇·u` at round-off.
   - **Matrix.** Row 14 3D and MPI ✗ → ~. Moving FSI is still 2D (M3).
-  - **Open.** The H(div) pressure is unpinned (a question for Jim in ADR 032's implementation notes).
+  - **H(div) pressure pinned too** (Jim, 2026-12-19): one DG dof chosen by position and cell; two ranks match one to ≤ 4.7e-10.
 
 - **2026-12-19** — **ADR 031 increment 3a: the cell force balance (T9) on a fixed 3D skeleton with species, under
   MPI** (branch `feat/031-3a-force-balance-3d`, stacked on the ADR's branch). The force balance solves by MUMPS at every

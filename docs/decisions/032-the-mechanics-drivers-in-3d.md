@@ -497,10 +497,18 @@ One independent review (2026-12-19) of `56a8149`.
   `stokes_hdiv.py` now logs its cost through `solver_checks.solve_direct_logged`: dofs, ranks, wall time and MUMPS's
   INFOG(21)/(22) memory. The time is that of the whole `solve()` (assembly, factorization and solve), not the
   factorization alone. DOLFINx's `LinearProblem` does not separate them.
-- **The H(div) pressure has no pin, and decision 4 did not list it.** BDM/DG with a strong `v·n` on the whole
-  boundary leaves the DG pressure's constant free. MUMPS factorizes the singular system without complaint, but leaves
-  a constant of 1e2–6e2 on a field of order 1 (unit cube, n = 4 and 6, *measured*). It differs between rank counts.
-  The velocity is unaffected. The constant was left as it is (question below).
+- **The H(div) pressure is pinned too, by Jim's decision (2026-12-19).** Decision 4 did not list it.
+  - **Why:** BDM/DG with a strong `v·n` on the whole boundary leaves the DG pressure's constant free. Unpinned, MUMPS
+    factorized the singular system without complaint, but left a constant of 1e2–6e2 on a field of order 1 (unit cube,
+    n = 4 and 6, *measured*). The constant differed between rank counts.
+  - **How:** the same `pin_one_pressure_dof`, with `per_cell=True`. A DG node has one dof per cell, so the key is the
+    node together with its cell's centroid. Exactly one dof is pinned.
+  - **Two ranks against one, node by node, relative to the field's max** (*measured*):
+    - before, with the constant removed: 2.3e-9 (n = 4) and 6.4e-10 (n = 6);
+    - after, constant included: 9.6e-11 (n = 4) and 4.7e-10 (n = 6). That is still above the other drivers'
+      ≤ 1e-11. The cause is not investigated.
+    - The velocity agrees to 2.2e-12 (n = 4) and 2.6e-12 (n = 6).
+  - **Errors:** unchanged to four digits at every level.
 - **No `mms/` case.** The MMS harness runs formalism math descriptions, and Stokes is not a template (decision 2). The
   3D orders are `tests/` cases (MMS code **E**).
 
@@ -521,10 +529,9 @@ One independent review (2026-12-19) of `56a8149`.
 - **Memory grows faster than the dofs:** 2.3k → 113k dofs takes MUMPS from 11 MB to 2.3 GB. That is decision 3.2's
   trigger for an iterative solver, in M3's FSI loop.
 
-**Questions for Jim (M2):**
-1. Should H(div)'s DG pressure be pinned too, by a cell's dof or a mean-zero constraint? It is outside decision 4's
-   three functions.
-2. This branch is stacked on `docs/adr-032-mechanics-drivers-3d`, which is not on `origin`. Should the ADR merge first?
+- **The integration-marked order tests pass under pytest** (`-m integration`, two workers, 59 s).
+
+M2 is stacked on `docs/adr-032-mechanics-drivers-3d` (the ADR's PR).
 
 ## References
 

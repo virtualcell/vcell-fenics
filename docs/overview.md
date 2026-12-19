@@ -286,7 +286,7 @@ and orders > 1.8 where 2.0–2.1 were measured (`test_moving_partition_3d.py`, `
     - **3D and MPI on fixed domains** (ADR 032 M2, `test_stokes_3d.py`): free-slip and Dirichlet manufactured flows
       on the unit cube. Orders (velocity, pressure): Taylor–Hood Dirichlet 3.01, 3.31; Nitsche slip 3.00, 2.14; the
       two-phase mixture 2.99, 2.07; H(div) BDM2/DG1 3.25, 1.81 with `∇·u` and `v·n` at ≤ 8e-12. Two ranks against
-      one, node by node, ≤ 1e-11 of each field's max (the H(div) pressure up to its unpinned constant).
+      one, node by node, ≤ 1e-11 of each field's max (the H(div) pressure, pinned at one DG dof, ≤ 4.7e-10).
     - **Partial:** moving FSI (`fsi.py`) is still 2D only (ADR 032 M3), so 3D and MPI are ~.
 15. `test_backend_cahn_hilliard.py` (∫φ conserved, the tanh interface, the dispersion relation, Gibbs–Thomson);
     2D.

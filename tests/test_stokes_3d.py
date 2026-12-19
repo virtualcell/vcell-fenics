@@ -18,12 +18,12 @@ Four drivers, each against a manufactured solution on the unit cube:
   `p* = cos πx cos πy cos πz` and the forcing built from them. The two-phase case takes `v_n = U`, `v_s = V`, with a
   drag `ξ = 5` and unequal viscosities, so the drag, the shared pressure and both slips are exercised.
 
-The pressure is compared with its mean removed (the drivers pin one node, or for H(div) none).
+The pressure error is measured with its mean removed (each driver pins one pressure dof to zero).
 
 **Two ranks against one.** The same unit-cube mesh distributed over two ranks; every driver's velocity and pressure
 compared node by node (Taylor–Hood: at the dofs; H(div): its BDM velocity and DG pressure evaluated at each cell's
-centroid). The three pinned drivers pin the pressure at the same node at any rank count (ADR 032 decision 4), so their
-pressures are compared as they are; the H(div) pressure, which has no pin, with its mean removed.
+centroid). Every driver pins the pressure at the same dof at any rank count (ADR 032 decision 4; for H(div) by Jim's
+decision of 2026-12-19), so the pressures are compared as they are, constant included.
 """
 
 from __future__ import annotations
@@ -219,13 +219,7 @@ def rank_gaps(case: str, one: dict[str, NDArray[np.float64]], two: dict[str, NDA
         distance, twin = cKDTree(x1).query(x2)
         assert float(distance.max()) < 1e-12, (key, float(distance.max()))  # the same nodes
         a, b = v1[twin], v2
-        scale = np.abs(a).max()
-        if key == "pressure" and case == "hdiv":
-            # No pin: the direct solve of the singular system leaves an arbitrary constant (measured 1e2 to 6e2 at
-            # n = 4 and 6, on fields of order 1), different at each rank count. Compared with it removed, relative
-            # to the field as solved, whose round-off that constant sets.
-            a, b = a - a.mean(), b - b.mean()
-        gaps[key] = float(np.abs(b - a).max() / scale)
+        gaps[key] = float(np.abs(b - a).max() / np.abs(a).max())
     return gaps
 
 

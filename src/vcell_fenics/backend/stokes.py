@@ -60,9 +60,13 @@ from vcell_fenics.backend.linear_solvers import DIRECT_MUMPS, unique_prefix
 from vcell_fenics.backend.solver_checks import solve_direct_logged
 
 
-def pin_one_pressure_dof(W: fem.FunctionSpace, pressure: int) -> fem.DirichletBC:
-    """A zero Dirichlet condition on **one** pressure dof of the mixed space `W` (its sub-space `pressure`, a Lagrange
-    pressure), the same one at any rank count (ADR 032 decision 4 (a)).
+def pin_one_pressure_dof(W: fem.FunctionSpace, pressure: int, *, per_cell: bool = False) -> fem.DirichletBC:
+    """A zero Dirichlet condition on **one** pressure dof of the mixed space `W` (its sub-space `pressure`), the same
+    one at any rank count (ADR 032 decision 4 (a)).
+
+    `per_cell` is for a discontinuous (DG) pressure, whose dofs at a node are one per cell: the node is then chosen
+    together with its cell, the one whose centroid is lexicographically smallest among those holding the node (keys
+    `(node, centroid)`), so exactly one dof is pinned (the H(div) pressure, Jim's decision of 2026-12-19).
 
     The pressure under a velocity condition on the whole boundary is defined up to a constant; pinning one dof fixes
     it. The dof is the one at the lexicographically smallest node (by x, then y, then z) over the whole mesh, so it
@@ -83,7 +87,15 @@ def pin_one_pressure_dof(W: fem.FunctionSpace, pressure: int) -> fem.DirichletBC
     coords = space.tabulate_dof_coordinates()
     extent = space.mesh.geometry.x.max(axis=0) - space.mesh.geometry.x.min(axis=0)
     grid = 1e-9 * float(comm.allreduce(float(extent.max()), op=MPI.MAX))
-    keys = np.round(coords / grid).astype(np.int64)
+    points = coords
+    if per_cell:  # each DG dof belongs to one cell: append that cell's centroid to its key
+        mesh = space.mesh
+        cell_dofs = space.dofmap.list  # (local cells, owned and ghost) x dofs per cell
+        centroids = mesh.geometry.x[mesh.geometry.dofmap[: cell_dofs.shape[0]]].mean(axis=1)
+        dof_centroid = np.zeros_like(coords)
+        dof_centroid[cell_dofs.ravel()] = np.repeat(centroids, cell_dofs.shape[1], axis=0)
+        points = np.hstack([coords, dof_centroid])
+    keys = np.round(points / grid).astype(np.int64)
     owned = keys[: space.dofmap.index_map.size_local]
     local_min = tuple(int(k) for k in owned[np.lexsort(owned.T[::-1])[0]]) if len(owned) else None
     candidates = [c for c in comm.allgather(local_min) if c is not None]
