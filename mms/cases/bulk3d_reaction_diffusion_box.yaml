@@ -1,0 +1,39 @@
+name: bulk3d_reaction_diffusion_box
+description: >
+  3D fixed-domain reaction–diffusion on a structured box (matrix row 1). A TIME-DEPENDENT manufactured
+  solution c* = e^(−t)·(2 + sin x·cos y·cos z) on [−1, 1]³, diffusion D = 0.1 and a linear decay −0.5 c that
+  reads the species, held by the source f = ∂t c* − D∇²c* + 0.5 c* = −e^(−t)(1 + 0.2 sin x cos y cos z)
+  (∇²(sin x cos y cos z) = −3 sin x cos y cos z; derived with sympy, a dev-time tool), with the time-dependent
+  Dirichlet c* on all six faces. The box is the runner's own realization of a one-subvolume 3D geometry, a
+  structured tetrahedral `create_box` with round(2/h) cells per side: halving h doubles every count, so the
+  sweep is uniform with no curved-boundary error. Backward Euler refines dt = 0.5 h² (first order in time);
+  the method of lines runs at `mol_rtol: 1e-9` with a small startup step, so both measure the spatial order.
+harness: bulk
+dim: 3
+geometry: {kind: box3d, extent: [2.0, 2.0, 2.0], origin: [-1.0, -1.0, -1.0], volume_subdomain: cyto, boundary: edge}
+exact: {c: "np.exp(-t)*(2 + np.sin(x)*np.cos(y)*np.cos(z))"}
+t_final: 0.5
+resolutions_h: [0.25, 0.125, 0.0625]
+expected_order_h: 2.0
+mol_rtol: 1.0e-9
+mol_dt_initial: 1.0e-6
+applicable_solvers: [fenics-be, fenics-mol]
+params: {D: 0.1, k: 0.5}
+math: |
+  math_description:
+    geometry: box
+    subdomains:
+      - { name: cyto, kind: volume }
+    variables:
+      - { name: c, subdomain: cyto }
+    equations:
+      - template: bulk_radv_diff
+        variable: c
+        subdomain: cyto
+        temporality: time_dependent
+        terms:
+          diffusion: "0.1"
+          source: "-0.5*c - exp(-sim.t)*(1 + 0.2*sin(geom.x[0])*cos(geom.x[1])*cos(geom.x[2]))"
+        initial_condition: "2 + sin(geom.x[0])*cos(geom.x[1])*cos(geom.x[2])"
+    boundary_conditions:
+      - { kind: dirichlet, variable: c, boundary: edge, expression: "exp(-sim.t)*(2 + sin(geom.x[0])*cos(geom.x[1])*cos(geom.x[2]))" }

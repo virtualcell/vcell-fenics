@@ -18,7 +18,9 @@ from __future__ import annotations
 import math
 import re
 import sys
+import time
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -26,8 +28,18 @@ import numpy as np
 import ufl
 import yaml
 from dolfinx import fem
-from dolfinx.mesh import compute_midpoints, create_submesh, create_unit_square, exterior_facet_indices, meshtags
+from dolfinx.mesh import (
+    Mesh,
+    compute_midpoints,
+    create_submesh,
+    create_unit_square,
+    entities_to_geometry,
+    exterior_facet_indices,
+    meshtags,
+    refine,
+)
 from mpi4py import MPI
+from numpy.typing import NDArray
 
 from vcell_fenics.backend import (
     assemble,
@@ -39,14 +51,20 @@ from vcell_fenics.backend import (
     make_nested_disk_geometry,
     make_structured_box_geometry,
 )
-from vcell_fenics.backend.geometry import InterfaceCoupledGeometry
+from vcell_fenics.backend.geometry import BoundaryGeometry, Geometry, InterfaceCoupledGeometry, SubdomainGeometry
+from vcell_fenics.backend.multi_compartment import (
+    MultiCompartmentGeometry,
+    integrate_multi_compartment,
+    partition_geometry,
+    realize_multi_compartment,
+)
 from vcell_fenics.backend.reaction_diffusion import (
     integrate_discrete_problem,
     integrate_discrete_problem_moving,
 )
-from vcell_fenics.backend.realize import realize
+from vcell_fenics.backend.realize import _FACE_NAMES_2D, _FACE_NAMES_3D, _FACE_TAG_BASE, _Tagging, realize
 from vcell_fenics.formalism import load_yaml
-from vcell_fenics.formalism.geometry_schema import GeometryDescription, SubVolume
+from vcell_fenics.formalism.geometry_schema import GeometryDescription, SubVolume, SurfaceClass
 
 _CASES = Path(__file__).parent / "cases"
 # The namespace an exact-solution expression is evaluated in (numpy, coords x/y/z, time t).
@@ -105,7 +123,114 @@ def _geometry(case: dict[str, Any], h: float):  # type: ignore[no-untyped-def]
             subvolumes=(SubVolume(name=g["volume_subdomain"], type="analytic", expression="1.0"),),
         )
         return realize(desc, h=h)
+    if g["kind"] == "box3d":
+        return _box3d(g, name, h)
+    if g["kind"] == "ball":
+        # A ball through the runner's own realization (`realize`, the 3D analytic route): the sphere marched,
+        # re-meshed by Netgen inside the box, its membrane vertices projected onto the exact sphere. Netgen meshes
+        # each h independently, so the levels are NOT nested: the sweep refines genuinely (the membrane's node
+        # count grows as h⁻², no node floor) but carries mesh-to-mesh noise, so a ball case sweeps four levels.
+        # The single-mesh assembler holds a Dirichlet only on a domain's exterior, so the geometry is the ball's
+        # own cells of that partition, its exterior (the projected sphere) named by the case's `boundary`.
+        # With `base_h` the levels are NESTED (`_refine_levels`): the ball realized once at base_h, then uniformly
+        # refined, its new sphere nodes snapped onto the sphere. Netgen's 3D volume fill is graded (no maxh): the
+        # interior cells are 2–4× h and do not shrink with it (median edge 0.41 / 0.35 / 0.29 / 0.17 at h = 0.2 /
+        # 0.14 / 0.1 / 0.07, measured), the bulk-disk trap in 3D, so a re-meshed sweep does not measure the order.
+        inside = g["volume_subdomain"]
+        desc = _ball_in_box(g, name, inside=inside, outside=g["outside"], membrane=g["boundary"])
+        if "base_h" in g:
+            ball = realize(desc, h=float(g["base_h"])).subdomains[inside].mesh
+            for _ in range(_refine_levels(g, h)):
+                ball = _refine(ball)[0]
+                _snap_to_sphere(ball, float(g["radius"]), _facet_vertices(ball, _exterior_facets(ball)))
+        else:
+            ball = realize(desc, h=h).subdomains[inside].mesh
+        ball.topology.create_connectivity(ball.topology.dim - 1, ball.topology.dim)
+        sphere = BoundaryGeometry(subdomains=(inside,), facets=exterior_facet_indices(ball.topology), exterior=True)
+        return Geometry(
+            name=name,
+            subdomains={inside: SubdomainGeometry(mesh=ball, kind="volume")},
+            boundaries={g["boundary"]: sphere},
+        )
     raise NotImplementedError(f"geometry kind {g['kind']!r} not supported by the dev runner yet")
+
+
+def _refine_levels(g: dict[str, Any], h: float) -> int:
+    """The number of uniform refinements from `base_h` to `h` (h must be base_h / 2^k)."""
+    k = round(math.log2(float(g["base_h"]) / h))
+    if not math.isclose(float(g["base_h"]) / 2**k, h, rel_tol=1e-9):
+        raise ValueError(f"nested geometry: h = {h} is not base_h / 2^k (base_h = {g['base_h']})")
+    return k
+
+
+def _refine(mesh: Mesh) -> tuple[Mesh, NDArray[np.int32], NDArray[np.int8]]:
+    """One uniform (red) refinement: every edge bisected, so the coarse nodes are a subset of the fine ones."""
+    if MPI.COMM_WORLD.size > 1:
+        raise RuntimeError("the nested 3D geometries snap rank by rank: run them on one process")
+    mesh.topology.create_entities(1)
+    return refine(mesh)
+
+
+def _exterior_facets(mesh: Mesh) -> NDArray[np.int32]:
+    mesh.topology.create_connectivity(mesh.topology.dim - 1, mesh.topology.dim)
+    facets: NDArray[np.int32] = exterior_facet_indices(mesh.topology)
+    return facets
+
+
+def _facet_vertices(mesh: Mesh, facets: NDArray[np.int32]) -> NDArray[np.int32]:
+    """The geometry nodes of `facets`."""
+    nodes: NDArray[np.int32] = np.unique(entities_to_geometry(mesh, mesh.topology.dim - 1, facets).ravel())
+    return nodes
+
+
+def _snap_to_sphere(mesh: Mesh, radius: float, nodes: NDArray[np.int32]) -> None:
+    """Move the geometry `nodes` radially onto the sphere of `radius` (in place). After a red refinement the new
+    nodes of the sphere's triangulation sit on its flat faces, inside the sphere by O(h²); snapping them keeps the
+    triangulation inscribed in the sphere at every level (the 3D `nested_disk`)."""
+    x = mesh.geometry.x
+    x[nodes] *= radius / np.linalg.norm(x[nodes], axis=1)[:, None]
+
+
+def _box3d(g: dict[str, Any], name: str, h: float) -> Geometry:
+    """A 3D box through the runner's own realization: a one-subvolume 3D geometry is realized as a STRUCTURED
+    tetrahedral box (`create_box`, round(extent/h) cells per side), so halving h doubles every count: a uniform
+    sweep with no curved-boundary error (the 3D `structured_box`). The six named faces are also registered
+    together under the case's `boundary`, so one boundary condition can hold u* on all of them."""
+    ext, org = g["extent"], g.get("origin", [0.0, 0.0, 0.0])
+    desc = GeometryDescription(
+        name=name,
+        dim=3,
+        extent=(ext[0], ext[1], ext[2]),
+        origin=(org[0], org[1], org[2]),
+        subvolumes=(SubVolume(name=g["volume_subdomain"], type="analytic", expression="1.0"),),
+    )
+    geometry = realize(desc, h=h)
+    if "boundary" in g:
+        faces = np.unique(np.concatenate([b.facets for b in geometry.boundaries.values()])).astype(np.int32)
+        boundary = BoundaryGeometry(subdomains=(g["volume_subdomain"],), facets=faces, exterior=True)
+        geometry = replace(geometry, boundaries={**geometry.boundaries, g["boundary"]: boundary})
+    return geometry
+
+
+def _ball_in_box(g: dict[str, Any], name: str, *, inside: str, outside: str, membrane: str) -> GeometryDescription:
+    """A ball of `radius` centred at the origin, in a box (`extent`, by default a margin of 0.2 around the ball)
+    with the ball's surface a membrane between the two subvolumes."""
+    radius = float(g["radius"])
+    ext = g.get("extent", [2 * radius + 0.4] * 3)
+    org = g.get("origin", [-e / 2 for e in ext])
+    return GeometryDescription(
+        name=name,
+        dim=3,
+        extent=(ext[0], ext[1], ext[2]),
+        origin=(org[0], org[1], org[2]),
+        subvolumes=(
+            SubVolume(
+                name=inside, type="analytic", expression=f"geom.x[0]**2 + geom.x[1]**2 + geom.x[2]**2 < {radius**2}"
+            ),
+            SubVolume(name=outside, type="analytic", expression="1.0"),
+        ),
+        surfaces=(SurfaceClass(name=membrane, inside=inside, outside=outside),),
+    )
 
 
 def _error(dp, exact_expr: str, t: float) -> tuple[float, float]:  # type: ignore[no-untyped-def]
@@ -149,6 +274,8 @@ def _run_fenics(case: dict[str, Any], solver: str, h: float) -> tuple[float, flo
         return _run_unknown_motion(case, solver, h)
     if harness == "member_transport":
         return _run_member_transport(case, solver, h)
+    if harness == "multi_compartment":
+        return _run_multi_compartment(case, solver, h)
     geom = _geometry(case, h)
     var = next(iter(case["exact"]))
     dt = _dt_for(case, h)
@@ -198,25 +325,12 @@ def _split_box_two_bulk(case: dict[str, Any], h: float) -> InterfaceCoupledGeome
     flattens the coupled order to ~0.65 (the reason the pytest coupled convergence tests use this fixture)."""
     g = case["geometry"]
     inner, outer, membrane, outer_wall = g["inner"], g["outer"], g["membrane"], g["wall"]
-    n = max(2, round(1.0 / h))
-    parent = create_unit_square(MPI.COMM_WORLD, n, n)
-    tdim = parent.topology.dim
-    ncells = parent.topology.index_map(tdim).size_local
-    midpoints = compute_midpoints(parent, tdim, np.arange(ncells, dtype=np.int32))
+    parent, cell_tags, membrane_facets = _split_unit_square(h)
     inner_tag, outer_tag = 1, 2
-    cell_values = np.where(midpoints[:, 0] < 0.5, inner_tag, outer_tag).astype(np.int32)
-    cell_tags = meshtags(parent, tdim, np.arange(ncells, dtype=np.int32), cell_values)
-
-    parent.topology.create_connectivity(tdim - 1, tdim)
+    tdim = parent.topology.dim
+    cell_values = np.zeros(parent.topology.index_map(tdim).size_local, dtype=np.int32)
+    cell_values[cell_tags.indices] = cell_tags.values
     f2c = parent.topology.connectivity(tdim - 1, tdim)
-    membrane_facets = np.array(
-        [
-            f
-            for f in range(parent.topology.index_map(tdim - 1).size_local)
-            if len(cells := f2c.links(f)) == 2 and cell_values[cells[0]] != cell_values[cells[1]]
-        ],
-        dtype=np.int32,
-    )
     # the reservoir wall is the outer compartment's exterior (a Dirichlet may hold u* there)
     wall_facets = np.array(
         [f for f in exterior_facet_indices(parent.topology) if cell_values[f2c.links(f)[0]] == outer_tag],
@@ -254,6 +368,165 @@ def _split_box_two_bulk(case: dict[str, Any], h: float) -> InterfaceCoupledGeome
         outer=outer_wall,
         outer_tag=wall_tag,
     )
+
+
+def _split_unit_square(h: float):  # type: ignore[no-untyped-def]
+    """The unit square, n = round(1/h) cells per side (structured, nested under halving h), its cells tagged 1
+    (x < 0.5) and 2 (x > 0.5), and the facets between the two halves (the membrane). Shared by the older
+    two-compartment geometry and the multi-compartment one."""
+    n = max(2, round(1.0 / h))
+    parent = create_unit_square(MPI.COMM_WORLD, n, n)
+    tdim = parent.topology.dim
+    ncells = parent.topology.index_map(tdim).size_local
+    midpoints = compute_midpoints(parent, tdim, np.arange(ncells, dtype=np.int32))
+    cell_values = np.where(midpoints[:, 0] < 0.5, 1, 2).astype(np.int32)
+    cell_tags = meshtags(parent, tdim, np.arange(ncells, dtype=np.int32), cell_values)
+    parent.topology.create_connectivity(tdim - 1, tdim)
+    f2c = parent.topology.connectivity(tdim - 1, tdim)
+    membrane_facets = np.array(
+        [
+            f
+            for f in range(parent.topology.index_map(tdim - 1).size_local)
+            if len(cells := f2c.links(f)) == 2 and cell_values[cells[0]] != cell_values[cells[1]]
+        ],
+        dtype=np.int32,
+    )
+    return parent, cell_tags, membrane_facets
+
+
+def _split_box_multi_compartment(case: dict[str, Any], h: float) -> MultiCompartmentGeometry:
+    """The same nested split unit square as `_split_box_two_bulk`, as the multi-compartment solver's geometry: its
+    region and membrane tags, and each box face's facets under the realization's face tags, handed to
+    `partition_geometry` (the realization's own tail, which splits each face by compartment and makes the
+    submeshes). Only the mesh differs from what `realize_multi_compartment` would make: structured and nested,
+    so the order is not swamped by re-meshing noise."""
+    g = case["geometry"]
+    name = yaml.safe_load(case["math"])["math_description"]["geometry"]
+    if MPI.COMM_WORLD.size > 1:
+        raise RuntimeError("the split-box multi-compartment geometry is tagged rank by rank: run it on one process")
+    parent, cell_tags, membrane_facets = _split_unit_square(h)
+    membrane_tag = 100
+    tagging = _Tagging(
+        cell_tags=cell_tags,
+        facet_tags=_partition_facet_tags(parent, membrane_facets, membrane_tag, (0.0, 0.0), (1.0, 1.0)),
+        region_tags={g["inner"]: 1, g["outer"]: 2},
+        surface_tags={g["membrane"]: membrane_tag},
+        face_regions={},
+    )
+    desc = GeometryDescription(
+        name=name,
+        dim=2,
+        extent=(1.0, 1.0, 1.0),
+        origin=(0.0, 0.0, 0.0),
+        subvolumes=(
+            SubVolume(name=g["inner"], type="analytic", expression="geom.x[0] < 0.5"),
+            SubVolume(name=g["outer"], type="analytic", expression="1.0"),
+        ),
+        surfaces=(SurfaceClass(name=g["membrane"], inside=g["inner"], outside=g["outer"]),),
+    )
+    return partition_geometry(desc, parent, tagging, _FACE_NAMES_2D, h=h)
+
+
+def _partition_facet_tags(parent, membrane_facets, membrane_tag: int, origin, extent):  # type: ignore[no-untyped-def]
+    """The facet tags the realization hands `partition_geometry`: the membrane's facets under its tag and each box
+    face's exterior facets under the realization's face tag (x_minus, x_plus, y_minus, … = _FACE_TAG_BASE + i)."""
+    tdim = parent.topology.dim
+    parent.topology.create_connectivity(tdim - 1, tdim)
+    exterior = exterior_facet_indices(parent.topology)
+    midpoints = compute_midpoints(parent, tdim - 1, exterior)
+    indices, values = [membrane_facets], [np.full(membrane_facets.size, membrane_tag, np.int32)]
+    for axis in range(tdim):
+        for side in range(2):
+            plane = origin[axis] + side * extent[axis]
+            on_face = exterior[np.isclose(midpoints[:, axis], plane)]
+            indices.append(on_face)
+            values.append(np.full(on_face.size, _FACE_TAG_BASE + 2 * axis + side, np.int32))
+    idx, val = np.concatenate(indices).astype(np.int32), np.concatenate(values)
+    order = np.argsort(idx)
+    return meshtags(parent, tdim - 1, idx[order], val[order])
+
+
+def _interface_facets(mesh, region_of_cell: np.ndarray) -> np.ndarray:  # type: ignore[no-untyped-def]
+    """The facets between two cells of different regions."""
+    tdim = mesh.topology.dim
+    mesh.topology.create_connectivity(tdim - 1, tdim)
+    f2c = mesh.topology.connectivity(tdim - 1, tdim)
+    offsets, links = np.asarray(f2c.offsets), np.asarray(f2c.array)
+    nfacets = mesh.topology.index_map(tdim - 1).size_local
+    two = np.flatnonzero(np.diff(offsets)[:nfacets] == 2)
+    first, second = region_of_cell[links[offsets[two]]], region_of_cell[links[offsets[two] + 1]]
+    facets: NDArray[np.int32] = two[first != second].astype(np.int32)
+    return facets
+
+
+def _nested_ball_in_box(g: dict[str, Any], desc: GeometryDescription, h: float) -> MultiCompartmentGeometry:
+    """A ball in a box with NESTED levels: `realize_multi_compartment` at `base_h` (the runner's realization), then
+    the whole partition uniformly refined `k` times (h = base_h / 2^k), each child cell keeping its parent's region,
+    the membrane's new nodes snapped onto the sphere, and the result handed back to the realization's own tail
+    (`partition_geometry`). Netgen's graded volume fill does not refine with h (see the `ball` geometry), so a
+    re-meshed sweep would not measure the spatial order."""
+    base = realize_multi_compartment(desc, h=float(g["base_h"]))
+    membrane = g["membrane"]
+    parent = base.parent_mesh
+    tdim = parent.topology.dim
+    region = np.zeros(parent.topology.index_map(tdim).size_local, dtype=np.int32)
+    region[base.cell_tags.indices] = base.cell_tags.values
+    for _ in range(_refine_levels(g, h)):
+        parent, parent_cell, _ = _refine(parent)
+        # `parent_cell` is indexed by the child mesh's cells in their order BEFORE the mesh constructor reordered
+        # them (DOLFINx 0.10): read it through the child's original cell index (checked: each child's region
+        # volume equals its parent's before the snap)
+        region = region[parent_cell[np.asarray(parent.topology.original_cell_index)]]
+        _snap_to_sphere(parent, float(g["radius"]), _facet_vertices(parent, _interface_facets(parent, region)))
+    cells = np.arange(region.size, dtype=np.int32)
+    membrane_tag = base.membranes[membrane].facet_tag
+    tagging = _Tagging(
+        cell_tags=meshtags(parent, tdim, cells, region),
+        facet_tags=_partition_facet_tags(
+            parent, _interface_facets(parent, region), membrane_tag, desc.origin, desc.extent
+        ),
+        region_tags=dict(base.region_tags),
+        surface_tags={membrane: membrane_tag},
+        face_regions={},
+        route=base.route or "csg",
+    )
+    return partition_geometry(desc, parent, tagging, _FACE_NAMES_3D, h=h)
+
+
+def _run_multi_compartment(case: dict[str, Any], solver: str, h: float) -> tuple[float, float]:
+    """The runner's fixed-domain path for anything spanning two or more subdomains: `integrate_multi_compartment`
+    (method of lines, adaptive BDF), the solver the CLI routes multi-compartment models to. Every variable named in
+    the case's `exact` (bulk or membrane species) is checked; the combined error is the largest L∞ and the root of
+    the summed squared L2s. Geometry: `split_box_two_bulk` (2D, nested structured) or `ball_in_box` (3D, realized
+    by `realize_multi_compartment`: the sphere re-meshed by Netgen at each h, its membrane on the exact sphere)."""
+    if solver != "fenics-mol":
+        raise ValueError(f"the multi_compartment harness runs by the method of lines, not {solver!r}")
+    g = case["geometry"]
+    name = yaml.safe_load(case["math"])["math_description"]["geometry"]
+    if g["kind"] == "split_box_two_bulk":
+        geometry = _split_box_multi_compartment(case, h)
+    elif g["kind"] == "ball_in_box":
+        desc = _ball_in_box(g, name, inside=g["inner"], outside=g["outer"], membrane=g["membrane"])
+        geometry = _nested_ball_in_box(g, desc, h) if "base_h" in g else realize_multi_compartment(desc, h=h)
+    else:
+        raise NotImplementedError(f"geometry kind {g['kind']!r} not supported by the multi_compartment harness")
+    t_final = float(case["t_final"])
+    rtol = float(case.get("mol_rtol", 1.0e-9))
+    result = integrate_multi_compartment(
+        load_yaml(case["math"]),
+        geometry,
+        t_final=t_final,
+        rtol=rtol,
+        atol=rtol * 1e-2,
+        dt_initial=float(case["mol_dt_initial"]) if "mol_dt_initial" in case else None,
+    )
+    linf, l2_sq, parts = 0.0, 0.0, []
+    for var, expr in case["exact"].items():
+        li, l2s = _field_error(result.fields[var], expr, t_final)
+        linf, l2_sq = max(linf, li), l2_sq + l2s
+        parts.append(f"{var}: L∞ {li:.2e} L2 {math.sqrt(l2s):.2e}")
+    print(f"    h={h}: " + "; ".join(parts), flush=True)
+    return linf, math.sqrt(l2_sq)
 
 
 def _field_error(fn, exact_expr: str, t: float) -> tuple[float, float]:  # type: ignore[no-untyped-def]
@@ -328,17 +601,11 @@ def _run_member_transport(case: dict[str, Any], solver: str, h: float) -> tuple[
     lines, one stride over the run (the velocity does not change). The geometry is a disk in a box
     (`realize_multi_compartment`) with its membrane snapped onto the circle, on the parent mesh and on the cell's
     own submesh, since an analytic boundary realized by marching is first order (issue #249)."""
-    from dolfinx import fem
     from dolfinx.mesh import entities_to_geometry
     from scipy.spatial import cKDTree
 
-    from vcell_fenics.backend.multi_compartment import integrate_multi_compartment, realize_multi_compartment
-    from vcell_fenics.formalism.geometry_schema import SurfaceClass
-
     if solver != "fenics-mol":
         raise ValueError(f"the member_transport harness runs by the method of lines, not {solver!r}")
-    from mpi4py import MPI
-
     if MPI.COMM_WORLD.size > 1:
         raise RuntimeError("the member_transport harness snaps the membrane rank by rank: run it on one process")
     g = case["geometry"]
@@ -423,16 +690,23 @@ def run_case(path: Path, solvers: Sequence[str] | None = None) -> dict[str, Any]
     expected = case["expected_order_h"]
     results = {}
     for solver in solvers:
-        linfs, l2s = [], []
+        linfs, l2s, seconds = [], [], []
         for h in hs:
+            start = time.perf_counter()
             linf, l2 = _run_fenics(case, solver, h)
+            seconds.append(time.perf_counter() - start)
             linfs.append(linf)
             l2s.append(l2)
         order = _order(linfs, hs)
         ok = order is not None and order >= expected - 0.5
-        results[solver] = {"linf": linfs, "l2": l2s, "order": order, "ok": ok}
+        results[solver] = {"linf": linfs, "l2": l2s, "order": order, "ok": ok, "seconds": seconds}
         print(f"  {solver:<11} h={hs}")
         print(f"    L∞ = {[f'{e:.2e}' for e in linfs]}   L2 = {[f'{e:.2e}' for e in l2s]}")
+        steps = [_order(linfs[i : i + 2], hs[i : i + 2]) for i in range(len(hs) - 1)]
+        order_l2 = _order(l2s, hs)
+        print(f"    per-level order(L∞) = {[None if o is None else round(o, 2) for o in steps]}", end="")
+        print(f"   order(L2) = {None if order_l2 is None else round(order_l2, 2)}")
+        print(f"    wall time per level = {[f'{s:.0f}s' for s in seconds]}")
         verdict = "OK" if ok else "PROBLEM"
         print(f"    order(L∞) = {order if order is None else round(order, 2)}  (expected ≥ {expected})  → {verdict}")
     return {"name": case["name"], "results": results}

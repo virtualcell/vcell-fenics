@@ -31,13 +31,23 @@ checked against every applicable solver:
 
 Each case names the solver family it exercises; the dev runner dispatches on it:
 - **`bulk`** / **`membrane`** — a single field on a volume / surface mesh, through `assemble` (BE) and
-  `integrate_discrete_problem[_moving]` (MOL). Geometry: `disk` / `disk_membrane` / `box`.
+  `integrate_discrete_problem[_moving]` (MOL). Geometry: `disk` / `disk_membrane` / `box`, and in 3D `box3d` /
+  `ball` ([3D fixed domains](#3d-fixed-domains)).
 - **`coupled`** — two bulk compartments meeting at a membrane, single-sided interface fluxes + optional
-  outer-wall Dirichlet, through `assemble_interface_coupled` (BE) and `integrate_interface_coupled` (MOL).
-  Geometry: `split_box_two_bulk` — a **nested structured** split-box (n = round(1/h)) so the coupled spatial
-  order is not swamped by the mesh-topology noise a re-meshed disk-in-annulus injects (~0.65). The combined
-  per-compartment error vs `u*` is reported. (`coupled_two_bulk_diffusion` → order ≈ 2, BE *and* MOL — the
-  standing guard against the interface-flux over-count that had made BE silently wrong on all coupled work.)
+  outer-wall Dirichlet, through the **older** two-compartment integrators `assemble_interface_coupled` (BE) and
+  `integrate_interface_coupled` (MOL), which the runner no longer routes to; tests and `cross_validation/` still
+  use them. Geometry: `split_box_two_bulk` — a **nested structured** split-box (n = round(1/h)) so the coupled
+  spatial order is not swamped by the mesh-topology noise a re-meshed disk-in-annulus injects (~0.65). The
+  combined per-compartment error vs `u*` is reported. (`coupled_two_bulk_diffusion` → L∞ order 1.78, L2 2.01,
+  BE *and* MOL — kept as the guard of the older BE assembler's fix for the interface-flux over-count that had
+  made BE silently wrong on all coupled work.)
+- **`multi_compartment`** — the runner's own fixed-domain path for anything spanning two or more subdomains:
+  `integrate_multi_compartment` (method of lines, adaptive BDF; `mol_rtol`, `mol_dt_initial`), every bulk and
+  membrane species named in `exact` checked, the combined error the largest L∞ (each field's is printed).
+  Geometry: `split_box_two_bulk` (the same nested split square, tagged and handed to the realization's own tail,
+  `partition_geometry`; the outer wall is the outer compartment's share of the box faces) or `ball_in_box` (3D,
+  `realize_multi_compartment`). `coupled_two_bulk_diffusion_multi_compartment`, the coupled case on this path,
+  gives the older integrators' errors to three digits (L∞ 6.35e-3 / 1.88e-3 / 5.42e-4, order 1.78; L2 order 2.00).
 - **`unknown_motion`** — a receptor on a membrane whose velocity is **solved** from a weak-form force
   balance, then moved, then diluted, through `assemble_unknown_motion` (BE). The manufactured force `η v =
   η k x` yields `v = k x`, so the receptor obeys the same closed-form dilution as the prescribed case with
@@ -89,7 +99,7 @@ is the same either way.
 ```yaml
 name: ...
 description: ...            # what it exercises; note if it exposes a defect
-harness: bulk              # runner dispatch: bulk | membrane | coupled | unknown_motion | member_transport
+harness: bulk              # runner dispatch: bulk | membrane | coupled | multi_compartment | unknown_motion | member_transport
 dim: 2
 geometry: {kind: disk, radius: 1.0, volume_subdomain: cyto, boundary: edge}
 exact: {c: "2 + np.sin(x)*np.cos(y)"}   # u*(x,y,z,t) — numpy-evaluable, for the error norm
@@ -166,6 +176,52 @@ the error before the runner started refreshing it). The runner works around it b
 step; a cleaner fix would refresh position-dependent BCs inside `step()` after the move. Tracked as a
 follow-up. (This one is a genuine, if minor, solver gap — independent of the temporal floor above.)
 
+## 3D fixed domains
+
+Added 2026-12-18 (matrix rows 1, 3 and 4). Geometry kinds, all through the runner's own realization:
+
+- **`box3d`** (`bulk`) — a one-subvolume 3D description through `realize`, which makes a **structured**
+  tetrahedral `create_box` (round(extent/h) cells per side, so halving h doubles every count; no curved boundary).
+  The six named faces are also registered together under the case's `boundary`.
+- **`ball`** (`bulk`) — the ball's own cells of `realize`'s 3D analytic partition (sphere marched, Netgen-meshed,
+  vertices projected onto the exact sphere); its exterior, the sphere, carries the Dirichlet (the single-mesh
+  assembler refuses a Dirichlet on an internal interface). With `base_h` the levels are **nested**.
+- **`ball_in_box`** (`multi_compartment`) — `realize_multi_compartment`'s partition; with `base_h`, nested: the
+  whole partition refined, each child cell in its parent's compartment, then handed back to `partition_geometry`.
+
+**Nested, not re-meshed — the bulk-disk trap in 3D.** Netgen re-meshes each h independently and its volume fill is
+graded with no maxh: inside the unit ball the median edge was 0.41 / 0.35 / 0.29 / 0.17 at h = 0.2 / 0.14 / 0.1 /
+0.07, the largest 2–4× h (measured). A re-meshed sweep of `bulk3d_reaction_diffusion_ball` read L∞ order 0.99 by the
+method of lines (per level 0.62 / 1.48 / 0.90), the mesh, not the solver. So the curved cases realize once at
+`base_h: 0.2` and refine uniformly (`dolfinx.mesh.refine`), snapping the new sphere nodes radially onto the sphere
+(the 3D `nested_disk`; the membrane's nodes grow 76 → 298 → 1186 and its area error falls 0.130 → 0.031 → 0.008, as
+h²). The base level itself (interior edges up to 0.72 for h = 0.2) is pre-asymptotic in every curved case, so the gate
+sweeps the two refined levels, h = 0.1 and 0.05; the base level's numbers are in each case's description. A trap in
+DOLFINx 0.10's `refine`: its `parent_cell` is indexed by the child cells *before* the mesh constructor reorders them, so
+it is read through the child's `original_cell_index` (the smoke test checks the compartments' volumes).
+
+**The surface Laplacian** (`membrane3d_*`): R* is of degree 0 in r, so ∂ₙR* = 0 and Δ_Γ R* = ΔR* on the sphere through
+the point; with x·y/r² and z/r spherical harmonics of degrees 2 and 1, Δ_Γ R* = −l(l+1)/r² per term. Checked with
+sympy, and on the realized membrane by solving −Δ_Γ w + w = −Δ_Γ R* + R* by P1: max |w − R*| = 4.95e-3 / 1.03e-3 /
+5.22e-4 / 2.56e-4 at h = 0.1 / 0.05 / 0.035 / 0.025 (order ≈ 2), while the wrong eigenvalue −4/r² for l = 2 stays at
+8.0e-2. Every case's PDE, IC, flux and boundary strings were checked symbolically (sympy, pyvcell's env) to vanish.
+
+| case | row | harness, solver | levels h | L∞ | order L∞ (L2) | wall time per level |
+|---|---|---|---|---|---|---|
+| `bulk3d_reaction_diffusion_box` | 1 | bulk, BE (dt = 0.5h²) | 0.25, 0.125, 0.0625 | 1.17e-2, 2.93e-3, 7.31e-4 | 2.00 (1.97) | 3 s, 6 s, 864 s |
+| `bulk3d_reaction_diffusion_box` | 1 | bulk, MOL | 0.25, 0.125, 0.0625 | 2.05e-3, 5.23e-4, 1.31e-4 | 1.98 (1.95) | 7 s, 17 s, 117 s |
+| `bulk3d_reaction_diffusion_ball` | 1 | bulk, BE (dt = 0.5h²) | 0.1, 0.05 | 4.83e-3, 1.36e-3 | 1.83 (1.97) | 5 s, 592 s |
+| `bulk3d_reaction_diffusion_ball` | 1 | bulk, MOL | 0.1, 0.05 | 3.01e-3, 9.79e-4 | 1.62 (1.87) | 13 s, 88 s |
+| `coupled3d_exchange_ball_in_box` | 3 | multi_compartment, MOL | 0.1, 0.05 | 1.20e-2, 3.67e-3 | 1.70 (1.83) | 409 s, 2561 s |
+| `membrane3d_receptor_binding_ball_in_box` | 4 | multi_compartment, MOL | 0.1, 0.05 | 6.65e-3, 2.10e-3 | 1.66 (1.90) | 124 s, 695 s |
+| `coupled_two_bulk_diffusion_multi_compartment` (2D) | 3 | multi_compartment, MOL | 0.125, 0.0625, 0.03125 | 6.35e-3, 1.88e-3, 5.42e-4 | 1.78 (2.00) | 18 s, 3 s, 3 s |
+
+Every case expects order 2 (P1: O(h²) in L2, O(h² |log h|) in L∞); the gate reads L∞ and passes at ≥ 1.5. The
+structured box meets 2 in both norms. On the ball the L2 order is 1.83–1.97 and the L∞ order 1.62–1.83, the same
+curved-boundary shortfall the 2D `nested_disk` cases show (L∞ ≈ 1.7). All measured 2026-12-18, one process each, on
+the development Mac; the curved cases' wall times are their gate levels. All are `integration`; the slowest,
+`coupled3d_exchange_ball_in_box`, costs about 50 minutes, and the box's backward-Euler finest level about 15.
+
 ## 3D moving boundaries (planned)
 
 The moving-boundary path now runs on tetrahedra, with 3D remeshing (tracker "3D moving boundaries"). There
@@ -175,10 +231,9 @@ the spatial order (the moving scheme is O(dt)). Costs are 3D: keep `resolutions_
 level under `integration`.
 
 **Runner work first.**
-- 3D geometries for the dev runner: `ball` (the analytic sphere via `realize`, as the tests do) and `box3d`
-  (a structured tetrahedral box, for nested refinement like `split_box_two_bulk`). A `nested_ball` —
-  refinements that keep the boundary nodes nested — would remove the re-meshed-boundary noise that
-  `nested_disk` removes in 2D.
+- 3D geometries for the dev runner: `ball` and `box3d` exist for fixed domains, the ball nested by `base_h`
+  ([3D fixed domains](#3d-fixed-domains)). A moving case needs the same nesting, and a prescribed motion of the
+  ball's geometry rather than the single-mesh Dirichlet sphere used there.
 - The forcing formula is dimension-free (`f = ∂_t u* + ∇·(u* v) − D∇²u* − reaction`); only the case
   derivations change (∇² and ∇·v in three components).
 
@@ -207,6 +262,8 @@ exists; an exact 3D supermesh remap would let the remesh case assert local conse
   are done (membrane: static surface diffusion `ρ*=cos2θ` → order 2, moving surface dilution
   `ρ*=e^{−kt}(2+cos2θ)` on an expanding circle → order 2; coupled two-bulk diffusion → order 2 BE *and* MOL;
   unknown-motion solved-velocity receptor dilution → order 2); extend to more physics (reaction, binding).
+  3D fixed domains (bulk, two-compartment exchange, receptor binding on both sides) are done on the runner's
+  paths ([3D fixed domains](#3d-fixed-domains)).
 - Box geometry now runs through the dev runner too (`box_static_diffusion` is checked by vcell-fenics *and*
   fvsolver against the same `u*`); add a **spatially-varying** mbsolver case once per-node sampling is
   available, to close the loop on all three sharing one case.

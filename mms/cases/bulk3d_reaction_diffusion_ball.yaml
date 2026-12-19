@@ -1,0 +1,42 @@
+name: bulk3d_reaction_diffusion_ball
+description: >
+  3D fixed-domain reaction–diffusion on a ball (matrix row 1): bulk3d_reaction_diffusion_box's manufactured
+  solution, source and decay (c* = e^(−t)·(2 + sin x·cos y·cos z), D = 0.1, −0.5 c) on the unit ball, with the
+  time-dependent Dirichlet c* on its membrane. The ball is the runner's own 3D analytic realization (`realize`)
+  at base_h = 0.2 (the sphere marched, re-meshed by Netgen, its vertices projected onto the exact sphere), then
+  NESTED: uniformly refined, the new sphere nodes snapped onto it. Netgen re-meshing per h does not measure the
+  order: its graded volume fill leaves interior cells 2–4× h that shrink unevenly (re-meshed sweep at h = 0.2 /
+  0.14 / 0.1 / 0.07: L∞ order 0.99 by the method of lines, per level 0.62 / 1.48 / 0.90). The base level itself
+  (interior edges up to 0.72) is pre-asymptotic: nested h = 0.2 / 0.1 / 0.05 gave L∞ 4.69e-3 / 3.01e-3 / 9.79e-4
+  (method of lines, per-level 0.64 / 1.62; L2 1.97e-3 / 1.12e-3 / 3.06e-4) and 9.78e-3 / 4.83e-3 / 1.36e-3
+  (backward Euler, 1.02 / 1.83), so the gate sweeps the two refined levels. Backward Euler refines dt = 0.5 h²;
+  the method of lines runs at `mol_rtol: 1e-9` with a small startup step. Measured 2026-12-18.
+harness: bulk
+dim: 3
+geometry: {kind: ball, radius: 1.0, base_h: 0.2, volume_subdomain: cyto, outside: ec, boundary: pm}
+exact: {c: "np.exp(-t)*(2 + np.sin(x)*np.cos(y)*np.cos(z))"}
+t_final: 0.5
+resolutions_h: [0.1, 0.05]  # nested from base_h 0.2 (pre-asymptotic, see the description)
+expected_order_h: 2.0
+mol_rtol: 1.0e-9
+mol_dt_initial: 1.0e-6
+applicable_solvers: [fenics-be, fenics-mol]
+params: {D: 0.1, k: 0.5}
+math: |
+  math_description:
+    geometry: ball
+    subdomains:
+      - { name: cyto, kind: volume }
+    variables:
+      - { name: c, subdomain: cyto }
+    equations:
+      - template: bulk_radv_diff
+        variable: c
+        subdomain: cyto
+        temporality: time_dependent
+        terms:
+          diffusion: "0.1"
+          source: "-0.5*c - exp(-sim.t)*(1 + 0.2*sin(geom.x[0])*cos(geom.x[1])*cos(geom.x[2]))"
+        initial_condition: "2 + sin(geom.x[0])*cos(geom.x[1])*cos(geom.x[2])"
+    boundary_conditions:
+      - { kind: dirichlet, variable: c, boundary: pm, expression: "exp(-sim.t)*(2 + sin(geom.x[0])*cos(geom.x[1])*cos(geom.x[2]))" }
