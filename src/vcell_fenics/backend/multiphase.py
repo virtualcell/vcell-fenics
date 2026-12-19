@@ -36,16 +36,16 @@ single-phase slip solve (the drag is the only coupling).
 from __future__ import annotations
 
 import basix
-import numpy as np
 import ufl
 from dolfinx import fem
 from dolfinx.fem.petsc import LinearProblem
 from dolfinx.mesh import Mesh
 
 from vcell_fenics.backend._typing import UflExpr
-from vcell_fenics.backend.linear_solvers import DIRECT_MUMPS, direct_lu, unique_prefix
+from vcell_fenics.backend.linear_solvers import DIRECT_MUMPS, unique_prefix
 from vcell_fenics.backend.slip import nitsche_normal_slip
-from vcell_fenics.backend.solver_checks import solve_checked
+from vcell_fenics.backend.solver_checks import solve_direct_logged
+from vcell_fenics.backend.stokes import pin_one_pressure_dof
 
 
 def solve_two_phase_overdamped(
@@ -104,9 +104,9 @@ def solve_two_phase_overdamped(
         rhs + rhs_n + rhs_s,
         u=solution,
         petsc_options_prefix=unique_prefix("twophase"),
-        petsc_options=direct_lu(solution.function_space.mesh.comm),
+        petsc_options=dict(DIRECT_MUMPS),  # MUMPS for every force-balance direct solve (ADR 031 d2, ADR 032 d3.2)
     )
-    solve_checked(problem, "the two-phase overdamped solve")
+    solve_direct_logged(problem, "the two-phase overdamped solve")
     return solution.sub(0).collapse(), solution.sub(1).collapse()
 
 
@@ -183,8 +183,7 @@ def solve_two_phase_stokes(
         a += (-traction_v * w_dot_n + theta * traction_w * v_dot_n + nu * penalty * v_dot_n * w_dot_n) * ds
         rhs += (theta * traction_w * g + nu * penalty * g * w_dot_n) * ds
 
-    _, pressure_to_mixed = W.sub(2).collapse()
-    bc_pressure = fem.dirichletbc(fem.Function(W), np.array([pressure_to_mixed[0]], dtype=np.int32))
+    bc_pressure = pin_one_pressure_dof(W, 2)  # the same node at any rank count (ADR 032 decision 4)
 
     solution = fem.Function(W)
     problem = LinearProblem(
@@ -195,7 +194,7 @@ def solve_two_phase_stokes(
         petsc_options_prefix=unique_prefix("twophasestokes"),
         petsc_options=dict(DIRECT_MUMPS),
     )
-    solve_checked(problem, "the two-phase Stokes solve")
+    solve_direct_logged(problem, "the two-phase Stokes solve")
     return solution.sub(0).collapse(), solution.sub(1).collapse(), solution.sub(2).collapse()
 
 
@@ -258,5 +257,5 @@ def solve_two_phase_stokes_surface_tension(
         petsc_options_prefix=unique_prefix("twophasetension"),
         petsc_options=dict(DIRECT_MUMPS),
     )
-    solve_checked(problem, "the two-phase Stokes solve (surface tension)")
+    solve_direct_logged(problem, "the two-phase Stokes solve (surface tension)")
     return solution.sub(0).collapse(), solution.sub(1).collapse(), solution.sub(2).collapse()

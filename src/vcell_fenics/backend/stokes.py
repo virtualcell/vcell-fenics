@@ -31,12 +31,18 @@ on a piecewise-linear boundary where the pointwise curvature is undefined.
 
 Under all-Dirichlet velocity the pressure is determined only up to a constant, so one
 pressure dof is pinned to remove that null space (the field is physical up to the
-constant). The saddle-point matrix is indefinite, so a direct LU with a pivoting solver
-(MUMPS) is used rather than the plain LU that suffices for the positive-definite solves.
+constant); `pin_one_pressure_dof` pins the same node at any rank count. The saddle-point
+matrix is indefinite, so a direct LU with a pivoting solver (MUMPS) is used rather than the
+plain LU that suffices for the positive-definite solves; each solve logs its size, wall time
+and MUMPS memory (`solve_direct_logged`, ADR 032 decision 3.2).
+
+Every function here is written in the mesh's dimension.
 
 Verified (`tests/test_backend_stokes.py`): a manufactured solution — a div-free quadratic
 velocity (exact in P2) and a linear pressure (exact in P1) — is recovered to round-off,
-and `∇·u` is zero to round-off.
+and `∇·u` is zero to round-off. In 3D (`tests/test_stokes_3d.py`, ADR 032 M2): the
+Dirichlet and Nitsche-slip variants at their design orders on the unit cube, and on two
+ranks node by node as on one.
 """
 
 from __future__ import annotations
@@ -47,10 +53,43 @@ import ufl
 from dolfinx import fem
 from dolfinx.fem.petsc import LinearProblem
 from dolfinx.mesh import Mesh, exterior_facet_indices
+from mpi4py import MPI
 
 from vcell_fenics.backend._typing import UflExpr
 from vcell_fenics.backend.linear_solvers import DIRECT_MUMPS, unique_prefix
-from vcell_fenics.backend.solver_checks import solve_checked
+from vcell_fenics.backend.solver_checks import solve_direct_logged
+
+
+def pin_one_pressure_dof(W: fem.FunctionSpace, pressure: int) -> fem.DirichletBC:
+    """A zero Dirichlet condition on **one** pressure dof of the mixed space `W` (its sub-space `pressure`, a Lagrange
+    pressure), the same one at any rank count (ADR 032 decision 4 (a)).
+
+    The pressure under a velocity condition on the whole boundary is defined up to a constant; pinning one dof fixes
+    it. The dof is the one at the lexicographically smallest node (by x, then y, then z) over the whole mesh, so it
+    depends on the mesh and not on its partition: one rank and several pin the same node and give the same pressure.
+    Every rank that holds that dof, as owner or as ghost, marks it (DOLFINx zeroes a constrained row and column in each
+    rank's cell matrices, so a ghost copy left unmarked would add its cells' entries to the pinned row). A rank that
+    does not hold it passes no dof.
+
+    This replaced a pin at each rank's first local pressure dof, which on n ranks pinned n different dofs and so
+    dropped n − 1 continuity equations that are not redundant (ADR 032 X2: on two ranks the pressure error of the 3D
+    manufactured solution moved from 2.054e-2 to 2.075e-2)."""
+
+    space, to_mixed = W.sub(pressure).collapse()
+    comm = space.mesh.comm
+    # The dof coordinates are computed cell by cell, so a node's coordinates carry round-off (~1e-17) that depends on
+    # the cell and hence on the partition (measured: with exact comparison, one rank and two pinned different nodes).
+    # They are compared as integers on a grid of 1e-9 of the mesh's extent.
+    coords = space.tabulate_dof_coordinates()
+    extent = space.mesh.geometry.x.max(axis=0) - space.mesh.geometry.x.min(axis=0)
+    grid = 1e-9 * float(comm.allreduce(float(extent.max()), op=MPI.MAX))
+    keys = np.round(coords / grid).astype(np.int64)
+    owned = keys[: space.dofmap.index_map.size_local]
+    local_min = tuple(int(k) for k in owned[np.lexsort(owned.T[::-1])[0]]) if len(owned) else None
+    candidates = [c for c in comm.allgather(local_min) if c is not None]
+    held = np.flatnonzero(np.all(keys == np.array(min(candidates)), axis=1))
+    dofs = np.sort(np.asarray(to_mixed, dtype=np.int32)[held])
+    return fem.dirichletbc(fem.Function(W), dofs)
 
 
 def solve_incompressible_stokes(
@@ -93,9 +132,7 @@ def solve_incompressible_stokes(
     )
 
     # Pin one pressure dof to 0 — the pressure is otherwise only determined up to a constant.
-    _, pressure_to_mixed = W.sub(1).collapse()
-    pin = np.array([pressure_to_mixed[0]], dtype=np.int32)
-    bc_pressure = fem.dirichletbc(fem.Function(W), pin)
+    bc_pressure = pin_one_pressure_dof(W, 1)
 
     solution = fem.Function(W)
     problem = LinearProblem(
@@ -107,7 +144,7 @@ def solve_incompressible_stokes(
         # Saddle-point system is indefinite ⇒ a pivoting direct factorisation (MUMPS).
         petsc_options=dict(DIRECT_MUMPS),
     )
-    solve_checked(problem, "the Stokes solve")
+    solve_direct_logged(problem, "the Stokes solve")
     return solution.sub(0).collapse(), solution.sub(1).collapse()
 
 
@@ -167,8 +204,7 @@ def solve_incompressible_stokes_slip(
     rhs += (theta * traction_v * normal_velocity + penalty * normal_velocity * v_n) * ds
 
     # Pin one pressure dof — the normal-velocity BC does not fix the pressure constant.
-    _, pressure_to_mixed = W.sub(1).collapse()
-    bc_pressure = fem.dirichletbc(fem.Function(W), np.array([pressure_to_mixed[0]], dtype=np.int32))
+    bc_pressure = pin_one_pressure_dof(W, 1)
 
     solution = fem.Function(W)
     problem = LinearProblem(
@@ -179,7 +215,7 @@ def solve_incompressible_stokes_slip(
         petsc_options_prefix=unique_prefix("stokesslip"),
         petsc_options=dict(DIRECT_MUMPS),
     )
-    solve_checked(problem, "the Stokes solve (normal slip)")
+    solve_direct_logged(problem, "the Stokes solve (normal slip)")
     return solution.sub(0).collapse(), solution.sub(1).collapse()
 
 
@@ -236,7 +272,7 @@ def solve_incompressible_stokes_traction(
         petsc_options_prefix=unique_prefix("stokestraction"),
         petsc_options=dict(DIRECT_MUMPS),
     )
-    solve_checked(problem, "the Stokes solve (traction)")
+    solve_direct_logged(problem, "the Stokes solve (traction)")
     return solution.sub(0).collapse(), solution.sub(1).collapse()
 
 
@@ -299,5 +335,5 @@ def solve_incompressible_stokes_surface_tension(
         petsc_options_prefix=unique_prefix("stokestension"),
         petsc_options=dict(DIRECT_MUMPS),
     )
-    solve_checked(problem, "the Stokes solve (surface tension)")
+    solve_direct_logged(problem, "the Stokes solve (surface tension)")
     return solution.sub(0).collapse(), solution.sub(1).collapse()

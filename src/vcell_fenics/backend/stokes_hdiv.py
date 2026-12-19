@@ -23,8 +23,12 @@ velocity (now strong); everything else (the saddle-point MUMPS solve, the screen
 over.
 
 Verified (`tests/test_backend_stokes_hdiv.py`): `∇·u` is zero to round-off on a *moving*
-boundary at every `h` (where Taylor–Hood leaked 3%), and the fluid genuinely slips. No
-manufactured-solution test exists for this element yet.
+boundary at every `h` (where Taylor–Hood leaked 3%), and the fluid genuinely slips. In 3D
+(`tests/test_stokes_3d.py`, ADR 032 M2): a free-slip manufactured flow on the unit cube at
+the design order, `∇·u` and `v·n` at round-off, and two ranks as one node by node (the
+pressure up to its constant). The pressure is not pinned: it is defined up to a constant,
+which MUMPS's factorization of the singular system leaves arbitrary (1e2 to 6e2 measured
+on the unit cube); the velocity is unaffected.
 """
 
 from __future__ import annotations
@@ -38,7 +42,7 @@ from dolfinx.mesh import Mesh, exterior_facet_indices
 
 from vcell_fenics.backend._typing import UflExpr
 from vcell_fenics.backend.linear_solvers import DIRECT_MUMPS, unique_prefix
-from vcell_fenics.backend.solver_checks import solve_checked
+from vcell_fenics.backend.solver_checks import solve_direct_logged
 
 
 def solve_incompressible_stokes_hdiv_slip(
@@ -89,12 +93,13 @@ def solve_incompressible_stokes_hdiv_slip(
     rhs = ufl.inner(forcing if forcing is not None else zero, v) * dx
 
     # Strong slip BC: v·n = boundary_velocity·n on the boundary normal dofs; tangential left free.
-    mesh.topology.create_connectivity(mesh.topology.dim - 1, mesh.topology.dim)
+    fdim = mesh.topology.dim - 1  # facets: edges in 2D, faces in 3D (ADR 032 X3: this was a fixed 1)
+    mesh.topology.create_connectivity(fdim, mesh.topology.dim)
     facets = exterior_facet_indices(mesh.topology)
     velocity_space, _ = W.sub(0).collapse()
     boundary_in_space = fem.Function(velocity_space)
     boundary_in_space.interpolate(boundary_velocity)  # BDM preserves the normal trace
-    boundary_dofs = fem.locate_dofs_topological((W.sub(0), velocity_space), 1, facets)
+    boundary_dofs = fem.locate_dofs_topological((W.sub(0), velocity_space), fdim, facets)
     bc = fem.dirichletbc(boundary_in_space, boundary_dofs, W.sub(0))
 
     solution = fem.Function(W)
@@ -106,5 +111,5 @@ def solve_incompressible_stokes_hdiv_slip(
         petsc_options_prefix=unique_prefix("stokeshdiv"),
         petsc_options=dict(DIRECT_MUMPS),
     )
-    solve_checked(problem, "the H(div) Stokes solve")
+    solve_direct_logged(problem, "the H(div) Stokes solve")
     return solution.sub(0).collapse(), solution.sub(1).collapse()

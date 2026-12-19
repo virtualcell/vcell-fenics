@@ -19,10 +19,17 @@ problem's ``solve()`` and checks it.
 
 A TS (method-of-lines) solve needs none of this: PETSc's ``TSSetErrorIfStepFails`` defaults to true, so a step that
 cannot be taken raises, and its Newton solve rejects a non-finite residual (``DIVERGED_FNORM_NAN``) before that.
+
+`solve_direct_logged` is `solve_checked` for a direct (MUMPS) solve whose cost is to be recorded: it logs, on rank 0
+at INFO level, the system's size, the solve's wall time and MUMPS's memory (ADR 032 decision 3.2, which sets no dof
+threshold and asks instead for the cost of each solve to be visible).
 """
 
 from __future__ import annotations
 
+import logging
+import time
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -99,3 +106,54 @@ def solve_checked(problem: LinearProblem | NonlinearProblem, what: str) -> None:
         check_snes(solver, problem.x, what)
     else:
         check_ksp(solver, problem.x, what)
+
+
+_LOG = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class DirectSolveCost:
+    """The cost of one direct solve, as `solve_direct_logged` logs it.
+
+    `seconds` is the wall time of ``problem.solve()`` (assembly, factorization and the triangular solves; the largest
+    over the ranks). `peak_memory_mb` and `total_memory_mb` are MUMPS's INFOG(21) and INFOG(22): the memory, in
+    millions of bytes, that its factorization actually used on the rank that used the most, and summed over the ranks.
+    Both are `None` when the solve was not a MUMPS factorization."""
+
+    what: str
+    dofs: int
+    seconds: float
+    peak_memory_mb: int | None
+    total_memory_mb: int | None
+
+
+def solve_direct_logged(problem: LinearProblem, what: str) -> DirectSolveCost:
+    """`solve_checked`, then log (rank 0, INFO, logger ``vcell_fenics.backend.solver_checks``) and return its
+    `DirectSolveCost`."""
+
+    comm = problem.x.getComm().tompi4py()
+    start = time.perf_counter()
+    solve_checked(problem, what)
+    elapsed = time.perf_counter() - start
+    seconds = float(comm.allreduce(elapsed, op=MPI.MAX)) if comm.size > 1 else elapsed
+    peak: int | None = None
+    total: int | None = None
+    pc = problem.solver.getPC()
+    if pc.getType() == "lu" and pc.getFactorSolverType() == "mumps":
+        factor = pc.getFactorMatrix()
+        peak, total = int(factor.getMumpsInfog(21)), int(factor.getMumpsInfog(22))
+    cost = DirectSolveCost(
+        what=what, dofs=int(problem.x.getSize()), seconds=seconds, peak_memory_mb=peak, total_memory_mb=total
+    )
+    if comm.rank == 0:
+        _LOG.info(
+            "%s: %d dofs on %d rank(s), %.3g s (assembly + factorization + solve), MUMPS memory %s MB peak per rank, "
+            "%s MB in all",
+            what,
+            cost.dofs,
+            comm.size,
+            seconds,
+            peak,
+            total,
+        )
+    return cost
