@@ -1,7 +1,7 @@
 # ADR 031 — The moving cell in 3D and under MPI
 
 **Date:** 2026-12-18
-**Status:** Proposed, reviewed once (12 findings, 4 major; "Review" at the end, each answered in the note). Asked for by Jim on 2026-12-18: the T9 cell force balance with a moving membrane (ADRs 018–024; the
+**Status:** Accepted (Jim, 2026-12-19): decisions 1–8 as recommended — 2 (iv) (b), MUMPS everywhere for the force balance (2D results change in their last digits: accepted); 3 (b), rigid plus normal node motion; increments 3a–3e with MPI last (3d); the semi-implicit size term not before 3b; the 3D E1 and E3 vectors proposed to vcell-core after 3b passes them here. VCell's routing of 3D T9 models is a question for the VCell side. Reviewed once (12 findings, 4 major; "Review" at the end). Asked for by Jim on 2026-12-18: the T9 cell force balance with a moving membrane (ADRs 018–024; the
 verification matrix's rows 10–12) in 3D and on several processes.
 
 **Would amend:** ADR 018 decision 7's "3D: … A moving 3D run is refused, since there is no 3D partition remesher"
