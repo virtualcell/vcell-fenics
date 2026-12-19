@@ -341,7 +341,7 @@ When the work lands, the cell moves into the matrix with its test.
 | 12 | E4-ZV's criteria beyond its speed, and E4-ZS | `test_vcell_cores_e4_zv_meets_its_criteria`, `…_e4_zs_…` (ZS as a strict xfail) | Partly on main: E4-ZV's speed (`test_step_guard.py`, hard-coded); E4-ZS0 done (#309). The rest on local branch `test/e4-zv-zs-criteria` (`de6962a`, unpushed, no PR) | Oracle: E4-ZV's full criteria |
 | 1, 3, 4 | No 3D manufactured solution for fixed domains; the coupled MMS case ran the older integrator | 3D box and ball, a 3D ball-in-box exchange and receptor binding, and the 2D coupled case on the multi-compartment path (`mms/README.md`, "3D fixed domains") | **Done** 2026-12-18 on branch `mms/3d-fixed` (unpushed): MMS → S for rows 3 and 4, row 1 now also in 3D | — |
 | 4, 5 | No 2D manufactured solution for row 4 on the runner's path; none for row 5 | None | No plan | — |
-| 10–12 | 3D and MPI refused for the cell force balance | [ADR 031](decisions/031-the-moving-cell-in-3d-and-under-mpi.md): row 10 in 3D (3a), rows 11 and 12 in 3D serial (3b, 3c), then MPI in 3D (3d), images after (3e) | Proposed 2026-12-18; not reviewed | 3D and MPI R → ✓ for rows 11, 12 (3D); row 10 3D ~ → ✓ |
+| 10–12 | 3D and MPI refused for the cell force balance | [ADR 031](decisions/031-the-moving-cell-in-3d-and-under-mpi.md): row 10 in 3D (3a), rows 11 and 12 in 3D serial (3b, 3c), then MPI in 3D (3d), images after (3e) | Proposed 2026-12-18; reviewed once | 3D and MPI R → ✓ for rows 11, 12 (3D); row 10 3D ~ → ✓ |
 | 13–15 | 2D only | None | No plan | — |
 
 **Read together:** the planned work deepens the moving partition in 3D (rows 8, 9 and 16; its VCell side has landed)
