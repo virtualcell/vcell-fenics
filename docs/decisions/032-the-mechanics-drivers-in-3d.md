@@ -1,7 +1,7 @@
 # ADR 032 — The mechanics drivers in 3D: unknown motion, Stokes/FSI/multiphase, Cahn–Hilliard
 
 **Date:** 2026-12-19
-**Status:** Proposed, reviewed once (11 findings, 1 high; "Review" at the end). Asked for by Jim on 2026-12-18. The
+**Status:** Accepted (Jim, 2026-12-19, "start on ADR 032": the recommendations as written): mechanics first — M2 (Stokes and multiphase on fixed 3D domains), M3 (moving FSI, isoparametric geometry as the candidate remedy, decided by its first experiment), M4 (unknown motion, BGN surfaces, the receptor by ALE), M1 (Cahn–Hilliard) at any time. Reviewed once (11 findings, 1 high; "Review" at the end). Asked for by Jim on 2026-12-18. The
 verification matrix's rows 13 (unknown motion, curvature forces), 14 (Stokes / FSI / multiphase) and 15
 (Cahn–Hilliard) are 2D only and "driver only" (`docs/overview.md` 147–149). Jim's direction: these are **not**
 deferred. "I will add mechanics to vcell math description when we have a solver." So the solver comes first, and
