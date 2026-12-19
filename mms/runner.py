@@ -276,6 +276,8 @@ def _run_fenics(case: dict[str, Any], solver: str, h: float) -> tuple[float, flo
         return _run_member_transport(case, solver, h)
     if harness == "multi_compartment":
         return _run_multi_compartment(case, solver, h)
+    if harness == "force_balance":
+        return _run_force_balance(case, solver, h)
     geom = _geometry(case, h)
     var = next(iter(case["exact"]))
     dt = _dt_for(case, h)
@@ -655,6 +657,59 @@ def _run_member_transport(case: dict[str, Any], solver: str, h: float) -> tuple[
     var = next(iter(case["exact"]))
     linf, l2_sq = _field_error(result.fields[var], case["exact"][var], t_final)
     return linf, math.sqrt(l2_sq)
+
+
+def _run_force_balance(case: dict[str, Any], solver: str, h: float) -> tuple[float, float]:
+    """The cell force balance (T9) alone, quasi-static: the case's T9 model assembled on its geometry by
+    `assemble_cell_force_balance` (the runner's assembler, the formalism's coefficients) and solved once, its
+    velocity compared with the case's `exact` (one expression per component, under the velocity's name) at the
+    P1 nodes (L∞, the largest component) and in L2 (`‖v − I_h v*‖`). The manufactured velocity is a gradient
+    `v* = ∇ψ` (ADR 031 decision 2 (ii)): the case's `active_stress` cancels the viscous and drag terms in the
+    bulk and its `traction`, written with `geom.normal` (the facet normal), is the exact stress on the members' own
+    polyhedral boundary, so `v*` is the exact solution on the discrete domain and the error is the element's
+    alone. Geometry:
+    `ball_in_box` (3D, nested from `base_h` as the `multi_compartment` harness does) or `disk_in_box` (2D,
+    `realize_multi_compartment` at each h; not snapped, since no geometry error enters)."""
+    from vcell_fenics.backend.cell_force_balance import assemble_cell_force_balance
+    from vcell_fenics.formalism.validator import validate_or_raise
+
+    if solver != "fenics-qs":
+        raise ValueError(f"the force_balance harness solves the quasi-static force balance, not {solver!r}")
+    g = case["geometry"]
+    name = yaml.safe_load(case["math"])["math_description"]["geometry"]
+    if g["kind"] == "ball_in_box":
+        desc = _ball_in_box(g, name, inside=g["cell"], outside=g["outside"], membrane=g["membrane"])
+        geometry = _nested_ball_in_box(g, desc, h) if "base_h" in g else realize_multi_compartment(desc, h=h)
+    elif g["kind"] == "disk_in_box":
+        radius = float(g["radius"])
+        desc = GeometryDescription(
+            name=name,
+            dim=2,
+            extent=(2 * radius + 0.4, 2 * radius + 0.4, 1.0),
+            origin=(-radius - 0.2, -radius - 0.2, 0.0),
+            subvolumes=(
+                SubVolume(name=g["cell"], type="analytic", expression=f"geom.x[0]**2 + geom.x[1]**2 < {radius**2}"),
+                SubVolume(name=g["outside"], type="analytic", expression="1.0"),
+            ),
+            surfaces=(SurfaceClass(name=g["membrane"], inside=g["cell"], outside=g["outside"]),),
+        )
+        geometry = realize_multi_compartment(desc, h=h, compartments={g["cell"]})
+    else:
+        raise NotImplementedError(f"geometry kind {g['kind']!r} not supported by the force_balance harness")
+    md = load_yaml(case["math"])
+    validate_or_raise(md)
+    v = assemble_cell_force_balance(md, geometry).solve(0.0)
+    var = next(iter(case["exact"]))
+    space = v.function_space
+    exact = fem.Function(space)
+    exact.interpolate(lambda p: np.vstack([_eval_exact(c, p.T, 0.0) for c in case["exact"][var]]))
+    n_owned = space.dofmap.index_map.size_local * space.dofmap.index_map_bs
+    linf = float(np.abs(v.x.array[:n_owned] - exact.x.array[:n_owned]).max())
+    error = v - exact
+    l2 = math.sqrt(float(fem.assemble_scalar(fem.form(ufl.inner(error, error) * ufl.dx(domain=space.mesh))).real))
+    cells = space.mesh.topology.index_map(space.mesh.topology.dim).size_local
+    print(f"    h={h}: {cells} cells, L∞ {linf:.3e}, L2 {l2:.3e}", flush=True)
+    return linf, l2
 
 
 def _order(errs: list[float], hs: list[float]) -> float | None:

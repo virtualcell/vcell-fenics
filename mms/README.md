@@ -61,6 +61,15 @@ Each case names the solver family it exercises; the dev runner dispatches on it:
   → order 1.83 (L∞; 1.8 by the earlier backward-Euler path, before 2026-11-17); with the carrier's sign flipped
   the error stays at 2.0. `member_transport_reading` (ADR 021 decision 7): the same, with a diffusion
   `0.1 + 0.01 m` and E4's drift cut-off `(max(0, 1 − m/15) − 1) v` that read the species → order 1.75 (L∞; L² 2.1).
+- **`force_balance`** — the cell force balance (T9) itself, quasi-static (solver `fenics-qs`): the case's T9 model
+  through `assemble_cell_force_balance` and one solve (MUMPS), the velocity compared by component with `exact`'s
+  list. The manufactured velocity is a gradient `v* = ∇ψ` (ADR 031 decision 2 (ii)): an `active_stress` of `geom.x`
+  cancels the viscous and drag terms (`∇·(2η dev ε(∇ψ)) = (4/3)η∇Δψ`, `Δ∇ψ = ∇Δψ`), and a `traction` written with
+  `geom.normal`, the facet normal, is the exact stress on the polyhedral boundary, so `v*` is exact on the discrete
+  domain and only the element's error is measured (not the geometry's, not the tension, a wall or the species).
+  Geometry: `ball_in_box` (3D, nested) or `disk_in_box` (2D, re-meshed). `force_balance3d_symmetric_ball` (the
+  `symmetric` operator with a bulk viscosity) → L∞ 1.68, L² 1.93; `force_balance_laplacian_disk` (`laplacian`) →
+  L∞ 1.61, L² 1.95. Both are cheap and in the default gate.
 - **Transport that reads the species on the single mesh** (`bulk` harness, ADR 021 decision 7):
   `bulk_species_reading_transport_disk`, a diffusion `0.1 + 0.01 c` and a drift `[c/10, 0]` on a fixed disk with
   the exact solution held on the boundary, by the method of lines → order 1.7 (L∞; L² 2.06). With either slot
@@ -99,7 +108,7 @@ is the same either way.
 ```yaml
 name: ...
 description: ...            # what it exercises; note if it exposes a defect
-harness: bulk              # runner dispatch: bulk | membrane | coupled | multi_compartment | unknown_motion | member_transport
+harness: bulk              # runner dispatch: bulk | membrane | coupled | multi_compartment | unknown_motion | member_transport | force_balance
 dim: 2
 geometry: {kind: disk, radius: 1.0, volume_subdomain: cyto, boundary: edge}
 exact: {c: "2 + np.sin(x)*np.cos(y)"}   # u*(x,y,z,t) — numpy-evaluable, for the error norm
@@ -215,6 +224,8 @@ sympy, and on the realized membrane by solving −Δ_Γ w + w = −Δ_Γ R* + R*
 | `coupled3d_exchange_ball_in_box` | 3 | multi_compartment, MOL | 0.1, 0.05 | 1.20e-2, 3.67e-3 | 1.70 (1.83) | 409 s, 2561 s |
 | `membrane3d_receptor_binding_ball_in_box` | 4 | multi_compartment, MOL | 0.1, 0.05 | 6.65e-3, 2.10e-3 | 1.66 (1.90) | 124 s, 695 s |
 | `coupled_two_bulk_diffusion_multi_compartment` (2D) | 3 | multi_compartment, MOL | 0.125, 0.0625, 0.03125 | 6.35e-3, 1.88e-3, 5.42e-4 | 1.78 (2.00) | 18 s, 3 s, 3 s |
+| `force_balance3d_symmetric_ball` | 10 | force_balance, quasi-static | 0.1, 0.05 | 1.10e-2, 3.42e-3 | 1.68 (1.93) | 4 s, 7 s (+14 s base) |
+| `force_balance_laplacian_disk` (2D) | 10 | force_balance, quasi-static | 0.1, 0.05, 0.025 | 1.19e-3, 3.71e-4, 1.28e-4 | 1.61 (1.95) | 10 s, 3 s, 3 s |
 
 Every case expects order 2 (P1: O(h²) in L2, O(h² |log h|) in L∞); the gate reads L∞ and passes at ≥ 1.5. The
 structured box meets 2 in both norms. On the ball the L2 order is 1.83–1.97 and the L∞ order 1.62–1.83, the same
