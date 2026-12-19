@@ -42,6 +42,7 @@ from petsc4py import PETSc
 
 from vcell_fenics.backend._typing import UflExpr
 from vcell_fenics.backend.discrete import DiscreteProblem, QuasiStatic, Term, TermKind
+from vcell_fenics.backend.linear_solvers import DIRECT_MUMPS
 
 ViscousOperator = Literal["symmetric", "laplacian"]
 
@@ -254,7 +255,9 @@ def assemble_force_balance(
     """The T9 force balance as a `DiscreteProblem` with the `QuasiStatic` scheme, on a continuous vector
     Lagrange space of `degree` over the members' mesh (`P1` by default, ADR 018 decision 6), or on `space`.
     `semi_implicit_dt` adds the semi-implicit tension with that `Δt` (held in the problem's `dt`); `conditions`
-    are the walls and membrane velocities. `step()` solves for `v` on the current geometry.
+    are the walls and membrane velocities. `step()` solves for `v` on the current geometry, by MUMPS at every rank
+    count (`DIRECT_MUMPS`, reproducible; ADR 031 decision 2 (iv) (b)): one factorization in serial and in parallel,
+    and 4–8 times faster than PETSc's own LU on a 3D cell (ADR 031 X4).
 
     Every cell of the members' mesh must belong to a member in `member_laws`: a cell with no viscous term would
     make the operator singular."""
@@ -295,4 +298,5 @@ def assemble_force_balance(
         scheme=QuasiStatic(),
         bcs=[c.bc for c in conditions],
         dirichlet_refreshers=tuple((c.value, c.expression) for c in conditions if c.expression is not None),
+        solver_options=DIRECT_MUMPS,
     )

@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import math
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
@@ -751,6 +751,10 @@ class DiscreteProblem:
     # Each species' diffusion coefficient that reads an unknown, in terms of `trial` (as the terms are): the
     # method of lines checks its sign after every accepted step (ADR 021 decision 4, `backend/diffusion_check.py`).
     diffusion_coefficients: tuple[tuple[str, UflExpr], ...] = ()
+    # The PETSc options of the backward-Euler (and quasi-static) solve; None for `direct_lu` on the mesh's
+    # communicator. The cell force balance passes `DIRECT_MUMPS`, one factorization at every rank count (ADR 031
+    # decision 2 (iv) (b)).
+    solver_options: Mapping[str, Any] | None = None
 
     def __post_init__(self) -> None:
         # The backward-Euler `ufl.lhs`/`rhs` split is composed LAZILY (`_compose_backward_euler`), not
@@ -801,7 +805,11 @@ class DiscreteProblem:
                 u=self.unknown,
                 bcs=self.bcs,
                 petsc_options_prefix=unique_prefix("dp"),
-                petsc_options=direct_lu(self.unknown.function_space.mesh.comm),
+                petsc_options=(
+                    direct_lu(self.unknown.function_space.mesh.comm)
+                    if self.solver_options is None
+                    else dict(self.solver_options)
+                ),
             )
         return self._problem
 
