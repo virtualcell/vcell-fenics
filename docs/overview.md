@@ -342,7 +342,7 @@ When the work lands, the cell moves into the matrix with its test.
 | 1, 3, 4 | No 3D manufactured solution for fixed domains; the coupled MMS case ran the older integrator | 3D box and ball, a 3D ball-in-box exchange and receptor binding, and the 2D coupled case on the multi-compartment path (`mms/README.md`, "3D fixed domains") | **Done** 2026-12-18 on branch `mms/3d-fixed` (unpushed): MMS → S for rows 3 and 4, row 1 now also in 3D | — |
 | 4, 5 | No 2D manufactured solution for row 4 on the runner's path; none for row 5 | None | No plan | — |
 | 10–12 | 3D and MPI refused for the cell force balance | None (ADRs 023 and 024 are 2D) | No plan | — |
-| 13–15 | 2D only | None | No plan | — |
+| 13–15 | 2D only; "driver only" | [ADR 032](decisions/032-the-mechanics-drivers-in-3d.md): Cahn–Hilliard in 3D, MPI and through the runner (M1), Stokes/multiphase on fixed 3D domains (M2), FSI moving in 3D (M3), unknown motion with BGN surfaces (M4); the T6 and curvature-motion templates in later formalism notes | Proposed 2026-12-19 | 3D and MPI → ✓ for rows 13–15; row 15 From VCell → ~ |
 
 **Read together:** the planned work deepens the moving partition in 3D (rows 8, 9 and 16; its VCell side has landed)
 and adds one oracle case each to rows 7 (mbsolver) and 12 (vcell-core's E4). Both of those are written but sit on
