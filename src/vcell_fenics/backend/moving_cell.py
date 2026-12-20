@@ -124,11 +124,15 @@ def moving_cell_scope(md: MathDescription, geometry: object, membrane: str) -> M
         return ForceBalanceError(f"MovingCellScope: {reason} (ADR 023 decision 7, ADR 024 decision 6)")
 
     if geometry.parent_mesh.geometry.dim != 2:
-        raise refuse("a moving cell runs in 2D only; 3D is a later stage")
+        # a fixed 3D skeleton with species runs (ADR 031 increment 3a); a moving one does not yet
+        raise refuse("a moving cell runs in 2D only; a moving cell in 3D is ADR 031 increment 3b (3c with species)")
     if geometry.parent_mesh.comm.size > 1:
+        # ADR 031 decision 6: the 2D slide and contact check already run on rank 0; the 2D partition's remesh is
+        # what stays serial (`runner._run_moving_partition`'s `can_remesh`)
         raise refuse(
-            f"a moving cell runs on one process: the slide, the contact check and the remesh are serial, and on "
-            f"{geometry.parent_mesh.comm.size} processes the partition would skip the first two"
+            f"a moving cell runs on one process: the 2D partition does not remesh on {geometry.parent_mesh.comm.size} "
+            f"processes, so the run would stop at its first remesh; a moving cell on several processes is ADR 031 "
+            f"increment 3d (3D)"
         )
     members = eq.members or (eq.subdomain,)
     if len(members) != 1:

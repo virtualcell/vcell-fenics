@@ -1,0 +1,45 @@
+name: force_balance_laplacian_disk
+description: >
+  The 2D twin of force_balance3d_symmetric_ball (ADR 031 decision 2 (ii)), with the `laplacian` operator of
+  Nickaeen et al. 2017 (ADR 019 decision 3). v* = ∇ψ with ψ = sin(x + 0.3)·sin(y + 0.5), so Δψ = −2ψ and the
+  Hessian H has −ψ on its diagonal. With α = 0.5, η_b = 0.25 and a drag ζ = 1, the bulk residual
+  −αΔv − ∇(η_b ∇·v) + ζv − ∇σ_a = ∇(ζψ − (α + η_b)Δψ − σ_a) vanishes for σ_a = 2.5ψ, and the natural condition on
+  the free membrane is t = αHn + η_bΔψ n + σ_a n = 0.5Hn + 2ψn, i.e. t = (1.5ψ n_x + 0.5 H_xy n_y,
+  0.5 H_xy n_x + 1.5ψ n_y) (derived by hand; the order test checks it). The traction reads the facet normal, so v*
+  is exact on the polygonal disk itself and the error is the P1 element's alone; the disk is realized afresh at
+  each h (`realize_multi_compartment`) and not snapped, since no geometry error enters. Solved by MUMPS. h = 0.1 /
+  0.05 / 0.025: L∞ 1.19e-3 / 3.71e-4 / 1.28e-4 (order 1.61; per level 1.68 / 1.54, the re-meshed disk's nodal noise),
+  L2 1.08e-3 / 2.91e-4 / 7.21e-5 (order 1.95); about 16 s. Measured 2026-12-19.
+harness: force_balance
+dim: 2
+geometry: {kind: disk_in_box, radius: 1.0, cell: cell, outside: ec, membrane: pm}
+exact:
+  v:  # by component
+    - "np.cos(x + 0.3)*np.sin(y + 0.5)"
+    - "np.sin(x + 0.3)*np.cos(y + 0.5)"
+resolutions_h: [0.1, 0.05, 0.025]
+expected_order_h: 2.0
+applicable_solvers: [fenics-qs]
+math: |
+  math_description:
+    geometry: disk_in_medium
+    subdomains:
+      - { name: ec, kind: volume }
+      - { name: cell, kind: volume, motion: { kind: unknown, variable: v } }
+      - { name: pm, kind: surface, motion: { kind: unknown, variable: v } }
+    variables:
+      - { name: v, subdomain: cell, type: vector }
+    equations:
+      - template: cell_force_balance
+        variable: v
+        subdomain: cell
+        temporality: steady_state
+        viscous_operator: laplacian
+        volumes:
+          cell: { viscosity: "0.5", bulk_viscosity: "0.25", drag: "1", active_stress: "2.5 * psi" }
+        surfaces:
+          pm:
+            traction: "[1.5 * psi * geom.normal[0] + 0.5 * hxy * geom.normal[1], 0.5 * hxy * geom.normal[0] + 1.5 * psi * geom.normal[1]]"
+    parameters:
+      - { name: psi, expression: "sin(geom.x[0] + 0.3) * sin(geom.x[1] + 0.5)" }
+      - { name: hxy, expression: "cos(geom.x[0] + 0.3) * cos(geom.x[1] + 0.5)" }

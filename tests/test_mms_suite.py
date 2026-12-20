@@ -32,7 +32,13 @@ import runner  # noqa: E402  # the dev MMS runner (mms/runner.py), reached via t
 
 # Fast, static cases stay in the default gate as a tripwire; everything else refines dt ∝ h² (slow) and is
 # integration-only. (Coupled / unknown-motion also have their own faster gate tests in tests/.)
-_FAST = {"box_static_diffusion", "static_bulk_diffusion", "membrane_static_diffusion"}
+_FAST = {
+    "box_static_diffusion",
+    "static_bulk_diffusion",
+    "membrane_static_diffusion",
+    "force_balance_laplacian_disk",  # one quasi-static solve per level: about 16 s for the sweep
+    "force_balance3d_symmetric_ball",  # the same in 3D, two nested levels: about 25 s
+}
 
 # There are NO remaining fenics-MOL xfails. The former holdout — the time-dependent `static_reaction` case
 # (u* = e^{-t}·…, static mesh) — was DIAGNOSED down to two independent, well-understood adaptive-BDF *temporal*

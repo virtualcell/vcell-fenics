@@ -512,6 +512,36 @@ fitted normal for motion. Twelve findings, each answered in the note:
 | 11 | minor | `_check_held` in 3D needs `front_law`, which also selects the corner rule and slide | Decision 4: only the held check is taken into 3D |
 | 12 | minor | Missing: rank-0 memory, the fit and refill costs, the VCell routing question, all images refused | Decision 6 (memory); Not decided (costs, VCell); question 5; decisions 1 and 8, Context (images) |
 
+## Implementation notes (increment 3a, 2026-12-19)
+
+Built on branch `feat/031-3a-force-balance-3d`. Deviations and what the ADR did not settle, only:
+
+- **No refusal had to be lifted.** As Context says, the runner's fixed-skeleton route already ran in 3D; the 3D run
+  with species (decision 2 (i)) passed unchanged. The tractions already read the facet normal (decision 2's (a)); no
+  code changed for it. What 3a adds is the solver and the tests.
+- **MUMPS everywhere** (decision 2 (iv) (b)) is a new optional field on the IR, `DiscreteProblem.solver_options`
+  (`backend/discrete.py`; None keeps `direct_lu`), set to `DIRECT_MUMPS` by `assemble_force_balance`. It is an IR
+  field, so it is named here (CLAUDE.md: an IR change starts as a note). **2D results changed in their last digits**,
+  as accepted: the 2D myosin disk's velocity by 2.2e-15 of its maximum; a material disk relaxing from radius 1.2 to
+  t = 0.5 (20 strides) by 3.6e-15 in area and 1.8e-15 in node position (native LU against MUMPS, measured). The 2D
+  force-balance, moving-cell and step-guard tests (236) pass without any tolerance changed.
+- **The manufactured case** (decision 2 (ii)) is a new `mms/` harness, `force_balance` (solver label `fenics-qs`,
+  quasi-static), with two cases rather than one: 3D with the `symmetric` operator and a bulk viscosity
+  (`force_balance3d_symmetric_ball`), and the 2D twin with the `laplacian` operator (`force_balance_laplacian_disk`),
+  so each operator is checked once. P1 velocity (the runner refuses other degrees for T9). Expected order 2 in L²;
+  measured L² 1.93 (3D, nested h = 0.1 / 0.05) and 1.95 (2D, re-meshed h = 0.1 / 0.05 / 0.025). The suite's gate
+  reads the nodal L∞ order: 1.68 and 1.61, which pass its 1.5 threshold with a thin margin in 2D (the same shortfall
+  the curved cases show, `mms/README.md`). The 3D base level h = 0.2 is pre-asymptotic (L² order 1.59 from it), so
+  the gate sweeps the two refined levels, as the other 3D ball cases do. Both cases take under 30 s and are in the
+  default gate.
+- **Two ranks against one** (decision 2 (iii); decision 6's target): the 3D species run through the CLI, every field
+  node by node to ≤ 2.6e-14 of its scale (asserted 1e-12), totals to rtol 1e-12. The velocity's components are
+  compared against the velocity's maximum, not each its own: `v_y` is only the mesh's asymmetry (the myosin has no
+  gradient in y), and against its own tiny maximum the gap read 0.35. The mesh is small (317 member tetrahedra, 151
+  and 166 per rank).
+- **The refusal messages** now name their increments (decision 8): 3D names 3b (3c with species); the MPI message is
+  corrected as decision 6 says (the 2D partition's remesh is what stays serial) and names 3d.
+
 ## References
 
 - **This repository** at `8766b05`: `backend/moving_cell.py`, `backend/step_guard.py`, `backend/moving_partition.py`,

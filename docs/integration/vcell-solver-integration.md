@@ -435,6 +435,13 @@ subvolumes meet. Design: [ADR 012](../decisions/012-image-geometry-realization.m
 
 Newest first. One entry per landed step or notable finding.
 
+- **2026-12-19** — **ADR 031 increment 3a: the cell force balance (T9) on a fixed 3D skeleton with species, under
+  MPI** (branch `feat/031-3a-force-balance-3d`, stacked on the ADR's branch). The force balance solves by MUMPS at every
+  rank count (`DiscreteProblem.solver_options`; 2D results change by ≤ 3.6e-15). New `mms/` harness `force_balance`:
+  a gradient velocity on a nested 3D ball (`symmetric`, L∞ 1.68, L² 1.93) and its 2D twin (`laplacian`, 1.61, 1.95),
+  both in the default gate. `tests/test_cell_force_balance_3d.py`: a myosin-like species on a held ball through the CLI
+  (∫m kept to 1.6e-15), two ranks against one node by node (≤ 2.6e-14), and a 3D moving cell refused by name
+  (increment 3b). Matrix row 10: 3D and MPI → ✓.
 - **2026-12-18** — **MMS on 3D fixed domains and on the runner's multi-compartment path** (branch `mms/3d-fixed`).
   Harness: geometry kinds `box3d` (structured, through `realize`), `ball` and `ball_in_box` (realized once, then
   nested by uniform refinement with the sphere snapped: Netgen's graded fill does not refine with h), and a

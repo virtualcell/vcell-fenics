@@ -1,0 +1,53 @@
+name: force_balance3d_symmetric_ball
+description: >
+  The cell force balance (T9, matrix row 10) on a fixed 3D ball, its first manufactured case (ADR 031 decision 2
+  (ii)). The velocity is a gradient, v* = ∇ψ with ψ = sin(x + 0.3)·sin(y + 0.5)·sin(z + 0.7), so Δψ = −3ψ, the
+  Hessian H has −ψ on its diagonal, and ∇·(2η dev ε(∇ψ)) = (4/3)η∇Δψ (the 3D deviator). With the `symmetric`
+  operator, η = 0.5, η_b = 0.25 and a drag ζ = 1, the bulk residual −∇·(2η dev ε(v) + η_b(∇·v)I + σ_a I) + ζv
+  vanishes for the active stress σ_a = ζψ − ((4/3)η + η_b)Δψ = 3.75ψ, and the free membrane's natural condition is
+  the traction t = (2η dev ε(v) + η_b(∇·v)I + σ_a I)n = 2η(H + ψI)n + (ζ + 4η)ψn = (H + ψI)n + 3ψn, whose matrix
+  H + ψI has a zero diagonal (derived by hand; the order test checks it). The traction reads `geom.normal`, the
+  facet normal, so v* is the exact solution of the problem on the polyhedral ball itself: the error measured is the
+  P1 element's alone, not the geometry's (ADR 031 decision 2 (ii), "What it does not exercise"). Exercises the
+  viscous (deviatoric and bulk), drag, active-stress and traction terms; the drag holds the rigid motions (no
+  wall). The geometry is `realize_multi_compartment`'s 3D analytic route at base_h = 0.2, NESTED (see
+  coupled3d_exchange_ball_in_box). The base level is pre-asymptotic: h = 0.2 / 0.1 / 0.05 gave L∞ 3.04e-2 /
+  1.10e-2 / 3.42e-3 (per level 1.47 / 1.68) and L2 2.17e-2 / 7.20e-3 / 1.90e-3 (1.59 / 1.93), so the gate sweeps the
+  two refined levels (about 25 s in all; 98,688 tetrahedra in the ball at h = 0.05). Solved by MUMPS (ADR 031
+  decision 2 (iv) (b)). Measured 2026-12-19.
+harness: force_balance
+dim: 3
+geometry: {kind: ball_in_box, radius: 1.0, base_h: 0.2, cell: cell, outside: ec, membrane: pm}
+exact:
+  v:  # by component
+    - "np.cos(x + 0.3)*np.sin(y + 0.5)*np.sin(z + 0.7)"
+    - "np.sin(x + 0.3)*np.cos(y + 0.5)*np.sin(z + 0.7)"
+    - "np.sin(x + 0.3)*np.sin(y + 0.5)*np.cos(z + 0.7)"
+resolutions_h: [0.1, 0.05]  # nested from base_h 0.2 (pre-asymptotic, see the description)
+expected_order_h: 2.0
+applicable_solvers: [fenics-qs]
+math: |
+  math_description:
+    geometry: ball_in_medium
+    subdomains:
+      - { name: ec, kind: volume }
+      - { name: cell, kind: volume, motion: { kind: unknown, variable: v } }
+      - { name: pm, kind: surface, motion: { kind: unknown, variable: v } }
+    variables:
+      - { name: v, subdomain: cell, type: vector }
+    equations:
+      - template: cell_force_balance
+        variable: v
+        subdomain: cell
+        temporality: steady_state
+        viscous_operator: symmetric
+        volumes:
+          cell: { viscosity: "0.5", bulk_viscosity: "0.25", drag: "1", active_stress: "3.75 * psi" }
+        surfaces:
+          pm:
+            traction: "[hxy * geom.normal[1] + hxz * geom.normal[2] + 3 * psi * geom.normal[0], hxy * geom.normal[0] + hyz * geom.normal[2] + 3 * psi * geom.normal[1], hxz * geom.normal[0] + hyz * geom.normal[1] + 3 * psi * geom.normal[2]]"
+    parameters:
+      - { name: psi, expression: "sin(geom.x[0] + 0.3) * sin(geom.x[1] + 0.5) * sin(geom.x[2] + 0.7)" }
+      - { name: hxy, expression: "cos(geom.x[0] + 0.3) * cos(geom.x[1] + 0.5) * sin(geom.x[2] + 0.7)" }
+      - { name: hxz, expression: "cos(geom.x[0] + 0.3) * sin(geom.x[1] + 0.5) * cos(geom.x[2] + 0.7)" }
+      - { name: hyz, expression: "sin(geom.x[0] + 0.3) * cos(geom.x[1] + 0.5) * cos(geom.x[2] + 0.7)" }
