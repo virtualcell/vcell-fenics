@@ -121,7 +121,7 @@ the expected convergence, a manufactured solution where one can be built, and a 
 oracle that fits. This matrix records how far each problem class is from that, **from the tests, not the
 design notes**: a mark means a test, the `mms/` gate or a `cross_validation/` script shows it. It was built on
 2026-12-09 at `22321a0` and updated 2026-12-10 for ADR 025 (accepted, then part 1 built) and 2026-12-12 for ADR 028
-increment 1 (rows 8 and 9), then 2026-12-13 for increment 1 as merged (#293) and the solver checks (#291), 2026-12-14 for ADR 029 (rows 7 and 8), and 2026-12-15 for ADR 028 increment 2b (rows 8, 9 and 16). On 2026-12-17 it was audited cell by cell against the tests at `1dff36d` (0.4.1) and VCell's `master` (`530b564f21`), and corrected where a cell credited a design note, an older integrator or a superseded vcell-core vector. On 2026-12-18 the Tier A tests (branch `test/matrix-tier-a`) moved rows 2, 3, 4, 5 and 6, and the 3D fixed-domain MMS cases (branch `mms/3d-fixed`) moved the MMS cells of rows 3 and 4 to S and, by Jim's decision, the 3D cells of rows 1 and 4 to ✓. On 2026-12-19 ADR 031 increment 3a (branch `feat/031-3a-force-balance-3d`) moved row 10's 3D and MPI cells to ✓. Update it
+increment 1 (rows 8 and 9), then 2026-12-13 for increment 1 as merged (#293) and the solver checks (#291), 2026-12-14 for ADR 029 (rows 7 and 8), and 2026-12-15 for ADR 028 increment 2b (rows 8, 9 and 16). On 2026-12-17 it was audited cell by cell against the tests at `1dff36d` (0.4.1) and VCell's `master` (`530b564f21`), and corrected where a cell credited a design note, an older integrator or a superseded vcell-core vector. On 2026-12-18 the Tier A tests (branch `test/matrix-tier-a`) moved rows 2, 3, 4, 5 and 6, and the 3D fixed-domain MMS cases (branch `mms/3d-fixed`) moved the MMS cells of rows 3 and 4 to S and, by Jim's decision, the 3D cells of rows 1 and 4 to ✓. On 2026-12-19 ADR 031 increment 3a (branch `feat/031-3a-force-balance-3d`) moved row 10's 3D and MPI cells to ✓, and ADR 032 M2 moved row 14's 3D and MPI cells to ~ (fixed domains). Update it
 when a PR changes a cell; the table [after it](#where-the-matrix-is-heading) says which planned work will change which cells.
 
 Codes: ✓ tested · ~ partial · ✗ none found · R refused by name. Conservation: **L** local (nodal moments or
@@ -145,7 +145,7 @@ analytic solution.
 | 11 | T9 moving, no species | ✓ | R | R | ~ | n/a | ✗ | E3 |
 | 12 | T9 moving, with species | ✓ | R | R | ~ | L | ✗ | E4-ZV (speed), E4-ZS0 |
 | 13 | Unknown motion, curvature forces | ✓ | R | ✗ | driver only | G | S | exact |
-| 14 | Stokes / FSI / multiphase | ✓ | ✗ | ✗ | driver only | G | E | exact |
+| 14 | Stokes / FSI / multiphase | ✓ | ~ | ~ | driver only | G | E | exact |
 | 15 | Cahn–Hilliard | ✓ | ✗ | ✗ | driver only | G | ✗ | exact |
 | 16 | Moving boundary on an image geometry | ✓ | ✓ | ✓ | ~ | L | E | rasterized twins (mb refuses images) |
 
@@ -282,7 +282,12 @@ and orders > 1.8 where 2.0–2.1 were measured (`test_moving_partition_3d.py`, `
 13. MMS `unknown_motion_receptor_dilution` (2, backward Euler); curvature flow first order against the exact
     radius. 3D refused.
 14. `test_fsi_stokes_mms.py`, `test_fsi_species_mms.py` (with a dilution negative control), Stokes and multiphase
-    manufactured solutions; all 2D.
+    manufactured solutions in 2D.
+    - **3D and MPI on fixed domains** (ADR 032 M2, `test_stokes_3d.py`): free-slip and Dirichlet manufactured flows
+      on the unit cube. Orders (velocity, pressure): Taylor–Hood Dirichlet 3.01, 3.31; Nitsche slip 3.00, 2.14; the
+      two-phase mixture 2.99, 2.07; H(div) BDM2/DG1 3.25, 1.81 with `∇·u` and `v·n` at ≤ 8e-12. Two ranks against
+      one, node by node, ≤ 1e-11 of each field's max (the H(div) pressure, pinned at one DG dof, ≤ 4.7e-10).
+    - **Partial:** moving FSI (`fsi.py`) is still 2D only (ADR 032 M3), so 3D and MPI are ~.
 15. `test_backend_cahn_hilliard.py` (∫φ conserved, the tanh interface, the dispersion relation, Gibbs–Thomson);
     2D.
 16. ADR 025 part 1 (2D): `test_image_moving_boundary.py`.
@@ -349,7 +354,7 @@ When the work lands, the cell moves into the matrix with its test.
 | 1, 3, 4 | No 3D manufactured solution for fixed domains; the coupled MMS case ran the older integrator | 3D box and ball, a 3D ball-in-box exchange and receptor binding, and the 2D coupled case on the multi-compartment path (`mms/README.md`, "3D fixed domains") | **Done** 2026-12-18 on branch `mms/3d-fixed` (unpushed): MMS → S for rows 3 and 4, row 1 now also in 3D | — |
 | 4, 5 | No 2D manufactured solution for row 4 on the runner's path; none for row 5 | None | No plan | — |
 | 10–12 | 3D and MPI refused for the moving cell | [ADR 031](decisions/031-the-moving-cell-in-3d-and-under-mpi.md): row 10 in 3D (3a), rows 11 and 12 in 3D serial (3b, 3c), then MPI in 3D (3d), images after (3e) | Accepted 2026-12-19. **3a done** (branch `feat/031-3a-force-balance-3d`, unpushed): row 10 3D and MPI ~ → ✓, the force balance's MMS. 3b–3e not started | 3D and MPI R → ✓ for rows 11, 12 (3D) |
-| 13–15 | 2D only; "driver only" | [ADR 032](decisions/032-the-mechanics-drivers-in-3d.md): Stokes/multiphase on fixed 3D domains (M2), FSI moving in 3D on a curved (P2) boundary (M3), unknown motion with BGN surfaces (M4), Cahn–Hilliard in 3D, MPI and through the runner from native YAML (M1, any time); the T6 and curvature-motion templates in later formalism notes | Proposed 2026-12-19; reviewed once | 3D and MPI → ✓ for rows 13–15 |
+| 13–15 | 2D only; "driver only" | [ADR 032](decisions/032-the-mechanics-drivers-in-3d.md): Stokes/multiphase on fixed 3D domains (M2), FSI moving in 3D on a curved (P2) boundary (M3), unknown motion with BGN surfaces (M4), Cahn–Hilliard in 3D, MPI and through the runner from native YAML (M1, any time); the T6 and curvature-motion templates in later formalism notes | Accepted 2026-12-19. M2 built (branch `feat/032-m2-stokes-3d`): row 14 3D and MPI ✗ → ~ | 3D and MPI → ✓ for rows 13–15 |
 
 **Read together:** the planned work deepens the moving partition in 3D (rows 8, 9 and 16; its VCell side has landed)
 and adds one oracle case each to rows 7 (mbsolver) and 12 (vcell-core's E4). Both of those are written but sit on

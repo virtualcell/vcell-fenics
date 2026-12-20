@@ -435,6 +435,18 @@ subvolumes meet. Design: [ADR 012](../decisions/012-image-geometry-realization.m
 
 Newest first. One entry per landed step or notable finding.
 
+- **2026-12-19** — **ADR 032 M2: Stokes and multiphase on fixed 3D domains, and on two ranks** (branch
+  `feat/032-m2-stokes-3d`, stacked on the ADR's branch). These are drivers, not templates, so nothing new is routed.
+  - **The pressure pin.** The pin was per rank and is now one global node, chosen by position
+    (`stokes.pin_one_pressure_dof`). With the old pin, two ranks had tripled the slip and two-phase pressure errors.
+    Now the errors are identical and every field agrees with one rank's node by node to ≤ 9.5e-12.
+  - **H(div) in 3D.** The facet dimension is `tdim − 1`.
+  - **MUMPS and its cost.** Every Stokes and multiphase solve uses MUMPS and logs its dofs, wall time and memory.
+  - **3D orders** (velocity, pressure; `tests/test_stokes_3d.py`): Taylor–Hood Dirichlet 3.01, 3.31; slip 3.00, 2.14;
+    two-phase 2.99, 2.07; H(div) 3.25, 1.81, with `∇·u` at round-off.
+  - **Matrix.** Row 14 3D and MPI ✗ → ~. Moving FSI is still 2D (M3).
+  - **H(div) pressure pinned too** (Jim, 2026-12-19): one DG dof chosen by position and cell; two ranks match one to ≤ 4.7e-10.
+
 - **2026-12-19** — **ADR 031 increment 3a: the cell force balance (T9) on a fixed 3D skeleton with species, under
   MPI** (branch `feat/031-3a-force-balance-3d`, stacked on the ADR's branch). The force balance solves by MUMPS at every
   rank count (`DiscreteProblem.solver_options`; 2D results change by ≤ 3.6e-15). New `mms/` harness `force_balance`:

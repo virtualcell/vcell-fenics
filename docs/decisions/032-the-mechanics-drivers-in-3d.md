@@ -474,6 +474,65 @@ One independent review (2026-12-19) of `56a8149`.
 | 10 | — | Verification additions: the ball's L2 and long-run volume; the ellipsoid's h-convergence and the transfer's local error; the interface width | Decision 5; decision 3.4 defines the width from `δ` |
 | 11 | — | Missing: BGN acknowledgement, Bänsch and the parasitic-current literature, the refusals after each increment, what VCell must add | Decision 6 (ACKNOWLEDGEMENTS in M4 and M3; the refusals column); decision 2 (VCell's side); References |
 
+## Implementation notes
+
+### M2 (2026-12-19, branch `feat/032-m2-stokes-3d`): deviations and findings only
+
+- **The pin (decision 4 (a)) is chosen by position.** `stokes.pin_one_pressure_dof` pins the pressure node that is
+  lexicographically smallest over the whole mesh. The first version compared exact dof coordinates, and one rank and
+  two pinned *different* nodes. The coordinates are tabulated cell by cell and carry partition-dependent round-off
+  (~1e-17) (*measured*). They are now compared as integers on a grid of 1e-9 of the mesh's extent.
+- **Every rank that holds the pinned dof marks it, ghost copies included.** The decision's wording has every other
+  rank pass an empty array. DOLFINx zeroes a constrained row and column in each rank's own cell matrices, so a ghost
+  left unmarked would add its cells' entries to the pinned row (*inferred* from DOLFINx's assembly; not tested
+  separately).
+- **X2 understated the old pin's effect on the slip variants.** At n = 8 on two ranks against one (*measured*):
+  - Dirichlet: the pressure error went from 2.054e-2 to 2.075e-2, as X2 found.
+  - Nitsche slip and the two-phase mixture: the pressure error roughly tripled (7.82e-3 → 2.21e-2 and 7.41e-3 →
+    2.20e-2), and the velocity error rose (1.69e-3 → 1.76e-3 and 1.67e-3 → 1.74e-3).
+  - Node by node, the pressure differed by 0.37–0.92 of its max, and the velocities by up to 1.7e-2.
+  - With the global pin, the errors are identical to four digits, and every field agrees node by node to ≤ 9.5e-12.
+- **MUMPS everywhere in the three modules.** `solve_two_phase_overdamped` moved from `direct_lu` (PETSc's native LU
+  in serial) to `DIRECT_MUMPS`, by ADR 031 decision 2 (iv) (b). Every MUMPS solve in `stokes.py`, `multiphase.py` and
+  `stokes_hdiv.py` now logs its cost through `solver_checks.solve_direct_logged`: dofs, ranks, wall time and MUMPS's
+  INFOG(21)/(22) memory. The time is that of the whole `solve()` (assembly, factorization and solve), not the
+  factorization alone. DOLFINx's `LinearProblem` does not separate them.
+- **The H(div) pressure is pinned too, by Jim's decision (2026-12-19).** Decision 4 did not list it.
+  - **Why:** BDM/DG with a strong `v·n` on the whole boundary leaves the DG pressure's constant free. Unpinned, MUMPS
+    factorized the singular system without complaint, but left a constant of 1e2–6e2 on a field of order 1 (unit cube,
+    n = 4 and 6, *measured*). The constant differed between rank counts.
+  - **How:** the same `pin_one_pressure_dof`, with `per_cell=True`. A DG node has one dof per cell, so the key is the
+    node together with its cell's centroid. Exactly one dof is pinned.
+  - **Two ranks against one, node by node, relative to the field's max** (*measured*):
+    - before, with the constant removed: 2.3e-9 (n = 4) and 6.4e-10 (n = 6);
+    - after, constant included: 9.6e-11 (n = 4) and 4.7e-10 (n = 6). That is still above the other drivers'
+      ≤ 1e-11. The cause is not investigated.
+    - The velocity agrees to 2.2e-12 (n = 4) and 2.6e-12 (n = 6).
+  - **Errors:** unchanged to four digits at every level.
+- **No `mms/` case.** The MMS harness runs formalism math descriptions, and Stokes is not a template (decision 2). The
+  3D orders are `tests/` cases (MMS code **E**).
+
+**Results** (`tests/test_stokes_3d.py`; unit cube, `n`³ × 6 tetrahedra; one process, this Mac):
+
+| driver | levels | velocity order | pressure order | largest level: dofs, wall, MUMPS memory |
+|---|---|---|---|---|
+| Taylor–Hood, Dirichlet (X2's case) | 8, 12, 16 | 3.01 | 3.31 | 112,724; 11.7 s; 2.27 GB |
+| Taylor–Hood, Nitsche slip | 4, 8, 12, 16 | 3.00 | 2.08 (12 → 16) | 112,724; 12.0 s; 2.27 GB |
+| two-phase mixture `[P2, P2, P1]` | 4, 8, 12 | 2.99 | 2.07 | 95,947; 14.1 s; 2.64 GB |
+| H(div) BDM2/DG1 | 4, 6, 8, 10 | 3.22 | 1.87 (8 → 10) | 135,600; 24 s; 3.94 GB |
+
+- **The free-slip manufactured fields:** `U = (sin πx cos πy cos πz, cos πx sin πy cos πz, −2 cos πx cos πy sin πz)`
+  and `V = (sin πx cos πy cos πz, −cos πx sin πy cos πz, 0)`, with `p = cos πx cos πy cos πz`. Both are
+  divergence-free and have zero `u·n` and zero tangential strain on every face, so they are exact free-slip
+  solutions on the cube.
+- **H(div):** `∇·u` ≤ 8e-12 and `v·n` ≤ 3e-15 at every level.
+- **Memory grows faster than the dofs:** 2.3k → 113k dofs takes MUMPS from 11 MB to 2.3 GB. That is decision 3.2's
+  trigger for an iterative solver, in M3's FSI loop.
+
+- **The integration-marked order tests pass under pytest** (`-m integration`, two workers, 59 s).
+
+M2 is stacked on `docs/adr-032-mechanics-drivers-3d` (the ADR's PR).
+
 ## References
 
 - **This repository** at `8766b05`:
