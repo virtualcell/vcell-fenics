@@ -490,7 +490,7 @@ def _prepare_cell_force_balance(model: ModelInput, options: RunOptions, status: 
             raise RunError(
                 f"a cell force balance's moving cell on an image-based geometry (subvolumes {', '.join(images)}) is "
                 "not in scope: one cell moving (vcell-fenics ADRs 023, 024) runs on an analytic geometry; ADR 025's "
-                "image moving boundaries are prescribed fronts"
+                "image moving boundaries are prescribed fronts; a moving cell on an image is ADR 031 increment 3e"
             )
         return _prepare_moving_cell(model, options, status, eq.variable, moving_membrane, moving_cell_scope)
     if options.time_integration != "method_of_lines":

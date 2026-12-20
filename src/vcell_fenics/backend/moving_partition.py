@@ -14,7 +14,10 @@ The multi-compartment solver keeps every compartment and membrane on one parent 
    driver can read the displacement before the mesh moves (ADR 024 decision 3); `advance` is both.
 2. **The slide** (2D, decision 4). The membrane's nodes are slid along the moved membrane, along the periodic
    spline through them, back to the fractions of its length they had when the mesh was built; only the
-   front's normal motion is physical, and the membrane's species are transported relative to the slide.
+   front's normal motion is physical, and the membrane's species are transported relative to the slide. In 3D
+   there is no slide; a moving cell's membrane (``node_motion="rigid_plus_normal"``, vcell-fenics ADR 031 decision 3
+   (b)) keeps its displacement's least-squares rigid part whole and only the normal part of the rest, along the
+   fitted normal: the 3D counterpart of the slide, which discards a reparametrization and keeps the normal motion.
 3. **The parent.** A harmonic extension of that displacement fills the parent's interior, with the box and
    every other membrane held fixed (a membrane without a velocity is static, as in VCell). Every mesh — the
    parent, each compartment's and each membrane's submesh — then takes the same displacement at its coincident
@@ -468,7 +471,11 @@ class MovingPartition:
     A cell force balance's solved velocity (ADR 023 decision 2): `vector_traces` maps it by name to its vector P1
     field on the member's submesh, so the front law's `trace(v)` reads its values at the membrane's nodes, copied
     before each move as a species' trace is. `velocity` replaces the membrane's prescribed velocity: a material
-    membrane, which moves with the member's material, is given `"trace(v)"`."""
+    membrane, which moves with the member's material, is given `"trace(v)"`.
+
+    `node_motion` (3D only; vcell-fenics ADR 031 decision 3): ``"law"`` moves the membrane's nodes by the front law's
+    displacement as it is; ``"rigid_plus_normal"`` (a moving cell, (b)) by its least-squares rigid part plus the
+    normal part of the rest, `d_rigid + ((d − d_rigid)·n_fit) n_fit`, after the midpoint combination."""
 
     def __init__(
         self,
@@ -479,8 +486,12 @@ class MovingPartition:
         traces: Mapping[str, fem.Function],
         vector_traces: Mapping[str, fem.Function] | None = None,
         velocity: str | None = None,
+        node_motion: str = "law",
     ) -> None:
         from vcell_fenics.backend.multi_compartment import MultiCompartmentGeometry
+
+        if node_motion not in ("law", "rigid_plus_normal"):
+            raise ValueError(f"node_motion is 'law' or 'rigid_plus_normal', not {node_motion!r}")
 
         assert isinstance(geometry, MultiCompartmentGeometry)
         self._geometry = geometry
@@ -563,27 +574,33 @@ class MovingPartition:
         self._fractions: np.ndarray | None = None
         self.law: FrontLaw | None = None
         self._held_trace: fem.Function | None = None
+        self._held_name: str | None = None
+        self._rigid_plus_normal = gdim == 3 and node_motion == "rigid_plus_normal"
         front_as_built: np.ndarray | None = None
+        solved = frozenset(vector_traces or {})
+        held = frozenset(
+            name
+            for name in solved
+            if any(
+                isinstance(bc, BCDirichlet)
+                and bc.variable == name
+                and bc.boundary == membrane
+                and _is_zero(parse(bc.expression))
+                for bc in md.boundary_conditions
+            )
+        )
+        classified = front_law(velocity, solved=solved, held=held)
+        if classified is not None and classified.held is not None:
+            # every dimension: a held front's `trace(v)` is checked to be zero (ADR 026 decision 2; in 3D only this
+            # check, ADR 031 decision 4: the classification's corner rule and slide stay 2D)
+            self._held_name = classified.held
+            self._held_trace = trace_symbols[classified.held]
         if gdim == 2:
             self._loop = _FrontLoop(V_m, comm)
             gathered = self._loop.gather(mem_xyz)
             if gathered is not None:
                 front_as_built = gathered[0]
-            solved = frozenset(vector_traces or {})
-            held = frozenset(
-                name
-                for name in solved
-                if any(
-                    isinstance(bc, BCDirichlet)
-                    and bc.variable == name
-                    and bc.boundary == membrane
-                    and _is_zero(parse(bc.expression))
-                    for bc in md.boundary_conditions
-                )
-            )
-            self.law = front_law(velocity, solved=solved, held=held)
-            if self.law is not None and self.law.held is not None:
-                self._held_trace = trace_symbols[self.law.held]
+            self.law = classified
             front_step.note(
                 f"the moving membrane {membrane!r}: "
                 + (
@@ -880,8 +897,8 @@ class MovingPartition:
             copier.copy(on_membrane, source.x.array)
         self._inside_normal.refresh()
         self._normal_copy.copy(self.normal, self._inside_normal.function.x.array)
-        if self._surface is not None and self._reads_normal:  # 3D: the 1-ring quadratic fit's normal (ADR 029)
-            self._surface.fit_normal(self.normal)
+        if self._surface is not None and (self._reads_normal or self._rigid_plus_normal):
+            self._surface.fit_normal(self.normal)  # 3D: the 1-ring quadratic fit's normal (ADR 029)
         self.membrane_velocity.interpolate(self._velocity)
         self._check_held(gdim)
 
@@ -894,7 +911,27 @@ class MovingPartition:
             if midpoint_of is not None:
                 self.membrane_velocity.x.array[:] = 2.0 * self.membrane_velocity.x.array - midpoint_of
             displacement = h * self.membrane_velocity.x.array.reshape((-1, gdim))
+            if self._rigid_plus_normal:  # after the midpoint combination (ADR 031 decision 3 (b))
+                displacement = self.rigid_plus_normal(here, displacement)
         return self._prepare_from(t_end, h, here, displacement, moved_front)
+
+    def rigid_plus_normal(self, here: np.ndarray, displacement: np.ndarray) -> np.ndarray:
+        """The membrane's ``displacement`` (node-major, owned and ghost rows) at its nodes ``here``, kept as its
+        least-squares rigid part plus the normal part of the rest along the fitted normal (vcell-fenics ADR 031
+        decision 3 (b)): `d_rigid + ((d − d_rigid)·n) n`. The rigid fit is decision 5's (`step_guard.rigid_fit`),
+        reduced over the owned rows. Collective; reads `normal` as `prepare` left it (fitted)."""
+
+        from vcell_fenics.backend.step_guard import rigid_fit
+
+        owned = self._front_owned
+        fit = rigid_fit(here[:owned], displacement[:owned], comm=self._comm)
+        rigid = fit.at(here)
+        normal = self.normal.x.array.reshape((-1, self._gdim))
+        length = np.linalg.norm(normal, axis=1, keepdims=True)
+        n = normal / np.where(length > 0.0, length, 1.0)
+        rest = displacement - rigid
+        out: np.ndarray = rigid + np.einsum("ij,ij->i", rest, n)[:, None] * n
+        return out
 
     def _prepare_from(
         self, t_end: float, h: float, here: np.ndarray, displacement: np.ndarray, moved_front: np.ndarray | None
@@ -1041,10 +1078,9 @@ class MovingPartition:
         largest = self._comm.allreduce(largest, op=MPI.MAX)
         scale = self._comm.allreduce(scale, op=MPI.MAX)
         if largest > 1.0e-12 * max(1.0, scale):
-            assert self.law is not None
             raise RuntimeError(
-                f"the moving membrane {self._membrane!r} was classified as a front held at {self.law.held} = 0 "
-                f"(vcell-fenics ADR 026 decision 2), but |trace({self.law.held})| reaches {largest:.3g} on it"
+                f"the moving membrane {self._membrane!r} was classified as a front held at {self._held_name} = 0 "
+                f"(vcell-fenics ADR 026 decision 2), but |trace({self._held_name})| reaches {largest:.3g} on it"
             )
 
     def _front_move(
@@ -1217,6 +1253,17 @@ class MovingPartition:
             self.time.value = time
 
         return restore
+
+    @property
+    def comm(self) -> MPI.Comm:
+        """The partition's communicator."""
+        comm: MPI.Comm = self._comm
+        return comm
+
+    @property
+    def front_owned(self) -> int:
+        """How many of the moving membrane's local nodes (`prepared_front`'s rows) this rank owns: the first ones."""
+        return int(self._front_owned)
 
     def prepared_front(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """The last prepared move on the moving membrane: its nodes where it was prepared, their displacement

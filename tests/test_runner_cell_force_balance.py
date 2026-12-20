@@ -197,7 +197,7 @@ def test_a_moving_cell_on_an_image_geometry_is_refused_before_a_bundle_starts(tm
         (SurfaceClass(name="pm", inside="cell", outside="ec"),),
     )
     model = ModelInput(geometry=image, math=load_dict(raw), source="native")
-    with pytest.raises(RunError, match=r"moving cell on an image-based geometry \(subvolumes cell, ec\) is not in"):
+    with pytest.raises(RunError, match=r"moving cell on an image-based geometry \(subvolumes cell, ec\) is not in.*3e"):
         run_model(model, _options(), tmp_path)
     assert not (tmp_path / "results.fenics").exists()
 

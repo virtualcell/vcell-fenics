@@ -349,13 +349,16 @@ class MultiCompartmentResult:
     solves: int = 0  # force-balance solves (a moving cell: two per stride, ADR 023 decision 3)
 
 
-def _half_move(pending: PendingMove | tuple[float, float] | None) -> tuple[float, float] | None:
-    """A moving cell's pending half-move, its end time and length (ADR 024): it is made on the new mesh by forward
-    Euler (ADR 027 decision 4), so a prescribed front's `PendingMove` (ADR 028 A1) is not one."""
+def _half_move(
+    pending: PendingMove | tuple[float, float] | None, gdim: int
+) -> PendingMove | tuple[float, float] | None:
+    """A moving cell's pending half-move. In 2D its end time and length (ADR 024), made on the new mesh by forward
+    Euler (ADR 027 decision 4), so a `PendingMove` (ADR 028 A1) is not one; in 3D the prepared move, a `PendingMove`
+    (ADR 031 decision 5, which lifts this refusal in 3D only)."""
 
-    if pending is None or isinstance(pending, tuple):
+    if pending is None or isinstance(pending, tuple) or gdim == 3:
         return pending
-    raise TypeError("a moving cell's pending half-move is (end time, length), not a prescribed front's PendingMove")
+    raise TypeError("a 2D moving cell's pending half-move is (end time, length), not a prescribed front's PendingMove")
 
 
 def integrate_multi_compartment(
@@ -468,8 +471,9 @@ def integrate_multi_compartment(
                 output_times=output_times,
                 on_output=on_output,
                 on_progress=on_progress,
-                pending_move=_half_move(pending_move),
+                pending_move=_half_move(pending_move, geometry.parent_mesh.geometry.dim),
                 stop_for_remesh=stop_for_remesh,
+                renew_membrane=renew_membrane,
                 fresh=initial is not None or pending_move is not None or t_start > 0.0,
                 velocity_override=velocity_override,
                 step_guard=step_guard,
@@ -620,6 +624,7 @@ def integrate_multi_compartment(
     stride_v: fem.Function | None = None
     stride_w_membrane: fem.Function | None = None
     if motion_membrane is not None:
+        from vcell_fenics.backend.moving_cell import NODE_MOTION_3D
         from vcell_fenics.backend.moving_partition import MovingPartition
 
         # the front reads the traces of the species beside the moving membrane only: a static subvolume's species
@@ -637,6 +642,7 @@ def integrate_multi_compartment(
                 traces={name: views.function(name) for name in bulk_species},
                 vector_traces={t9.variable: velocity},
                 velocity=f"trace({t9.variable})" if cell_scope.kind == "material" else None,
+                node_motion=NODE_MOTION_3D,
             )
             size_constants += balance.size_constants
             w_cell = fem.Function(motion.parent_velocity.function_space, name="w_cell")
@@ -1226,7 +1232,7 @@ def integrate_multi_compartment(
                 output_times=output_times,
                 on_output=on_output,
                 on_progress=on_progress,
-                pending_move=_half_move(pending_move),
+                pending_move=_half_move(pending_move, geometry.parent_mesh.geometry.dim),
                 stop_for_remesh=stop_for_remesh,
                 fresh=fresh or pending_move is not None or t_start > 0.0,
                 velocity_override=velocity_override,
@@ -1420,15 +1426,17 @@ def _move_a_cell_alone(
     output_times: Sequence[float],
     on_output: Callable[[float, dict[str, fem.Function]], None] | None,
     on_progress: Callable[[float], None] | None,
-    pending_move: tuple[float, float] | None,
+    pending_move: PendingMove | tuple[float, float] | None,
     stop_for_remesh: bool,
     fresh: bool,
     velocity_override: Callable[[float, fem.Function], None] | None,
     step_guard: Any = None,
+    renew_membrane: bool = False,
 ) -> MultiCompartmentResult:
     """A moving cell with no species (ADR 023; ADR 024 decision 1): the force balance and the moving partition, and
     the moving cell's strides with no state vector, integrator, mass or transport forms."""
 
+    from vcell_fenics.backend import moving_cell
     from vcell_fenics.backend.cell_force_balance import (
         assemble_cell_force_balance,
         build_members_mesh,
@@ -1449,7 +1457,10 @@ def _move_a_cell_alone(
         traces={},
         vector_traces={eq.variable: balance.velocity},
         velocity=f"trace({eq.variable})" if scope.kind == "material" else None,
+        node_motion=moving_cell.NODE_MOTION_3D,  # 3D only (ADR 031 decision 3 (b)); read here, so a test can set it
     )
+    # 3D: a driver whose remesh renews the moving membrane is asked for one when it degrades (ADR 028 increment 2b)
+    motion.remesh_membrane = stop_for_remesh and renew_membrane
     size_constants = [*motion.size_constants, *balance.size_constants]
     surface_tags = {name: m.facet_tag for name, m in geometry.membranes.items()}
 
