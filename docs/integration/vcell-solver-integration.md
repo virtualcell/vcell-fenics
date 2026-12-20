@@ -435,6 +435,18 @@ subvolumes meet. Design: [ADR 012](../decisions/012-image-geometry-realization.m
 
 Newest first. One entry per landed step or notable finding.
 
+- **2026-12-20** — **ADR 031 increment 3b: one cell moving in 3D with no species on it, one process** (branch
+  `feat/031-3b-moving-cell-3d`). `moving_cell_scope` lifts its 3D refusal for a cell with no species; species (3c),
+  several processes (3d) and images (3e) stay refused by name. The membrane moves on ADR 028's partition, renewed when
+  it degrades; its nodes take the rigid part of their displacement plus the normal part of the rest (decision 3 (b));
+  the held-front check runs in 3D. A 3D stride judges `D₂` before asking for a remesh and carries the prepared move
+  across it (ADR 028 A1 (a′)); 2D keeps its order. The guard removes six rigid modes, its estimate written
+  collectively. Measured (`tests/test_moving_cell_3d.py`): E3-3D second order in Δt (2.22 ZV, 2.77 ZS), within 1.6e-3
+  of its exact ODE at h = 0.3; ZV guarded at Δt = 0.1 (`λ̂` 27.3); a translating ball exact to 1.3e-15 through a
+  refill; a turning ball 2.77e-3 against the midpoint rule's 2.53e-3 through 8 refills. Cost about 1 s a stride at
+  h = 0.3 (5k tetrahedra). Known flat-geometry errors recorded in the ADR (the Laplace pressure `O(h²)` high, a
+  zero-flux shape current). Matrix row 11: 3D R → ✓.
+
 - **2026-12-19** — **ADR 032 M2: Stokes and multiphase on fixed 3D domains, and on two ranks** (branch
   `feat/032-m2-stokes-3d`, stacked on the ADR's branch). These are drivers, not templates, so nothing new is routed.
   - **The pressure pin.** The pin was per rank and is now one global node, chosen by position

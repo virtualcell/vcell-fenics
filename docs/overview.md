@@ -121,7 +121,7 @@ the expected convergence, a manufactured solution where one can be built, and a 
 oracle that fits. This matrix records how far each problem class is from that, **from the tests, not the
 design notes**: a mark means a test, the `mms/` gate or a `cross_validation/` script shows it. It was built on
 2026-12-09 at `22321a0` and updated 2026-12-10 for ADR 025 (accepted, then part 1 built) and 2026-12-12 for ADR 028
-increment 1 (rows 8 and 9), then 2026-12-13 for increment 1 as merged (#293) and the solver checks (#291), 2026-12-14 for ADR 029 (rows 7 and 8), and 2026-12-15 for ADR 028 increment 2b (rows 8, 9 and 16). On 2026-12-17 it was audited cell by cell against the tests at `1dff36d` (0.4.1) and VCell's `master` (`530b564f21`), and corrected where a cell credited a design note, an older integrator or a superseded vcell-core vector. On 2026-12-18 the Tier A tests (branch `test/matrix-tier-a`) moved rows 2, 3, 4, 5 and 6, and the 3D fixed-domain MMS cases (branch `mms/3d-fixed`) moved the MMS cells of rows 3 and 4 to S and, by Jim's decision, the 3D cells of rows 1 and 4 to ✓. On 2026-12-19 ADR 031 increment 3a (branch `feat/031-3a-force-balance-3d`) moved row 10's 3D and MPI cells to ✓, and ADR 032 M2 moved row 14's 3D and MPI cells to ~ (fixed domains). Update it
+increment 1 (rows 8 and 9), then 2026-12-13 for increment 1 as merged (#293) and the solver checks (#291), 2026-12-14 for ADR 029 (rows 7 and 8), and 2026-12-15 for ADR 028 increment 2b (rows 8, 9 and 16). On 2026-12-17 it was audited cell by cell against the tests at `1dff36d` (0.4.1) and VCell's `master` (`530b564f21`), and corrected where a cell credited a design note, an older integrator or a superseded vcell-core vector. On 2026-12-18 the Tier A tests (branch `test/matrix-tier-a`) moved rows 2, 3, 4, 5 and 6, and the 3D fixed-domain MMS cases (branch `mms/3d-fixed`) moved the MMS cells of rows 3 and 4 to S and, by Jim's decision, the 3D cells of rows 1 and 4 to ✓. On 2026-12-19 ADR 031 increment 3a (branch `feat/031-3a-force-balance-3d`) moved row 10's 3D and MPI cells to ✓, and ADR 032 M2 moved row 14's 3D and MPI cells to ~ (fixed domains). On 2026-12-20 ADR 031 increment 3b (branch `feat/031-3b-moving-cell-3d`) moved row 11's 3D cell to ✓ (one process; MPI stays R). Update it
 when a PR changes a cell; the table [after it](#where-the-matrix-is-heading) says which planned work will change which cells.
 
 Codes: ✓ tested · ~ partial · ✗ none found · R refused by name. Conservation: **L** local (nodal moments or
@@ -142,14 +142,14 @@ analytic solution.
 | 8 | Moving partition, membrane species with dilution | ✓ | ✓ | ✓ | ✓ | L | E | none (mb has no membrane state) |
 | 9 | Remeshing and transfer | ✓ | ✓ | ~ | ✓ | L | E | mb 2D (weak), exact waist 3D |
 | 10 | T9 on a fixed skeleton, with species | ✓ | ✓ | ✓ | ~ | G | S | E2, E4a |
-| 11 | T9 moving, no species | ✓ | R | R | ~ | n/a | ✗ | E3 |
+| 11 | T9 moving, no species | ✓ | ✓ | R | ~ | n/a | ✗ | E3, exact (E3-3D, rigid motions) |
 | 12 | T9 moving, with species | ✓ | R | R | ~ | L | ✗ | E4-ZV (speed), E4-ZS0 |
 | 13 | Unknown motion, curvature forces | ✓ | R | ✗ | driver only | G | S | exact |
 | 14 | Stokes / FSI / multiphase | ✓ | ~ | ~ | driver only | G | E | exact |
 | 15 | Cahn–Hilliard | ✓ | ✗ | ✗ | driver only | G | ✗ | exact |
 | 16 | Moving boundary on an image geometry | ✓ | ✓ | ✓ | ~ | L | E | rasterized twins (mb refuses images) |
 
-Of 16 rows: 2D ✓ 16, 3D ✓ 11, MPI ✓ 8 (three of them moving: rows 7, 8 and 16; in 3D the single-domain path and the
+Of 16 rows: 2D ✓ 16, 3D ✓ 12, MPI ✓ 8 (three of them moving: rows 7, 8 and 16; in 3D the single-domain path and the
 partition, both remeshed on rank 0; in 2D the partition without its remesh; rows 3–5 in 2D and 3D; row 10 in 3D), local conservation 4 (all moving), the MMS
 gate 7 (rows 1, 3, 4 and 10 also in 3D, on fixed domains), a VCell solver (fv or mb) 6, row 9's weakly.
 
@@ -264,7 +264,15 @@ and orders > 1.8 where 2.0–2.1 were measured (`test_moving_partition_3d.py`, `
     ≤ 2.6e-14 of each field's (the velocity's) maximum (asserted 1e-12), totals to rtol 1e-12; MUMPS at both rank
     counts. Not yet tested: the tension, a `dirichlet` wall and the species coupling against a reference value in
     3D (ADR 031 decision 2 (ii), "What it does not exercise").
-11. `test_moving_cell.py` (E3 second order in Δt; E3's exact area). 3D and MPI refused (`moving_cell_scope`).
+11. `test_moving_cell.py` (E3 second order in Δt; E3's exact area). **3D, one process (ADR 031 increment 3b,
+    2026-12-20)**, `test_moving_cell_3d.py`: E3-3D (ZV, ZS on a ball) against its exact volume ODEs, Richardson orders
+    in Δt 2.22 and 2.77 at h = 0.3, the volume within 1.6e-3 and 8.6e-4 of the ODE (7.5e-4, 4.1e-4 at h = 0.2), ZV on
+    its root to 3.4e-10; the step guard in 3D (six rigid modes; ZV at Δt = 0.1 rejected once, `λ̂` 27.3 against 27.8);
+    rigid motions through `velocity_override` and refills with the prepared move pending (ADR 028 A1 (a′)): a
+    translating ball exact to 1.3e-15, a turning ball's radius drift 2.77e-3 against the midpoint rule's 2.53e-3; a
+    material ball with a tension at its discrete equilibrium (the flat geometry's Laplace pressure +0.39 % at h = 0.3,
+    a known error); the CLI route. MPI refused by name (`moving_cell_scope`, increment 3d; tested under
+    `mpiexec -n 2`).
 12. `test_moving_cell_species.py` (PR #276): totals kept to < 1e-11 over moves and across a remesh.
     - **E4-ZV meets vcell-core's speed criterion** (D131: 0.9 ± 25 % over t ∈ [4, 6]) through the CLI at its default
       Δt = 0.25: `test_step_guard.py::test_e4_zv_at_its_default_step_completes_and_meets_d131s_speed` (integration;
@@ -353,7 +361,7 @@ When the work lands, the cell moves into the matrix with its test.
 | 12 | E4-ZV's criteria beyond its speed, and E4-ZS | `test_vcell_cores_e4_zv_meets_its_criteria`, `…_e4_zs_…` (ZS as a strict xfail) | Partly on main: E4-ZV's speed (`test_step_guard.py`, hard-coded); E4-ZS0 done (#309). The rest on local branch `test/e4-zv-zs-criteria` (`de6962a`, unpushed, no PR) | Oracle: E4-ZV's full criteria |
 | 1, 3, 4 | No 3D manufactured solution for fixed domains; the coupled MMS case ran the older integrator | 3D box and ball, a 3D ball-in-box exchange and receptor binding, and the 2D coupled case on the multi-compartment path (`mms/README.md`, "3D fixed domains") | **Done** 2026-12-18 on branch `mms/3d-fixed` (unpushed): MMS → S for rows 3 and 4, row 1 now also in 3D | — |
 | 4, 5 | No 2D manufactured solution for row 4 on the runner's path; none for row 5 | None | No plan | — |
-| 10–12 | 3D and MPI refused for the moving cell | [ADR 031](decisions/031-the-moving-cell-in-3d-and-under-mpi.md): row 10 in 3D (3a), rows 11 and 12 in 3D serial (3b, 3c), then MPI in 3D (3d), images after (3e) | Accepted 2026-12-19. **3a done** (branch `feat/031-3a-force-balance-3d`, unpushed): row 10 3D and MPI ~ → ✓, the force balance's MMS. 3b–3e not started | 3D and MPI R → ✓ for rows 11, 12 (3D) |
+| 10–12 | 3D and MPI refused for the moving cell | [ADR 031](decisions/031-the-moving-cell-in-3d-and-under-mpi.md): row 10 in 3D (3a), rows 11 and 12 in 3D serial (3b, 3c), then MPI in 3D (3d), images after (3e) | Accepted 2026-12-19. **3a done** (branch `feat/031-3a-force-balance-3d`): row 10 3D and MPI ~ → ✓, the force balance's MMS. **3b done** (branch `feat/031-3b-moving-cell-3d`, unpushed): row 11 3D R → ✓, serial. 3c–3e not started | 3D and MPI R → ✓ for rows 11, 12 (3D) |
 | 13–15 | 2D only; "driver only" | [ADR 032](decisions/032-the-mechanics-drivers-in-3d.md): Stokes/multiphase on fixed 3D domains (M2), FSI moving in 3D on a curved (P2) boundary (M3), unknown motion with BGN surfaces (M4), Cahn–Hilliard in 3D, MPI and through the runner from native YAML (M1, any time); the T6 and curvature-motion templates in later formalism notes | Accepted 2026-12-19. M2 built (branch `feat/032-m2-stokes-3d`): row 14 3D and MPI ✗ → ~ | 3D and MPI → ✓ for rows 13–15 |
 
 **Read together:** the planned work deepens the moving partition in 3D (rows 8, 9 and 16; its VCell side has landed)
