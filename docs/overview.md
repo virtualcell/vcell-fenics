@@ -269,7 +269,7 @@ and orders > 1.8 where 2.0–2.1 were measured (`test_moving_partition_3d.py`, `
     in Δt 2.22 and 2.77 at h = 0.3, the volume within 1.6e-3 and 8.6e-4 of the ODE (7.5e-4, 4.1e-4 at h = 0.2), ZV on
     its root to 3.4e-10; the step guard in 3D (six rigid modes; ZV at Δt = 0.1 rejected once, `λ̂` 27.3 against 27.8);
     rigid motions through `velocity_override` and refills with the prepared move pending (ADR 028 A1 (a′)): a
-    translating ball exact to 1.3e-15, a turning ball's radius drift 2.77e-3 against the midpoint rule's 2.53e-3; a
+    translating ball exact to 1.3e-15, a turning ball's radius drift 2.534e-3, the midpoint rule's own to four digits; a
     material ball with a tension at its discrete equilibrium (the flat geometry's Laplace pressure +0.39 % at h = 0.3,
     a known error); the CLI route. MPI refused by name (`moving_cell_scope`, increment 3d; tested under
     `mpiexec -n 2`).

@@ -560,11 +560,29 @@ not settle, only:
   `MovingPartition.remesh_membrane`, so a degraded 3D membrane would have stopped (`MembraneDegraded`) rather than
   asked for a renewal. It takes `renew_membrane` (the runner passes it in 3D, as for a prescribed front);
   `integrate_moving_cell` gained the same argument.
-- **Decision 3 (b)** is `MovingPartition(node_motion="rigid_plus_normal")`, in 3D only, applied after the midpoint
-  combination; `membrane_velocity` stays the law's (it is `F₁` for the midpoint rule), only the displacement is
-  projected, as the 2D slide does. The rigid fit is decision 5's (`step_guard.rigid_fit`), so one function serves
-  both. The normal is fitted at every evaluation when (b) is on, whether or not the law reads `geom.normal`.
-  `moving_cell.NODE_MOTION_3D` selects it (``"law"`` is (a), kept for the measurement).
+- **Decision 3 (b)** is `MovingPartition(node_motion="rigid_plus_normal")`, in 3D only. The rigid fit is decision
+  5's (`step_guard.rigid_fit`), so one function serves both. The normal is fitted at every evaluation when (b) is on,
+  whether or not the law reads `geom.normal`. `moving_cell.NODE_MOTION_3D` selects it (``"law"`` is (a), kept for the
+  measurement).
+  - **How it meets the midpoint rule (fixed after review).** As first built, the raw velocities were combined and the
+    combination projected, `D₂ = P₂((Δt/2)(2F₂ − F₁))` with `D₁ = P₁((Δt/2)F₁)`. The stride then moved by
+    `Δt·P₂F₂ + (Δt/2)(P₁ − P₂)F₁`, and `P₁ − P₂ = O(Δt)` wherever the flow slides along a membrane whose normal turns
+    (a review finding, derived): a first-order stride. Measured on a pure strain `v = diag(0.6, 0.1, −0.4)·x` on a
+    ball (h = 0.3, t = 0.5, Δt = 0.1 … 0.0125): Richardson order of `∫x²/∫z²` 0.73 and 0.88, of the volume 1.00.
+    Now the combination is made in projected displacements, `D₂ = Δt·P₂(F₂) − D₁`: orders 1.97 and 1.99 (volume 2.09,
+    2.05). The earlier tests had not seen it: every one applied `P` to a field it leaves unchanged (rigid motions, E3's
+    radial laws). `tests/test_moving_cell_3d.py::test_a_sliding_strain_flow_is_second_order_in_dt` is the
+    discriminating test; it also asserts the nodes stay within 1e-2 of the exact ellipsoid (7.2e-3 with the fitted
+    normal, 1.25e-2 with the unfitted area-weighted one, measured; the projection is even in the normal, so a flipped
+    sign cannot show and needs no test).
+  - **Which velocity each consumer reads.** `membrane_velocity` holds the law's velocity at the evaluation (`F₁`,
+    then `F₂`, raw, uncombined): `_check_held`, `_check_finite` and the next half's `midpoint_source` read it in law
+    mode only. `membrane_mesh_velocity` is the projected displacement over the half-move; under (b) the stride's
+    second half reads it as `midpoint_source` (`D₁/(Δt/2)`), and the pending move and the guard read the projected
+    displacements (`pending`, `prepared_front`). The bulk's mesh velocity `w` is `parent_velocity`, the extension of the
+    projected displacement; 3c's species will move by `carrier − w` with the carrier the solved `v` in the bulk, not
+    `membrane_velocity` (no membrane species is in scope). In 2D `membrane_velocity` is still the corner-corrected
+    combination `2F₂ − F₁`, as before.
   - **The measurement decision 3 asked for, its renewal half** (no species, so the uniform-concentration half waits
     for 3c): a material sphere (radius 0.5, h = 0.15, Δt = 0.05) in the tangential flow `(−xz, −yz, x² + y²)`,
     converging on its north pole. (a) needed a renewal at t = 1.8, which stopped by name (`MembraneRemeshTooCoarse`,
@@ -579,14 +597,17 @@ not settle, only:
   used (`_held_trace`, checked by `_check_held`, whose message no longer reads `self.law`); the corner rule and the
   slide stay 2D. **A compressing 3D front** needed no code: its stops are ADR 028's (`FrontCannotAdvance` on a fresh
   mesh's first move, the renewal's stops, contact). No 3D cusp is tested in 3b (E4-ZV-3D needs species, 3c).
+- **`Estimate.position` with nothing to estimate** (a zero denominator) is `()`, as on `main`; a first build of 3b
+  returned the largest node there (the review's nit, restored).
 - **The guard's estimate is written collectively** (decision 6): owned rows only, every sum reduced, `ds_min` a MIN,
   the place a MAXLOC (an allgather), the non-finite check reduced, rank 0's `ẑ` and flag broadcast; the rigid fit is
   reduced and rank 0's broadcast too. It runs on one process here (the MPI refusal stands); tested on two ranks in 3d.
 - **Measured** (one process; `test_moving_cell_3d.py`'s docstring has the list):
   - E1-3D's geometry, translating through a refill with a pending move: every membrane node within 1.3e-15 of
     `x₀ + VX·t`, the volume within 4e-16.
-  - The turning ball (ADR 028's rotating sphere on this path, h = 0.15, ω = 3, Δt = 0.05, t = 2): 8 refills, 6 with a
-    pending move, no renewal; radius drift 2.77e-3 against the midpoint rule's own 2.53e-3. The forward-Euler half
+  - The turning ball (ADR 028's rotating sphere on this path, h = 0.15, ω = 3, Δt = 0.05, t = 2): 8 refills, 3 with a
+    pending move, no renewal; radius drift 2.534e-3, the midpoint rule's own `(1 + θ⁴/4)^{20} − 1` to four digits
+    (2.77e-3 with 6 pending before the review's fix). The forward-Euler half
     had added `θ²/4` per pending remesh (A1: 2.5–4.8 %).
   - E3-3D at h = 0.3, over t ≤ 0.05: Richardson orders in `Δt` 2.22 (ZV) and 2.77 (ZS); the volume within 1.6e-3
     (ZV) and 8.6e-4 (ZS) of the exact ODE at the finest `Δt`, 7.5e-4 and 4.1e-4 at h = 0.2 (the fitted normal's and

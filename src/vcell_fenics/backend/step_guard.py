@@ -234,7 +234,8 @@ def estimate(
     if parallel:
         place = max(comm.allgather(place), key=lambda item: item[0])  # MAXLOC, the lowest rank on a tie
         z, flag = comm.bcast((z, flag), root=0)
-    return Estimate(z, flag, place[1])
+    # no motion to estimate (a zero denominator): no place, as before ADR 031 (the 3b review)
+    return Estimate(z, flag, place[1] if denominator > 0.0 else ())
 
 
 Verdict = Literal["accept", "reject", "redo"]

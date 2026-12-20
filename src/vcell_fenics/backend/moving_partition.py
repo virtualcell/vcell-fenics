@@ -907,13 +907,33 @@ class MovingPartition:
         moved_front: np.ndarray | None = None
         if self._loop is not None:
             displacement, moved_front = self._front_move(here, h, midpoint_of)
+        elif self._rigid_plus_normal:
+            # ADR 031 decision 3 (b), combined in projected displacements (3b review): the stride's whole move is
+            # `Δt·P₂(F₂)`, so `D₂ = 2h·P₂(F₂) − D₁`, with `midpoint_of` the first half's projected mesh velocity
+            # `D₁/h` (`midpoint_source`). Combining the raw velocities and projecting after (`P₂(2hF₂ − hF₁)`) left
+            # `(h/2)(P₁ − P₂)F₁` in the stride, an O(Δt²) local error wherever the flow slides along the membrane
+            # (first order in Δt, measured). `membrane_velocity` stays the law's velocity at this evaluation, `F₂`.
+            velocity = self.membrane_velocity.x.array.reshape((-1, gdim))
+            if midpoint_of is None:
+                displacement = self.rigid_plus_normal(here, h * velocity)
+            else:
+                whole = self.rigid_plus_normal(here, 2.0 * h * velocity)
+                displacement = whole - h * np.asarray(midpoint_of).reshape((-1, gdim))
         else:
             if midpoint_of is not None:
                 self.membrane_velocity.x.array[:] = 2.0 * self.membrane_velocity.x.array - midpoint_of
             displacement = h * self.membrane_velocity.x.array.reshape((-1, gdim))
-            if self._rigid_plus_normal:  # after the midpoint combination (ADR 031 decision 3 (b))
-                displacement = self.rigid_plus_normal(here, displacement)
         return self._prepare_from(t_end, h, here, displacement, moved_front)
+
+    def midpoint_source(self) -> np.ndarray:
+        """What a stride's second half-move combines with (`prepare`'s ``midpoint_of``), read right after the first
+        is prepared: the first half's velocity as `membrane_velocity` holds it (the law's, corrected by the 2D corner
+        rule), or, under 3D rigid-plus-normal node motion, its projected mesh velocity `D₁/h`
+        (`membrane_mesh_velocity`; ADR 031 decision 3 (b), 3b review). A copy."""
+
+        source = self.membrane_mesh_velocity if self._rigid_plus_normal else self.membrane_velocity
+        out: np.ndarray = source.x.array.copy()
+        return out
 
     def rigid_plus_normal(self, here: np.ndarray, displacement: np.ndarray) -> np.ndarray:
         """The membrane's ``displacement`` (node-major, owned and ghost rows) at its nodes ``here``, kept as its

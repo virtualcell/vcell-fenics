@@ -21,8 +21,8 @@ decision 5); the guard removes all six rigid modes (decision 5; its estimate is 
   `test_runner_cell_force_balance.py`).
 
 Measured 2026-12-20 (h = 0.3 unless stated, one process): E1-3D through one remesh, nodes within 1.3e-15 of `VX·t`
-and the volume within 4e-16; the turning ball (h = 0.15, ω = 3, Δt = 0.05, t = 2, 8 remeshes, 6 with a pending move)
-drifts 2.77e-3 in radius against the midpoint rule's own 2.53e-3; E3-3D's Richardson orders over t ≤ 0.05 at Δt =
+and the volume within 4e-16; the turning ball (h = 0.15, ω = 3, Δt = 0.05, t = 2, 8 remeshes, 3 with a pending move)
+drifts 2.534e-3 in radius, the midpoint rule's own to four digits; E3-3D's Richardson orders over t ≤ 0.05 at Δt =
 0.0125/0.00625/0.003125 are 2.22 (ZV) and 2.77 (ZS), its volume within 1.6e-3 (ZV) and 8.6e-4 (ZS) of the ODE at
 t = 0.05 (7.5e-4 and 4.1e-4 at h = 0.2); ZV at Δt = 0.1 is rejected once, `λ̂` = 27.3, and settles to 3.4e-10 of its
 root by t = 1.
@@ -335,8 +335,8 @@ def test_a_translating_ball_moves_exactly_through_a_remesh() -> None:
 def test_a_turning_ball_keeps_its_radius_through_pending_remeshes() -> None:
     """ADR 028's rotating sphere on the moving-cell path (ω = 3 about z, Δt = 0.05, t = 2, h = 0.15): the radius grows
     only by the explicit midpoint rule's `√(1 + θ⁴/4)` per stride; A1 (a′) leaves no step at the pending remeshes,
-    where forward Euler added `θ²/4` per remesh (ADR 028 A1, 2.5–4.8 % by t = 2). Measured 2.77e-3 against the
-    midpoint rule's own 2.53e-3, 8 remeshes, 6 with a pending move, no renewal."""
+    where forward Euler added `θ²/4` per remesh (ADR 028 A1, 2.5–4.8 % by t = 2). Measured 2.534e-3, the
+    midpoint rule's own to four digits, 8 remeshes, 3 with a pending move, no renewal."""
     omega, dt = 3.0, 0.05
     out = _drive(
         _ball(0.5, -1.0, 1.0), 0.15, 2.0, dt, lambda x: np.vstack([-omega * x[1], omega * x[0], np.zeros(x.shape[1])])
@@ -373,6 +373,49 @@ def test_rigid_plus_normal_delays_the_renewal_a_converging_flow_forces() -> None
         )
     assert runs["rigid_plus_normal"]["renewals"] == 0 and runs["rigid_plus_normal"]["stop"] is None
     assert runs["law"]["renewals"] >= 1
+
+
+_STRAIN = np.array([0.6, 0.1, -0.4])  # v = diag(_STRAIN)·x: a pure strain, normal and non-rigid tangential parts
+
+
+def _second_moments(mesh: Any) -> np.ndarray:
+    """`∫ x_i² dV` over a tetrahedral mesh, exactly (a tetrahedron's `vol/20·(Σ xₖ² + (Σ xₖ)²)`)."""
+    n = mesh.topology.index_map(3).size_local
+    p = mesh.geometry.x[np.asarray(mesh.geometry.dofmap)[:n]]
+    volume = np.abs(np.einsum("ij,ij->i", p[:, 1] - p[:, 0], np.cross(p[:, 2] - p[:, 0], p[:, 3] - p[:, 0]))) / 6.0
+    out: np.ndarray = (volume[:, None] * ((p**2).sum(axis=1) + p.sum(axis=1) ** 2)).sum(axis=0) / 20.0
+    return out
+
+
+@pytest.mark.integration
+def test_a_sliding_strain_flow_is_second_order_in_dt() -> None:
+    """The 3b review's finding: a flow with a non-rigid tangential part, `v = diag(0.6, 0.1, −0.4)·x` on a ball
+    (h = 0.3, t = 0.5), turns it into an ellipsoid while its nodes slide. The shape functional `∫x²/∫z²` at Δt = 0.1,
+    0.05, 0.025: Richardson order 1.97 with the midpoint rule combined in projected displacements, `D₂ = Δt·P₂(F₂) −
+    D₁` (measured; 0.73 and 0.88 when the raw velocities were combined and projected after, `P₂(2hF₂ − hF₁)`, a
+    first-order stride). The nodes stay on the exact image of the sphere within 1e-2 (measured 7.2e-3 with the fitted
+    normal, 1.25e-2 with the unfitted area-weighted one; the projection is even in the normal, so its sign cannot
+    matter)."""
+    ratios, levels = [], []
+    for dt in (0.1, 0.05, 0.025):
+        geometry = realize_multi_compartment(_ball(1.0, -2.0, 2.0), h=0.3)
+        ends = _strides(0.5, dt)
+        integrate_moving_cell(
+            load_dict(_MATERIAL),
+            geometry,
+            "pm",
+            t_final=0.5,
+            stride_ends=ends,
+            velocity_override=lambda _t, v: v.interpolate(lambda x: _STRAIN[:, None] * x),
+        )
+        moments = _second_moments(geometry.compartments["cell"].mesh)
+        ratios.append(moments[0] / moments[2])
+        nodes = geometry.membranes["pm"].mesh.geometry.x
+        levels.append(float(np.abs(np.linalg.norm(nodes * np.exp(-_STRAIN * 0.5), axis=1) - 1.0).max()))
+    order = math.log2((ratios[1] - ratios[0]) / (ratios[2] - ratios[1]))
+    print(f"∫x²/∫z² {ratios}: order {order:.3f}; the nodes off the exact ellipsoid {levels}")
+    assert order >= 1.8
+    assert levels[-1] < 1e-2
 
 
 # -- E3-3D (decision 7) -----------------------------------------------------------------------------------------------

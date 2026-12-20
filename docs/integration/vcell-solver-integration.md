@@ -443,7 +443,8 @@ Newest first. One entry per landed step or notable finding.
   across it (ADR 028 A1 (a′)); 2D keeps its order. The guard removes six rigid modes, its estimate written
   collectively. Measured (`tests/test_moving_cell_3d.py`): E3-3D second order in Δt (2.22 ZV, 2.77 ZS), within 1.6e-3
   of its exact ODE at h = 0.3; ZV guarded at Δt = 0.1 (`λ̂` 27.3); a translating ball exact to 1.3e-15 through a
-  refill; a turning ball 2.77e-3 against the midpoint rule's 2.53e-3 through 8 refills. Cost about 1 s a stride at
+  refill; a turning ball 2.534e-3, the midpoint rule's own, through 8 refills. Review fix: the midpoint rule
+  combined in projected displacements (a sliding strain flow: first → second order in Δt). Cost about 1 s a stride at
   h = 0.3 (5k tetrahedra). Known flat-geometry errors recorded in the ADR (the Laplace pressure `O(h²)` high, a
   zero-flux shape current). Matrix row 11: 3D R → ✓.
 

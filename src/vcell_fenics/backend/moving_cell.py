@@ -435,7 +435,7 @@ def stride_moving_cell(
         solved = False
         if not half_move(t, t + half, half):  # step 2: D₁ = (Δt/2)·F(xⁿ, mⁿ, tⁿ)
             return stopped(t)
-        first = motion.membrane_velocity.x.array.copy()
+        first = motion.midpoint_source()  # F₁, or D₁/(Δt/2) under 3D rigid-plus-normal (ADR 031 3b review)
         first_front = motion.prepared_front()
         if species is None and three_d:
             # ADR 031 decision 5: D₂ prepared and judged before the degraded check, so a remesh carries the prepared
