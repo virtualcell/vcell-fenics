@@ -9,7 +9,8 @@ runner routes it to the multi-compartment solver, which strides (ADR 021 decisio
 - `∫m` is kept to round-off at every output (the transport's conservative form, ADR 020 decision 2);
 - two ranks against one, node by node (ADR 031 decision 6: a fixed skeleton has no refill, so the runs stay on the
   same mesh): the force balance is MUMPS at both rank counts (decision 2 (iv) (b));
-- a moving cell in 3D is still refused by name, before a bundle starts (decision 8: increment 3b lifts it).
+- a moving cell in 3D with species is still refused by name, before a bundle starts (decision 8: increment 3b lifted
+  the refusal for a cell with no species, `test_moving_cell_3d.py`; 3c lifts it with species).
 
 The force balance's manufactured case, its order in `h` on a 3D ball, is an `mms/` case
 (`force_balance3d_symmetric_ball`, run by `test_mms_suite.py`).
@@ -121,12 +122,13 @@ def test_a_3d_fixed_skeleton_with_a_species_runs_through_the_cli(tmp_path: Path)
     assert np.abs(bundle.field("cell", "m", 2) - bundle.field("cell", "m", 0)).max() > 1e-3  # m has moved
 
 
-def test_a_moving_cell_in_3d_is_refused_by_name(tmp_path: Path) -> None:
-    """ADR 031 decision 8: 3D moving cells stay refused until increment 3b, by name, before a bundle starts."""
+def test_a_moving_cell_in_3d_with_species_is_refused_by_name(tmp_path: Path) -> None:
+    """ADR 031 decision 8: 3D moving cells with species stay refused until increment 3c, by name, before a bundle
+    starts."""
 
     geometry = load_geometry_yaml(_GEOMETRY)
     realized = realize_multi_compartment(geometry, h=0.5)
-    with pytest.raises(ForceBalanceError, match=r"MovingCellScope: .*3D is ADR 031 increment 3b"):
+    with pytest.raises(ForceBalanceError, match=r"MovingCellScope: species on a moving cell in 3D .*increment 3c"):
         moving_cell_scope(load_dict(_moving()), realized, "pm")
     options = RunOptions(
         h=0.5,
@@ -137,7 +139,7 @@ def test_a_moving_cell_in_3d_is_refused_by_name(tmp_path: Path) -> None:
         time_integration="method_of_lines",
     )
     model = ModelInput(geometry=geometry, math=load_dict(_moving()), source="native")
-    with pytest.raises(RunError, match=r"the moving cell cannot run: MovingCellScope: .*increment 3b"):
+    with pytest.raises(RunError, match=r"the moving cell cannot run: MovingCellScope: .*increment 3c"):
         run_model(model, options, tmp_path)
     assert not (tmp_path / "results.fenics").exists()
 

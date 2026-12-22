@@ -1,5 +1,5 @@
-"""One cell moving in 2D: a cell force balance whose membrane moves, with or without species on the cell (ADR 023,
-stage 4a; ADR 024, stage 5b).
+"""One cell moving: a cell force balance whose membrane moves, with or without species on the cell (ADR 023, stage
+4a; ADR 024, stage 5b), in 2D, and in 3D with no species on the cell (vcell-fenics ADR 031 increment 3b).
 
 The multi-compartment solver hands a T9 model whose one member is bounded by one moving membrane
 (`integrate_multi_compartment` with ``motion_membrane``) to this module's stride loop, `stride_moving_cell`. The
@@ -30,6 +30,13 @@ move (ADR 023 decision 5). Nothing is rebuilt after a move; after a remesh the c
 the new partition and continues from ``t_start``. A remesh needed before step 6 leaves the second half pending; on
 the new mesh it is made by forward Euler, `(Δt/2)·F(x, mⁿ⁺¹, t^{n+½})` from a fresh solve (ADR 024 decision 5).
 
+**In 3D** (ADR 031 increment 3b; one process, no species on the cell, an analytic geometry): the membrane moves on ADR
+028's partition, its nodes by the rigid part of their displacement plus the normal part of the rest (decision 3 (b),
+`MovingPartition`'s ``node_motion``); with no species the stride prepares `D₂` and has the guard judge it *before*
+asking whether the mesh has degraded, and a remesh then leaves the prepared `D₂,Γ` pending (`MovingPartition.pending`,
+ADR 028 A1 (a′); decision 5), made on the new mesh by node identity, or at its provenance on the old triangles after
+a renewal. 2D keeps the order above and forward Euler.
+
 **The scope** (ADR 023 decision 7; ADR 024 decision 6) is checked by `moving_cell_scope`, which refuses by name what
 is outside it.
 """
@@ -39,7 +46,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from itertools import pairwise
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 from dolfinx import fem
@@ -61,7 +68,14 @@ from vcell_fenics.formalism.schema import (
     TemplateEquation,
 )
 
+if TYPE_CHECKING:
+    from vcell_fenics.backend.moving_partition import PendingMove
+
 MembraneKind = Literal["material", "front"]
+
+NODE_MOTION_3D = "rigid_plus_normal"
+"""How a 3D moving cell's membrane nodes move (vcell-fenics ADR 031 decision 3): (b), the rigid part plus the normal
+part of the rest. ``"law"`` is (a), the front law's displacement as it is (kept for decision 3's measurement)."""
 
 # how the summary names the stride (ADR 024 decision 5, an approximation beside Δt, h, rtol and atol)
 SCHEME = "explicit midpoint, two solves per stride; species by a midpoint predictor-corrector"
@@ -112,8 +126,9 @@ def _held(md: MathDescription, eq: TemplateEquation, boundary: str) -> bool:
 def moving_cell_scope(md: MathDescription, geometry: object, membrane: str) -> MovingCellScope:
     """Check that `md` on `geometry`, moving `membrane`, is in the moving cell's scope (ADR 023 decision 7, ADR 024
     decision 6), and return it. Refused by name: species in the medium, membrane species, region variables, a
-    member species that is not a diffusing `bulk_radv_diff`, 3D, more than one process, several members, a member
-    touching the box, any other membrane, and the membrane conditions with no use case yet."""
+    member species that is not a diffusing `bulk_radv_diff`, species on a 3D cell (ADR 031 increment 3c), more than
+    one process (3d), several members, a member touching the box, any other membrane, and the membrane conditions with
+    no use case yet."""
 
     from vcell_fenics.backend.multi_compartment import MultiCompartmentGeometry
 
@@ -123,16 +138,17 @@ def moving_cell_scope(md: MathDescription, geometry: object, membrane: str) -> M
     def refuse(reason: str) -> ForceBalanceError:
         return ForceBalanceError(f"MovingCellScope: {reason} (ADR 023 decision 7, ADR 024 decision 6)")
 
-    if geometry.parent_mesh.geometry.dim != 2:
-        # a fixed 3D skeleton with species runs (ADR 031 increment 3a); a moving one does not yet
-        raise refuse("a moving cell runs in 2D only; a moving cell in 3D is ADR 031 increment 3b (3c with species)")
+    gdim = geometry.parent_mesh.geometry.dim
     if geometry.parent_mesh.comm.size > 1:
         # ADR 031 decision 6: the 2D slide and contact check already run on rank 0; the 2D partition's remesh is
-        # what stays serial (`runner._run_moving_partition`'s `can_remesh`)
+        # what stays serial (`runner._run_moving_partition`'s `can_remesh`); in 3D the guard's estimate is written
+        # collectively, but a moving cell on several ranks is untested until increment 3d
+        size = geometry.parent_mesh.comm.size
         raise refuse(
-            f"a moving cell runs on one process: the 2D partition does not remesh on {geometry.parent_mesh.comm.size} "
-            f"processes, so the run would stop at its first remesh; a moving cell on several processes is ADR 031 "
-            f"increment 3d (3D)"
+            f"a moving cell in 3D runs on one process until ADR 031 increment 3d (here {size} processes)"
+            if gdim == 3
+            else f"a moving cell runs on one process: the 2D partition does not remesh on {size} processes, so the "
+            f"run would stop at its first remesh; a moving cell on several processes is ADR 031 increment 3d (3D)"
         )
     members = eq.members or (eq.subdomain,)
     if len(members) != 1:
@@ -171,6 +187,11 @@ def moving_cell_scope(md: MathDescription, geometry: object, membrane: str) -> M
                 f"stabilization (#186)"
             )
         species.append(name)
+    if gdim == 3 and species:
+        raise refuse(
+            f"species on a moving cell in 3D ({', '.join(repr(n) for n in species)} on {member!r}): a 3D moving cell "
+            f"runs without species until ADR 031 increment 3c"
+        )
     if geometry.compartments[member].faces:
         raise refuse(f"the member {member!r} touches the box ({sorted(geometry.compartments[member].faces)}): stage 4c")
     if set(geometry.membranes) != {membrane}:
@@ -216,7 +237,8 @@ class MovingCellResult:
     strides: int
     solves: int
     needs_remesh: bool = False
-    pending_move: tuple[float, float] | None = None
+    # 2D: (end time, length), made by forward Euler; 3D: the prepared move (ADR 028 A1 (a′), ADR 031 decision 5)
+    pending_move: PendingMove | tuple[float, float] | None = None
     step_guard: StepGuard | None = None
 
 
@@ -270,7 +292,7 @@ def stride_moving_cell(
     output_times: Sequence[float],
     on_output: Callable[[float, dict[str, fem.Function]], None] | None,
     on_progress: Callable[[float], None] | None,
-    pending_move: tuple[float, float] | None,
+    pending_move: PendingMove | tuple[float, float] | None,
     stop_for_remesh: bool,
     fresh: bool,
     velocity_override: Callable[[float, fem.Function], None] | None,
@@ -282,9 +304,9 @@ def stride_moving_cell(
     ``output_times``, which must be stride ends, with the velocity solved there (the next stride's first solve).
     With ``stop_for_remesh`` it returns early, ``needs_remesh`` set, when a cell has degraded or a move would tangle
     the mesh (undone); ``fresh``, a geometry just remeshed, must take its first move or the front cannot advance.
-    A ``pending_move`` (the second half of a stride left undone) is made first, by forward Euler from a fresh
-    solve. With species, a stride stopped before its second half has integrated them to its end: the result's
-    ``final_time`` is the stride's end; with none, it is the stride's midpoint.
+    A ``pending_move`` (the second half of a stride left undone) is made first: in 2D by forward Euler from a fresh
+    solve; in 3D, a `PendingMove`, as the stride prepared it. With species, a stride stopped before its second half
+    has integrated them to its end: the result's ``final_time`` is the stride's end; with none, its midpoint.
 
     **The step guard** (ADR 030; ``step_guard``, returned in the result for the next segment; None runs unguarded,
     `StepGuard.off`, as before ADR 030): each stride's step is the requested one capped at `z_target/λ̂`, in equal
@@ -295,9 +317,10 @@ def stride_moving_cell(
 
     from vcell_fenics.backend import front_step
     from vcell_fenics.backend.discrete import MeshTangled
-    from vcell_fenics.backend.moving_partition import FrontCannotAdvance, MovingPartition
+    from vcell_fenics.backend.moving_partition import FrontCannotAdvance, MovingPartition, PendingMove
 
     assert isinstance(motion, MovingPartition)
+    three_d = motion.normal.function_space.mesh.geometry.dim == 3
     membrane = scope.membrane
     ends = [float(e) for e in stride_ends]
     guard = step_guard if step_guard is not None else StepGuard.off(ends[-1] if ends else t_start)
@@ -367,7 +390,7 @@ def stride_moving_cell(
         fields = species.fields() if species is not None else {}
         on_output(t_now, {**fields, velocity_name: velocity})
 
-    def stopped(t_now: float, pending: tuple[float, float] | None = None) -> MovingCellResult:
+    def stopped(t_now: float, pending: PendingMove | tuple[float, float] | None = None) -> MovingCellResult:
         return MovingCellResult(
             velocity, t_now, strides, solves, needs_remesh=True, pending_move=pending, step_guard=guard
         )
@@ -398,7 +421,7 @@ def stride_moving_cell(
         """The guard's verdict on the stride from ``t_now`` of ``length``, `D₂` just prepared."""
         points, d1, edges = first_front
         _, d2, _ = motion.prepared_front()
-        found = estimate(points, d1, d2, edges)
+        found = estimate(points, d1, d2, edges, comm=motion.comm, owned=motion.front_owned)
         return guard.judge(t_now, length, found, f"the moving cell {scope.member!r} (membrane {membrane!r})")
 
     def one_stride(t: float, t_end: float) -> MovingCellResult | bool:
@@ -412,8 +435,21 @@ def stride_moving_cell(
         solved = False
         if not half_move(t, t + half, half):  # step 2: D₁ = (Δt/2)·F(xⁿ, mⁿ, tⁿ)
             return stopped(t)
-        first = motion.membrane_velocity.x.array.copy()
+        first = motion.midpoint_source()  # F₁, or D₁/(Δt/2) under 3D rigid-plus-normal (ADR 031 3b review)
         first_front = motion.prepared_front()
+        if species is None and three_d:
+            # ADR 031 decision 5: D₂ prepared and judged before the degraded check, so a remesh carries the prepared
+            # D₂,Γ (ADR 028 A1 (a′)) and a rejected stride is restored before any remesh is asked for
+            solve(t + half, half)
+            solved = False
+            motion.prepare(t_end, half, midpoint_of=first, t_front=t + half)
+            if judged(t, t_end - t, first_front) != "accept":
+                restore()
+                return False
+            if (stop_for_remesh and not fresh_mesh[0] and motion.degraded()) or not make_move(t_end):
+                strides += 1  # the first half done; the prepared second waits for the new mesh
+                return stopped(t + half, motion.pending(t_end, half))
+            return True
         if species is None:
             solve(t + half, half)
             solved = False
@@ -450,7 +486,18 @@ def stride_moving_cell(
         return True
 
     t = t_start
-    if pending_move is not None:  # the second half of a stride, made on the new mesh by forward Euler (unchecked)
+    if isinstance(pending_move, PendingMove):
+        # 3D: the second half as the stride prepared it, by node identity (ADR 028 A1 (a′); ADR 031 decision 5)
+        motion.prepare_given(pending_move)
+        if not make_move(pending_move.t_end):
+            return stopped(t, pending_move)
+        solved = False
+        t = pending_move.t_end
+        if on_progress is not None:  # the stride is complete only now
+            on_progress(t)
+        if on_output is not None and at_output(t):  # recorded once, on the new mesh, after the made move
+            output(t)
+    elif pending_move is not None:  # the second half of a stride, made on the new mesh by forward Euler (unchecked)
         t_move, length = pending_move
         solve(t_move - length, length)
         if not half_move(t_move - length, t_move, length):
@@ -514,8 +561,9 @@ def integrate_moving_cell(
     on_output: Callable[[float, dict[str, fem.Function]], None] | None = None,
     on_progress: Callable[[float], None] | None = None,
     t_start: float = 0.0,
-    pending_move: tuple[float, float] | None = None,
+    pending_move: PendingMove | tuple[float, float] | None = None,
     stop_for_remesh: bool = False,
+    renew_membrane: bool = False,
     velocity_override: Callable[[float, fem.Function], None] | None = None,
     step_guard: StepGuard | None = None,
 ) -> MovingCellResult:
@@ -523,7 +571,9 @@ def integrate_moving_cell(
     module docstring): a thin wrapper over `integrate_multi_compartment`, which runs a moving cell with or without
     species (ADR 024 decision 1). ``on_output(t, {v: velocity})`` at each of ``output_times``, which must be stride
     ends. With ``stop_for_remesh`` it returns early, ``needs_remesh`` set; a ``pending_move`` is then made first on
-    the next geometry, by forward Euler from a fresh solve. ``step_guard`` (ADR 030), unguarded if None
+    the next geometry, by forward Euler from a fresh solve (2D) or as the stride prepared it (3D, a `PendingMove`).
+    ``renew_membrane`` (3D, ADR 028 increment 2b): a degraded membrane asks for a remesh that renews it, rather than
+    stopping the run. ``step_guard`` (ADR 030), unguarded if None
     (`StepGuard.off`), is returned in the result: pass it to the next segment so its remembered stiffness bound
     survives a remesh."""
 
@@ -550,6 +600,7 @@ def integrate_moving_cell(
         t_start=t_start,
         pending_move=pending_move,
         stop_for_remesh=stop_for_remesh,
+        renew_membrane=renew_membrane,
         velocity_override=velocity_override,
         step_guard=guard,
     )
@@ -560,7 +611,7 @@ def integrate_moving_cell(
         result.strides,
         result.solves,
         needs_remesh=result.needs_remesh,
-        pending_move=_half_move(result.pending_move),
+        pending_move=_half_move(result.pending_move, geometry.parent_mesh.geometry.dim),
         step_guard=guard,
     )
 

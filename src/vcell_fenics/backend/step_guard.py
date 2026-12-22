@@ -6,12 +6,12 @@ user's `Δt` allows (E4-ZV's area penalty, `λ ≈ −11`, ADR 030 Context), and
 
 **The estimate** (decision 2). For a linear mode the stride's two half-moves satisfy `D₂ − D₁ = z·D₁`, so the
 signed Rayleigh quotient `ẑ = ⟨D₂ − D₁, D̃₁⟩ / ⟨D̃₁, D̃₁⟩` on the front estimates `z`. `D̃₁` is `D₁` with the front's
-rigid motion (its mean translation and its rotation about the centroid) subtracted; the denominator is floored at
-`(0.01·ds_min)²` per node, so a cell at rest does not read as unstable. The sign is kept: a positive `ẑ` is growth,
-not a stability failure. The part of `D₂ − D₁` orthogonal to `D̃₁`, `|ẑ_vec|² − ẑ²`, flags a complex `λ`, for which
-the explicit midpoint rule is never stable (decision 3); it is recorded, not acted on. Estimating stiffness from a
-step's own increments, and its limit (a drift changing `F` between the halves reads as `ẑ`), is the device of
-[Hairer–Wanner 1996, §IV.2].
+rigid motion (its mean translation and its rotation about the centroid; all six modes in 3D, ADR 031 decision 5)
+subtracted; the denominator is floored at `(0.01·ds_min)²` per node, so a cell at rest does not read as unstable.
+The sign is kept: a positive `ẑ` is growth, not a stability failure. The part of `D₂ − D₁` orthogonal to `D̃₁`,
+`|ẑ_vec|² − ẑ²`, flags a complex `λ`, for which the explicit midpoint rule is never stable (decision 3); it is recorded,
+not acted on. Estimating stiffness from a step's own increments, and its limit (a drift changing `F` between the halves
+reads as `ẑ`), is the device of [Hairer–Wanner 1996, §IV.2].
 
 **The memory and the rule** (decisions 2 and 3). `λ̂`, the largest `−ẑ/Δt` seen, never decays; each stride's step is
 `min(Δt_req, z_target/λ̂)`, taken as equal sub-strides to the requested stride's end. A stride is accepted when
@@ -34,7 +34,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
 from numpy.typing import NDArray
@@ -79,17 +79,97 @@ class Estimate:
     position: tuple[float, ...]
 
 
-def _rigid_free(points: NDArray[np.floating], d: NDArray[np.floating]) -> NDArray[np.floating]:
-    """``d`` (node-major) with its least-squares rigid motion removed: the mean translation and, in 2D, the rotation
-    about the nodes' centroid (node-weighted)."""
+@dataclass(frozen=True)
+class RigidFit:
+    """A front's least-squares rigid motion (ADR 031 decision 5): the mean displacement `d̄`, the infinitesimal rotation
+    `ω` about the node-weighted centroid `c` (a scalar's worth in 2D, the z component; three in 3D)."""
 
-    out: NDArray[np.floating] = d - d.mean(axis=0)
-    if points.shape[1] == 2:
-        r = points - points.mean(axis=0)
-        radius2 = float(np.einsum("ij,ij->", r, r))
-        if radius2 > 0.0:
-            omega = float(np.sum(r[:, 0] * out[:, 1] - r[:, 1] * out[:, 0])) / radius2
-            out = out - omega * np.column_stack((-r[:, 1], r[:, 0]))
+    translation: NDArray[np.floating]
+    rotation: NDArray[np.floating]
+    centroid: NDArray[np.floating]
+
+    def spin(self, points: NDArray[np.floating]) -> NDArray[np.floating]:
+        """The rotation's displacement at ``points`` (node-major): `ω × (x − c)`."""
+
+        r = np.asarray(points, dtype=np.float64) - self.centroid
+        if r.shape[1] == 2:
+            out: NDArray[np.floating] = float(self.rotation[2]) * np.column_stack((-r[:, 1], r[:, 0]))
+            return out
+        return np.cross(self.rotation, r)
+
+    def at(self, points: NDArray[np.floating]) -> NDArray[np.floating]:
+        """The rigid displacement at ``points`` (node-major): `d̄ + ω × (x − c)`."""
+
+        out: NDArray[np.floating] = self.translation + self.spin(points)
+        return out
+
+
+def _sum(values: NDArray[np.floating], comm: Any) -> NDArray[np.floating]:
+    """``values`` summed over the ranks of ``comm`` (itself if None), elementwise."""
+
+    local = np.ascontiguousarray(np.asarray(values, dtype=np.float64))
+    if comm is None or comm.size == 1:
+        return local
+    from mpi4py import MPI
+
+    total = np.empty_like(local)
+    comm.Allreduce(local, total, op=MPI.SUM)
+    return total
+
+
+def rigid_fit(points: NDArray[np.floating], d: NDArray[np.floating], *, comm: Any = None) -> RigidFit:
+    """The least-squares rigid motion of the displacement ``d`` at the nodes ``points`` (node-major; ADR 031 decision
+    5): `d̄ = mean(dᵢ)`; with `rᵢ = xᵢ − c` about the node-weighted centroid `c`, the rotation `ω` from
+    `I ω = Σ rᵢ × (dᵢ − d̄)`, `I = Σ (|rᵢ|² 𝟙 − rᵢ rᵢᵀ)` (in 2D the scalar `ω = Σ rᵢ × dᵢ′ / Σ |rᵢ|²`). With centred
+    `rᵢ` the two fits decouple, `Σ ω × rᵢ = 0`. A singular `I` (collinear nodes, which no closed surface has) keeps the
+    translation alone.
+
+    Collective over ``comm`` when given: each rank passes its **owned** rows only, every sum is reduced, and every rank
+    gets the same fit (rank 0's, broadcast: an allreduce need not be bit-identical on every rank)."""
+
+    p = np.asarray(points, dtype=np.float64)
+    dd = np.asarray(d, dtype=np.float64)
+    gdim = p.shape[1] if p.ndim == 2 and p.shape[1] else dd.shape[1]
+    counts = _sum(np.array([float(len(p))]), comm)
+    n = float(counts[0])
+    if n == 0.0:
+        zero = np.zeros(gdim)
+        return RigidFit(zero, np.zeros(3), zero)
+    sums = _sum(np.concatenate([p.sum(axis=0), dd.sum(axis=0)]), comm) / n
+    c, mean = sums[:gdim], sums[gdim:]
+    r = p - c
+    rest = dd - mean
+    if gdim == 2:
+        moments = _sum(
+            np.array([float(np.einsum("ij,ij->", r, r)), float(np.sum(r[:, 0] * rest[:, 1] - r[:, 1] * rest[:, 0]))]),
+            comm,
+        )
+        omega = np.array([0.0, 0.0, moments[1] / moments[0] if moments[0] > 0.0 else 0.0])
+    else:
+        inertia = np.eye(3) * float(np.einsum("ij,ij->", r, r)) - r.T @ r
+        torque = np.cross(r, rest).sum(axis=0) if len(r) else np.zeros(3)
+        reduced = _sum(np.concatenate([inertia.ravel(), torque]), comm)
+        inertia, torque = reduced[:9].reshape(3, 3), reduced[9:]
+        scale = float(np.trace(inertia))
+        if scale > 0.0 and abs(float(np.linalg.det(inertia))) > 1.0e-12 * scale**3:
+            omega = np.linalg.solve(inertia, torque)
+        else:
+            omega = np.zeros(3)
+    fit = RigidFit(mean, omega, c)
+    if comm is not None and comm.size > 1:
+        fit = comm.bcast(fit, root=0)
+    return fit
+
+
+def _rigid_free(
+    points: NDArray[np.floating], d: NDArray[np.floating], *, comm: Any = None, owned: int | None = None
+) -> NDArray[np.floating]:
+    """``d`` (node-major) with its least-squares rigid motion (`rigid_fit`: the mean translation and the rotation
+    about the nodes' centroid, all six modes in 3D) removed, at every row; the fit reads the first ``owned`` rows."""
+
+    k = len(points) if owned is None else owned
+    fit = rigid_fit(points[:k], d[:k], comm=comm)
+    out: NDArray[np.floating] = (d - fit.translation) - fit.spin(points)
     return out
 
 
@@ -98,28 +178,64 @@ def estimate(
     d1: NDArray[np.floating],
     d2: NDArray[np.floating],
     edges: NDArray[np.integer],
+    *,
+    comm: Any = None,
+    owned: int | None = None,
 ) -> Estimate:
     """The signed Rayleigh quotient `ẑ` of decision 2 on a front given by its nodes ``points`` (where `D₁` was made),
     the two half-moves' displacements ``d1`` and ``d2`` (node-major, the same nodes) and its edges (node pairs).
-    One process: the moving cell runs on one (ADR 023 decision 7)."""
+
+    Collective over ``comm`` when given (ADR 031 decision 6): the first ``owned`` rows are this rank's own (the rest
+    ghosts, read only by the edges); every sum is a reduction over the owned rows, `ds_min` a MIN, the place of the
+    largest `|D₂ − D₁|` a MAXLOC, the non-finite check reduced; rank 0's `ẑ` and flag are broadcast, so every rank
+    judges the stride alike. Without ``comm``, one process."""
 
     p = np.asarray(points, dtype=np.float64)
     first, second = np.asarray(d1, dtype=np.float64), np.asarray(d2, dtype=np.float64)
-    bad = ~(np.isfinite(first).all(axis=1) & np.isfinite(second).all(axis=1))
-    if bad.any():  # a non-finite displacement: no estimate (`StepGuard.judge` stops by name)
-        node = int(np.flatnonzero(bad)[0])
-        return Estimate(math.nan, 0.0, tuple(float(c) for c in p[node]))
-    a = _rigid_free(p, first)
-    delta = _rigid_free(p, second - first)
+    k = len(p) if owned is None else int(owned)
+    parallel = comm is not None and comm.size > 1
+    bad = ~(np.isfinite(first[:k]).all(axis=1) & np.isfinite(second[:k]).all(axis=1))
+    where = tuple(float(c) for c in p[int(np.flatnonzero(bad)[0])]) if bad.any() else None
+    if parallel:
+        where = next((w for w in comm.allgather(where) if w is not None), None)
+    if where is not None:  # a non-finite displacement: no estimate (`StepGuard.judge` stops by name)
+        return Estimate(math.nan, 0.0, where)
+    a = _rigid_free(p, first, comm=comm, owned=k)
+    delta = _rigid_free(p, second - first, comm=comm, owned=k)
     lengths = np.linalg.norm(p[edges[:, 0]] - p[edges[:, 1]], axis=1) if len(edges) else np.zeros(0)
-    ds_min = float(lengths[lengths > 0.0].min()) if np.any(lengths > 0.0) else 0.0
-    denominator = max(float(np.einsum("ij,ij->", a, a)), len(p) * (REST_FLOOR * ds_min) ** 2)
+    ds_min = float(lengths[lengths > 0.0].min()) if np.any(lengths > 0.0) else math.inf
+    if parallel:
+        from mpi4py import MPI
+
+        ds_min = float(comm.allreduce(ds_min, op=MPI.MIN))
+    ds_min = 0.0 if not math.isfinite(ds_min) else ds_min
+    ao, do = a[:k], delta[:k]
+    sums = _sum(
+        np.array(
+            [
+                float(np.einsum("ij,ij->", ao, ao)),
+                float(np.einsum("ij,ij->", do, ao)),
+                float(np.einsum("ij,ij->", do, do)),
+                float(k),
+            ]
+        ),
+        comm,
+    )
+    aa, da, dd, n = (float(x) for x in sums)
+    denominator = max(aa, n * (REST_FLOOR * ds_min) ** 2)
     if denominator <= 0.0:
-        return Estimate(0.0, 0.0, ())
-    z = float(np.einsum("ij,ij->", delta, a)) / denominator
-    flag = max(float(np.einsum("ij,ij->", delta, delta)) / denominator - z * z, 0.0)
-    node = int(np.argmax(np.linalg.norm(delta, axis=1))) if len(p) else -1
-    return Estimate(z, flag, tuple(float(c) for c in p[node]) if node >= 0 else ())
+        z, flag = 0.0, 0.0
+    else:
+        z = da / denominator
+        flag = max(dd / denominator - z * z, 0.0)
+    norms = np.linalg.norm(do, axis=1)
+    node = int(np.argmax(norms)) if k else -1
+    place = (float(norms[node]), tuple(float(c) for c in p[node])) if node >= 0 else (-1.0, ())
+    if parallel:
+        place = max(comm.allgather(place), key=lambda item: item[0])  # MAXLOC, the lowest rank on a tie
+        z, flag = comm.bcast((z, flag), root=0)
+    # no motion to estimate (a zero denominator): no place, as before ADR 031 (the 3b review)
+    return Estimate(z, flag, place[1] if denominator > 0.0 else ())
 
 
 Verdict = Literal["accept", "reject", "redo"]
@@ -298,7 +414,9 @@ __all__ = [
     "Z_TARGET",
     "Estimate",
     "NonFiniteFront",
+    "RigidFit",
     "StepGuard",
     "StepGuardExhausted",
     "estimate",
+    "rigid_fit",
 ]

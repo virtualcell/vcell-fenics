@@ -69,6 +69,61 @@ def test_a_change_orthogonal_to_the_first_half_flags_a_complex_lambda() -> None:
     assert abs(found.z) < 1e-12 and found.complex_flag == pytest.approx(1.0, rel=1e-9)
 
 
+def _sphere(n: int = 800) -> tuple[np.ndarray, np.ndarray]:
+    """A unit sphere's Fibonacci points and the edges of their convex hull."""
+    from scipy.spatial import ConvexHull
+
+    k = np.arange(n) + 0.5
+    z = 1.0 - 2.0 * k / n
+    phi = math.pi * (1.0 + math.sqrt(5.0)) * k
+    points = np.column_stack((np.sqrt(1.0 - z * z) * np.cos(phi), np.sqrt(1.0 - z * z) * np.sin(phi), z))
+    triangles = ConvexHull(points).simplices
+    edges = np.unique(
+        np.sort(np.vstack([triangles[:, [0, 1]], triangles[:, [1, 2]], triangles[:, [2, 0]]]), axis=1), axis=0
+    )
+    return points, edges
+
+
+def test_the_rigid_fit_recovers_a_3d_rigid_motion_exactly() -> None:
+    """ADR 031 decision 5: the least-squares translation and rotation (`I ω = Σ r × d′`, `r` centred) of a rigid
+    displacement are that motion, off-centre as well; the 2D fit is the scalar one."""
+    points, _ = _sphere(200)
+    points = points + np.array([0.3, -1.0, 2.0])
+    translation, omega = np.array([0.1, -0.2, 0.05]), np.array([0.3, -0.7, 0.2])
+    rigid = translation + np.cross(omega, points - points.mean(axis=0))
+    fit = step_guard.rigid_fit(points, rigid)
+    assert np.allclose(fit.translation, translation, atol=1e-14) and np.allclose(fit.rotation, omega, atol=1e-13)
+    assert np.allclose(fit.at(points), rigid, atol=1e-14)
+    circle, _ = _circle()
+    turn = 0.4 * np.column_stack((-circle[:, 1], circle[:, 0]))
+    assert np.allclose(step_guard.rigid_fit(circle, turn).rotation, [0.0, 0.0, 0.4], atol=1e-14)
+
+
+@pytest.mark.parametrize("axis", [(0.0, 0.0, 1.0), (0.0, 1.0, 0.0)])
+@pytest.mark.parametrize("omega", [0.0, 0.1, 0.3])
+def test_a_turning_3d_cell_is_not_misread_as_neutral(axis: tuple[float, float, float], omega: float) -> None:
+    """ADR 031 X2: a translating, turning sphere with a stiff P2 shape mode (`λ = −11`, `Δt = 0.15`, so `z = −1.65`);
+    with the six rigid modes removed `ẑ` stays within 2 % of `z` at `ω ≤ 0.3` (measured −1.637 to −1.672; X2: −1.64 to
+    −1.67), where removing the translation alone reads −0.82 to −0.84 at `ω = 0.3` (measured with this mode; X2's
+    script −0.51): the turning cell's stiff mode would read as nearly neutral."""
+    sphere, edges = _sphere()
+    lam, dt, amplitude = -11.0, 0.15, 0.05
+    speed, w = np.array([0.9, 0.0, 0.0]), omega * np.asarray(axis)
+    points = sphere * (1.0 + amplitude * 0.5 * (3.0 * sphere[:, 2:3] ** 2 - 1.0))  # the P2 mode's shape
+
+    def front(x: np.ndarray, t: float) -> np.ndarray:
+        """The cell's translation and turn about its moving centre, and the shape relaxing on the unit sphere."""
+        r = x - speed * t
+        radius = np.linalg.norm(r, axis=1, keepdims=True)
+        out: np.ndarray = speed + np.cross(w, r) + lam * (radius - 1.0) * r / radius
+        return out
+
+    d1 = 0.5 * dt * front(points, 0.0)
+    d2 = 0.5 * dt * (2.0 * front(points + d1, 0.5 * dt) - front(points, 0.0))
+    found = estimate(points, d1, d2, edges)
+    assert found.z == pytest.approx(lam * dt, rel=0.02), found.z
+
+
 # -- the rule and the memory (decisions 2 and 3) ---------------------------------------------------------------------
 
 
